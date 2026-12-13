@@ -1,0 +1,139 @@
+.neo-card {
+  background: var(--surface-grad);
+  border: 1px solid var(--glass-border);
+  border-radius: var(--radius-xl);
+  padding: 16px;
+  box-shadow: var(--shadow-out);
+  margin-bottom: 14px;
+}
+
+.glass-card {
+  background: var(--glass-bg);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  border: 1px solid var(--glass-border);
+  border-radius: var(--radius-xl);
+  padding: 16px;
+  box-shadow: var(--glass-rim);
+  margin-bottom: 14px;
+}
+
+.neo-inset {
+  background: var(--surface);
+  border-radius: var(--radius-lg);
+  padding: 12px;
+  box-shadow: var(--shadow-in);
+}
+
+/* Liquid Glass Capsule & Tactile Buttons */
+.btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 7px;
+  border: 1px solid var(--glass-border);
+  border-radius: var(--radius-pill);
+  padding: 11px 18px;
+  font-family: inherit; font-weight: 700; font-size: 13.5px;
+  cursor: pointer; transition: transform 0.12s ease, box-shadow 0.15s ease;
+  color: var(--text-main);
+  background: var(--glass-bg);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  box-shadow: var(--glass-rim);
+}
+.btn:active { transform: scale(0.96); box-shadow: var(--shadow-in); }
+
+.btn-gold {
+  background: var(--gold-grad);
+  color: #2B2112;
+  border-color: rgba(255, 245, 220, 0.9);
+}
+.btn-coral {
+  background: var(--coral-grad);
+  color: #FFFFFF;
+  border-color: rgba(255, 210, 190, 0.55);
+  box-shadow: 0 8px 18px rgba(250, 82, 56, 0.34), inset 0 1px 2px rgba(255, 255, 255, 0.5);
+}
+.btn-blue {
+  background: var(--blue-grad);
+  color: #FFFFFF;
+  border-color: rgba(186, 230, 253, 0.5);
+  box-shadow: 0 8px 18px rgba(29, 140, 224, 0.28);
+}
+.btn-green {
+  background: var(--green-grad);
+  color: #FFFFFF;
+  border-color: rgba(167, 243, 208, 0.5);
+}
+.btn-danger {
+  background: var(--danger-grad);
+  color: #FFFFFF;
+}
+.btn-sm { padding: 7px 13px; font-size: 12px; }
+.btn-icon {
+  width: 40px; height: 40px; padding: 0; border-radius: 50%;
+  background: var(--surface-grad); box-shadow: var(--shadow-out-sm);
+}
+
+/* Tactile Recessed Inputs */
+.neo-input, .neo-select, .neo-textarea {
+  width: 100%;
+  border: 1px solid transparent;
+  outline: none;
+  background: var(--surface);
+  color: var(--text-main);
+  border-radius: var(--radius-md);
+  padding: 12px 14px;
+  font-family: inherit;
+  font-size: 14px;
+  box-shadow: var(--shadow-in);
+}
+.neo-input:focus, .neo-select:focus, .neo-textarea:focus {
+  border-color: rgba(29, 140, 224, 0.45);
+}
+
+/* Tactile Neumorphic Switch (Coral Toggle) */
+.neo-switch {
+  position: relative; display: inline-flex; align-items: center;
+  width: 58px; height: 32px; padding: 4px;
+  border-radius: var(--radius-pill);
+  background: var(--surface);
+  box-shadow: var(--shadow-in);
+  cursor: pointer; border: none;
+}
+.neo-switch .thumb {
+  width: 24px; height: 24px; border-radius: 50%;
+  background: var(--surface-grad);
+  box-shadow: var(--shadow-out-sm);
+  transition: transform 0.22s ease, background 0.22s ease;
+}
+.neo-switch.on .thumb {
+  transform: translateX(26px);
+  background: var(--coral-grad);
+  box-shadow: 0 3px 10px rgba(250, 82, 56, 0.48);
+}
+
+/* Segmented Tabs & Badges */
+.seg-tabs {
+  display: flex; gap: 6px; padding: 5px; border-radius: var(--radius-pill);
+  background: var(--surface); box-shadow: var(--shadow-in);
+  margin-bottom: 14px; overflow-x: auto;
+}
+.seg-tab {
+  flex: 1; white-space: nowrap; border: none; background: transparent;
+  padding: 8px 12px; border-radius: var(--radius-pill);
+  font-family: inherit; font-size: 12.5px; font-weight: 700; color: var(--text-sub);
+  cursor: pointer;
+}
+.seg-tab.active {
+  background: var(--surface-grad); color: var(--text-main);
+  box-shadow: var(--shadow-out-sm);
+}
+
+.badge {
+  display: inline-flex; align-items: center; gap: 4px;
+  padding: 3px 10px; border-radius: var(--radius-pill);
+  font-size: 11px; font-weight: 700;
+  background: var(--surface); box-shadow: var(--shadow-out-sm);
+}
+.badge-green { color: #059669; }
+.badge-coral { color: #EA580C; }
+.badge-blue { color: #0284C7; }

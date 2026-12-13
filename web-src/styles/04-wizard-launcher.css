@@ -1,0 +1,63 @@
+.wizard-steps {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+  margin-bottom: 14px;
+}
+.wizard-step {
+  text-align: center;
+  padding: 8px 6px;
+  border-radius: var(--radius-md);
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--text-muted);
+  background: var(--surface);
+  box-shadow: var(--shadow-in);
+}
+.wizard-step.active {
+  color: #FFFFFF;
+  background: var(--coral-grad);
+  box-shadow: 0 6px 14px rgba(250, 82, 56, 0.3);
+}
+.wizard-step.done {
+  color: #059669;
+  background: var(--surface-grad);
+  box-shadow: var(--shadow-out-sm);
+}
+
+.icon-preview-box {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 6px;
+}
+.icon-preview-img {
+  width: 60px;
+  height: 60px;
+  border-radius: 16px;
+  object-fit: cover;
+  box-shadow: var(--shadow-out-sm);
+  border: 1px solid var(--glass-border);
+  background: var(--surface);
+}
+
+.status-dot {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: #10B981;
+  box-shadow: 0 0 8px rgba(16, 185, 129, 0.65);
+}
+.status-dot.offline {
+  background: #F59E0B;
+  box-shadow: 0 0 8px rgba(245, 158, 11, 0.55);
+}
+
+.somity-card-item {
+  cursor: pointer;
+  transition: transform 0.14s ease;
+}
+.somity-card-item:active {
+  transform: scale(0.985);
+}

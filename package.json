@@ -1,0 +1,12 @@
+{
+  "name": "friends-somity-app",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "audit": "node scripts/audit-project.mjs",
+    "build:web": "node scripts/build-web.mjs",
+    "test": "node scripts/test-suite.mjs",
+    "check": "npm run audit && npm run build:web && npm run test"
+  }
+}

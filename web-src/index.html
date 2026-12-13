@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html lang="bn">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="theme-color" content="#EAEFF5" />
+  <title>ফ্রেন্ডস সমবায় সমিতি</title>
+  <link rel="manifest" href="./manifest.json" />
+  <link rel="icon" href="./favicon.png" />
+  <link rel="stylesheet" href="./style.css" />
+</head>
+<body>
+  <div id="app-shell">
+    <section id="view-auth" class="app-main"></section>
+    <section id="view-launcher" class="app-main hidden"></section>
+
+    <div id="view-workspace" class="hidden">
+      <header class="top-bar">
+        <button id="btn-somity-switch" class="btn btn-sm" style="padding:6px 12px;">
+          <img id="hdr-somity-icon" src="./icon-192.png" alt="" width="24" height="24" style="border-radius:8px;object-fit:cover;" />
+          <span id="hdr-somity-name" style="max-width:140px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">সমিতি</span> ▾
+        </button>
+        <div class="row-gap" style="gap:6px;">
+          <button id="btn-sync-now" class="btn btn-icon" title="সিঙ্ক করুন" aria-label="সিঙ্ক"></button>
+          <button id="btn-mode-toggle" class="btn btn-sm" style="padding:6px 10px;">Simple</button>
+          <button id="btn-theme-toggle" class="btn btn-icon" title="থিম বদলান" aria-label="থিম"></button>
+        </div>
+      </header>
+
+      <main id="workspace-body" class="app-main"></main>
+
+      <nav class="bottom-nav" aria-label="মূল মেনু">
+        <button class="nav-item active" data-tab="home"><span class="nav-ico" data-ico="home"></span><span>হোম</span></button>
+        <button class="nav-item" data-tab="ledger"><span class="nav-ico" data-ico="ledger"></span><span>হিসাব</span></button>
+        <button class="nav-item" data-tab="chat"><span class="nav-ico" data-ico="chat"></span><span>চ্যাট</span></button>
+        <button class="nav-item" data-tab="somity"><span class="nav-ico" data-ico="somity"></span><span>সমিতি</span></button>
+      </nav>
+    </div>
+  </div>
+
+  <div id="modal-root"></div>
+  <div id="toast-root"></div>
+
+  <script src="./vendor/icons-offline.js"></script>
+  <script src="./vendor/charts-offline.js"></script>
+  <script src="./vendor/offline-xlsx.js"></script>
+  <script src="./app.bundle.js"></script>
+</body>
+</html>
