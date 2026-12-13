@@ -4,7 +4,7 @@
  * Security: Zero hardcoded Sheet/Folder IDs or tokens. Run setupMasterDatabase() once.
  */
 
-var FS_VERSION_ = '2.0.3';
+var FS_VERSION_ = '2.0.5';
 var DEFAULT_SUPER_ADMIN_PHONE_ = '01820906716';
 var SESSION_TTL_MS_ = 30 * 86400000;
 var SESSION_REFRESH_THRESHOLD_MS_ = 7 * 86400000;
@@ -238,17 +238,87 @@ function doPost(e) {
   }
 }
 
+function formatAdminPingEvent_(ev, scope) {
+  var t = String(ev.type || 'notice');
+  var sname = String(ev.sname || 'সমিতি').slice(0, 40);
+  var table = scope === 'app_admin' ? {
+    somity_approval: ['নতুন সমিতি অনুমোদন আবেদন', '"' + sname + '" অনুমোদনের অপেক্ষায় আছে', 'নতুন সমিতি খোলার অনুমোদন আবেদন এসেছে। অনুগ্রহ করে অ্যাপ কন্ট্রোল সেন্টার দেখুন।'],
+    quota_req: ['নতুন সমিতি কোটা আবেদন', 'একজন অ্যাডমিন নতুন সমিতি খোলার অনুমতি চেয়েছেন', 'নতুন সমিতি কোটা আবেদন এসেছে। অনুগ্রহ করে অ্যাপ কন্ট্রোল সেন্টার দেখুন।'],
+    handover_req: ['শিট হ্যান্ডওভার আবেদন', '"' + sname + '" স্ট্যান্ডঅ্যালোন শিট অনুমোদন চেয়েছে', 'নতুন শিট হ্যান্ডওভার আবেদন এসেছে। অনুগ্রহ করে অ্যাপ কন্ট্রোল সেন্টার দেখুন।'],
+    restore_req: ['ব্যাকআপ রিস্টোর আবেদন', '"' + sname + '" ব্যাকআপ রিস্টোরের অনুমোদন চেয়েছে', 'নতুন ব্যাকআপ রিস্টোর আবেদন এসেছে। অনুগ্রহ করে অ্যাপ কন্ট্রোল সেন্টার দেখুন।']
+  } : {
+    pay_req: [sname + ' — কিস্তি রিকোয়েস্ট', 'একজন সদস্য নতুন কিস্তি বা জমা রিকোয়েস্ট পাঠিয়েছেন', 'আপনার সমিতিতে নতুন কিস্তি রিকোয়েস্ট এসেছে।'],
+    loan_pay_req: [sname + ' — ঋণের কিস্তি রিকোয়েস্ট', 'একজন সদস্য ঋণের কিস্তি পেমেন্ট রিকোয়েস্ট পাঠিয়েছেন', 'আপনার সমিতিতে নতুন ঋণের কিস্তি রিকোয়েস্ট এসেছে।'],
+    join_req: [sname + ' — নতুন সদস্য আবেদন', 'একজন নতুন সদস্য যোগদানের আবেদন করেছেন', 'আপনার সমিতিতে নতুন সদস্য যোগদানের আবেদন এসেছে।'],
+    bank_req: [sname + ' — ব্যাংক রিকোয়েস্ট', 'একজন সদস্য নতুন ব্যাংক অ্যাকাউন্ট রিকোয়েস্ট পাঠিয়েছেন', 'আপনার সমিতিতে নতুন ব্যাংক রিকোয়েস্ট এসেছে।'],
+    loan_event: [sname + ' — ঋণ আপডেট', 'সমিতিতে নতুন ঋণ বা হাওলাত এন্ট্রি করা হয়েছে', 'আপনার সমিতিতে নতুন ঋণ এন্ট্রি হয়েছে।']
+  };
+  var meta = table[t] || ['অ্যাডমিন নোটিশ', 'নতুন রিকোয়েস্ট এসেছে', 'নতুন রিকোয়েস্ট এসেছে। অনুগ্রহ করে অ্যাপ দেখুন।'];
+  return {
+    id: String(ev.id || ''),
+    type: t,
+    scope: scope,
+    ts: Number(ev.ts || 0),
+    by_uid: String(ev.by_uid || ''),
+    somity_id: String(ev.sid || ''),
+    title: meta[0],
+    body: meta[1],
+    voice_bn: meta[2]
+  };
+}
+
+function pushAdminPingEvent_(channelKey, eventId, eventType, byUid, somityId, somityName) {
+  if (!channelKey || !eventId) return;
+  var key = 'aping_' + String(channelKey);
+  var cache = CacheService.getScriptCache();
+  var props = PropertiesService.getScriptProperties();
+  var list = [];
+  try {
+    var raw = cache.get(key) || props.getProperty(key);
+    if (raw) {
+      var parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) list = parsed;
+    }
+  } catch (e) {}
+
+  var idStr = String(eventId);
+  list = list.filter(function(x) { return x && String(x.id) !== idStr; });
+  list.push({
+    id: idStr,
+    type: String(eventType || 'notice'),
+    ts: Date.now(),
+    by_uid: String(byUid || ''),
+    sid: String(somityId || ''),
+    sname: String(somityName || '').slice(0, 40)
+  });
+  if (list.length > 10) list = list.slice(list.length - 10);
+
+  var serialized = JSON.stringify(list);
+  try { cache.put(key, serialized, 21600); } catch (e) {}
+  try { props.setProperty(key, serialized); } catch (e) {}
+}
+
 function handleFastPing_(params) {
   var idsRaw = String(params.ids || '');
-  if (!idsRaw) return { ok: true, pings: {}, server_ts: Date.now() };
-  var ids = idsRaw.split(',').map(function(s) { return s.trim(); }).filter(Boolean).slice(0, 30);
+  var adminIdsRaw = String(params.admin_ids || '');
+  var wantAppAdmin = String(params.app_admin || '') === '1';
+
+  var ids = idsRaw ? idsRaw.split(',').map(function(s) { return s.trim(); }).filter(Boolean).slice(0, 30) : [];
+  var adminIds = adminIdsRaw ? adminIdsRaw.split(',').map(function(s) { return s.trim(); }).filter(Boolean).slice(0, 30) : [];
+
+  if (!ids.length && !adminIds.length && !wantAppAdmin) {
+    return { ok: true, pings: {}, admin_events: [], server_ts: Date.now() };
+  }
+
   var cache = CacheService.getScriptCache();
-  var keys = ids.map(function(id) { return 'ping_' + id; });
-  var cached = cache.getAll(keys);
   var props = PropertiesService.getScriptProperties();
+  var keys = ids.map(function(id) { return 'ping_' + id; });
+  adminIds.forEach(function(id) { keys.push('aping_som_' + id); });
+  if (wantAppAdmin) keys.push('aping_app_admin');
+
+  var cached = keys.length ? cache.getAll(keys) : {};
   var result = {};
 
-  // Privacy-hardened ping: NEVER leak raw chat text or private DM/committee message contents on unauthenticated ping!
   ids.forEach(function(id) {
     var k = 'ping_' + id;
     var val = cached[k] || props.getProperty(k);
@@ -276,7 +346,28 @@ function handleFastPing_(params) {
       }
     }
   });
-  return { ok: true, pings: result, server_ts: Date.now() };
+
+  var adminEvents = [];
+  function readRing(key, scope) {
+    var raw = cached[key] || props.getProperty(key);
+    if (!raw) return;
+    try {
+      var arr = JSON.parse(raw);
+      if (Array.isArray(arr)) {
+        arr.forEach(function(ev) {
+          if (ev && ev.id) adminEvents.push(formatAdminPingEvent_(ev, scope));
+        });
+      }
+    } catch (e) {}
+    if (!cached[key]) {
+      try { cache.put(key, raw, 21600); } catch (e) {}
+    }
+  }
+  if (wantAppAdmin) readRing('aping_app_admin', 'app_admin');
+  adminIds.forEach(function(aid) { readRing('aping_som_' + aid, 'somity_admin'); });
+  adminEvents.sort(function(a, b) { return a.ts - b.ts; });
+
+  return { ok: true, pings: result, admin_events: adminEvents, server_ts: Date.now() };
 }
 
 function updatePingCache_(somityId, type, byName, summaryText, byUid, chType, targetUid) {

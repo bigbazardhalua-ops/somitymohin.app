@@ -403,6 +403,7 @@ function handleLoanAdvancedCreate_(user, body) {
   appendPlainTextRow_(lSh, ['TX_' + loanId, 'TX_' + loanId, memberId, txType, prin, acc, per, 'no', txNote, user.name, 'no', user.user_id, now, now], [6]);
   recalcAccountsSummary_(ctx.ss);
   appendAudit_(ctx.ss, user, direction === 'taken' ? 'LOAN_TAKEN' : 'LOAN_GIVEN', loanId, { principal: prin, party: partyName || memberId, guarantors: guarantors });
+  pushAdminPingEvent_('som_' + somityId, loanId, 'loan_event', user.user_id, somityId, ctx.name);
   return { ok: true, loan_id: loanId, message: (direction === 'taken' ? 'সমিতির ঋণ গ্রহণ (দেনা)' : 'ঋণ/হাওলাত বিতরণ') + ' সংরক্ষিত হয়েছে ✓' };
 }
 

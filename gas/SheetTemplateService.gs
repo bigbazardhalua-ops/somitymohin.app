@@ -656,6 +656,8 @@ function handleSheetHandoverRequest_(user, body) {
   }
 
   appendAudit_(ctx.ss, user, 'HANDOVER_REQUEST', reqId, { include_kyc: includeKyc });
+  clearAdminOverviewCache_();
+  pushAdminPingEvent_('app_admin', reqId, 'handover_req', user.user_id, somityId, ctx.name);
   return {
     ok: true,
     req_id: reqId,
@@ -742,6 +744,7 @@ function handleAdminHandoverReview_(user, body) {
 
   if (decision === 'reject') {
     hSh.getRange(rowObj.rowIndex, 9, 1, 8).setValues([['rejected', '', '', '', adminNote || 'অ্যাডমিন বাতিল করেছেন', user.name, r[14], now]]);
+    clearAdminOverviewCache_();
     return { ok: true, status: 'rejected', message: 'হ্যান্ডওভার আবেদন বাতিল করা হয়েছে।' };
   }
 
@@ -799,6 +802,7 @@ function handleAdminHandoverReview_(user, body) {
   appendAudit_(ctx.ss, user, 'HANDOVER_APPROVED', reqId, { include_kyc: includeKyc });
   updatePingCache_(somityId, 'notice', user.name, '', user.user_id, 'notice', '');
 
+  clearAdminOverviewCache_();
   return {
     ok: true,
     status: 'approved',

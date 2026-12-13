@@ -28,12 +28,14 @@
       handovers: [],
       restore_requests: [],
       quota_requests: [],
+      admin_ping_rings: {},
       app_config: defaultLocalAppConfig()
     });
     if (!db.app_config) db.app_config = defaultLocalAppConfig();
     if (!Array.isArray(db.handovers)) db.handovers = [];
     if (!Array.isArray(db.restore_requests)) db.restore_requests = [];
     if (!Array.isArray(db.quota_requests)) db.quota_requests = [];
+    if (!db.admin_ping_rings || typeof db.admin_ping_rings !== 'object') db.admin_ping_rings = {};
     return db;
   }
 
@@ -117,6 +119,26 @@
       detail_json: JSON.stringify(detail || {}),
       created_at: Date.now()
     });
+  }
+
+  function pushLocalAdminPing(db, channelKey, eventId, eventType, byUid, somityId, somityName) {
+    if (!db.admin_ping_rings) db.admin_ping_rings = {};
+    var arr = Array.isArray(db.admin_ping_rings[channelKey]) ? db.admin_ping_rings[channelKey] : [];
+    var idStr = String(eventId || '');
+    arr = arr.filter(function(x) { return x && x.id !== idStr; });
+    arr.push({
+      id: idStr,
+      type: String(eventType || 'notice'),
+      scope: channelKey === 'app_admin' ? 'app_admin' : 'somity_admin',
+      ts: Date.now(),
+      by_uid: String(byUid || ''),
+      somity_id: String(somityId || ''),
+      title: (somityName ? somityName + ' — ' : '') + eventType,
+      body: 'নতুন রিকোয়েস্ট এসেছে',
+      voice_bn: 'নতুন রিকোয়েস্ট এসেছে। অনুগ্রহ করে অ্যাপ দেখুন।'
+    });
+    if (arr.length > 10) arr = arr.slice(arr.length - 10);
+    db.admin_ping_rings[channelKey] = arr;
   }
 
   function localDispatch(action, body) {
@@ -432,6 +454,7 @@
         updated_at: now
       };
       db.handovers.push(newReq);
+      if (!isSa) pushLocalAdminPing(db, 'app_admin', newReq.req_id, 'handover_req', uid, newReq.somity_id, newReq.somity_name);
       saveLocalDB(db);
       return {
         ok: true,
@@ -476,6 +499,7 @@
         admin_note: '', reviewed_by: '', created_at: now, updated_at: now
       };
       db.quota_requests.push(qObj);
+      pushLocalAdminPing(db, 'app_admin', qObj.req_id, 'quota_req', uid, '', curUser.name);
       saveLocalDB(db);
       return { ok: true, req_id: qObj.req_id, status: 'pending', somity_quota: computeLocalSomityQuota(db, curUser), message: 'নতুন সমিতি খোলার আবেদন অ্যাপ অ্যাডমিনের কাছে পাঠানো হয়েছে ✓' };
     }
@@ -549,6 +573,7 @@
         chat: [{ msg_id: FS.uuid('MSG'), client_uuid: 'init_' + sid, channel: 'announcements', sender_id: uid, sender_name: curUser.name, text: 'স্বাগতম! "' + name + '" সফলভাবে চালু হয়েছে। ইনভাইট কোড: ' + code, reply_to: '', poll_json: '', is_pinned: 'yes', created_at: now, updated_at: now }],
         audit: [{ audit_id: FS.uuid('AUD'), actor_id: uid, actor_name: curUser.name, action: 'SOMITY_CREATE', target_id: sid, detail_json: JSON.stringify({ invite_code: code }), created_at: now }]
       };
+      if (initSt === 'pending') pushLocalAdminPing(db, 'app_admin', 'SOM_' + sid, 'somity_approval', uid, sid, name);
       saveLocalDB(db);
       return { ok: true, somity: settings, somities: listLocalSomities(db, uid), somity_quota: computeLocalSomityQuota(db, curUser) };
     }
@@ -561,7 +586,9 @@
       if (already) return { ok: false, error: 'আপনি ইতিমধ্যেই এই সমিতির সক্রিয় সদস্য' };
       var dup = db.join_requests.some(function(r) { return r.somity_id === targetSid && r.user_id === uid && r.status === 'pending'; });
       if (dup) return { ok: false, error: 'আপনার আবেদন ইতিমধ্যেই পেন্ডিং আছে' };
-      db.join_requests.push({ req_id: FS.uuid('REQ'), somity_id: targetSid, user_id: uid, phone: curUser.phone, name: curUser.name, note: String(body.note || '').trim(), status: 'pending', created_at: now });
+      var jReqId = FS.uuid('REQ');
+      db.join_requests.push({ req_id: jReqId, somity_id: targetSid, user_id: uid, phone: curUser.phone, name: curUser.name, note: String(body.note || '').trim(), status: 'pending', created_at: now });
+      pushLocalAdminPing(db, 'som_' + targetSid, jReqId, 'join_req', uid, targetSid, db.somities[targetSid].settings.name);
       saveLocalDB(db);
       return { ok: true, somity_name: db.somities[targetSid].settings.name, message: 'আবেদন পাঠানো হয়েছে। এডমিন অ্যাপ্রুভ করলে যুক্ত হবেন।' };
     }
@@ -826,6 +853,7 @@
         updated_at: now
       };
       sObj.payment_requests.push(pr);
+      pushLocalAdminPing(db, 'som_' + targetSomityId, pr.req_id, pr.tx_type === 'loan_repay' ? 'loan_pay_req' : 'pay_req', uid, targetSomityId, sObj.settings.name);
       saveLocalDB(db);
       return { ok: true, req_id: pr.req_id, status: 'pending', message: 'পেমেন্ট রিকোয়েস্ট পাঠানো হয়েছে। অ্যাডমিন অ্যাপ্রুভ করলেই আপনার হিসাবে যুক্ত হবে ✓' };
     }
@@ -874,6 +902,7 @@
         status: 'pending', admin_note: '', created_at: now, updated_at: now
       };
       sObj.bank_requests.push(br);
+      pushLocalAdminPing(db, 'som_' + targetSomityId, br.breq_id, 'bank_req', uid, targetSomityId, sObj.settings.name);
       saveLocalDB(db);
       return { ok: true, breq_id: br.breq_id, message: 'সেম-ব্যাংক রিকোয়েস্ট পাঠানো হয়েছে ✓' };
     }
@@ -1658,6 +1687,7 @@
         status: 'pending', admin_note: '', reviewed_by: '', created_at: now, updated_at: now
       };
       db.restore_requests.push(reqObj);
+      if (!isSaBk) pushLocalAdminPing(db, 'app_admin', reqObj.req_id, 'restore_req', uid, reqObj.somity_id, reqObj.somity_name);
       saveLocalDB(db);
       if (isSaBk) {
         return localDispatch('admin_restore_review', Object.assign({}, body, { req_id: reqObj.req_id, decision: 'approve', admin_note: 'Super Admin সরাসরি অনুমোদিত' }));
@@ -1706,22 +1736,33 @@
 
 
   FS._localDispatch = localDispatch;
-  FS._localFastPing = function(ids) {
+  FS._localFastPing = function(ids, adminIds, wantAppAdmin) {
     var db = getLocalDB();
     var pings = {};
     String(ids || '').split(',').forEach(function(id) {
-      var so = db.somities[id.trim()];
+      var sid = id.trim();
+      var so = sid ? db.somities[sid] : null;
       if (so) {
         var maxTs = (so.chat || []).reduce(function(acc, m) {
           return Math.max(acc, Number(m.updated_at || m.created_at || 0));
         }, 0);
-        pings[id.trim()] = {
+        pings[sid] = {
           ts: maxTs, type: 'chat', ch_type: 'chat',
           by_uid: '', target_uid: '',
           title: 'ফ্রেন্ডস সমবায় সমিতি', label: 'সমিতি চ্যাটে নতুন বার্তা এসেছে'
         };
       }
     });
-    return { ok: true, pings: pings, server_ts: Date.now() };
+    var adminEvents = [];
+    var rings = db.admin_ping_rings || {};
+    if (wantAppAdmin && Array.isArray(rings.app_admin)) {
+      adminEvents = adminEvents.concat(rings.app_admin);
+    }
+    String(adminIds || '').split(',').forEach(function(aid) {
+      var k = 'som_' + aid.trim();
+      if (aid.trim() && Array.isArray(rings[k])) adminEvents = adminEvents.concat(rings[k]);
+    });
+    adminEvents.sort(function(a, b) { return (a.ts || 0) - (b.ts || 0); });
+    return { ok: true, pings: pings, admin_events: adminEvents, server_ts: Date.now() };
   };
 })(window);

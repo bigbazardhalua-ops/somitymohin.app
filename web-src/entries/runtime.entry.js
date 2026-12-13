@@ -9,11 +9,21 @@
     chatPollTimer: null,
     lastKnownMsgCount: 0,
 
-    init: async function() {
-      if (FS.Store && typeof FS.Store.ready === 'function') await FS.Store.ready();
+    hideBootSplash: function() {
+      var sp = document.getElementById('fs-boot-splash');
+      if (sp) {
+        sp.style.opacity = '0';
+        setTimeout(function() { if (sp && sp.parentNode) sp.parentNode.removeChild(sp); }, 180);
+      }
+    },
+
+    init: function() {
       FS.setTheme(FS.getTheme());
       if (global.FriendsBridge && typeof global.FriendsBridge.saveApiConfig === 'function') {
         global.FriendsBridge.saveApiConfig(FS.getApiUrl());
+      }
+      if (global.FriendsBridge && typeof global.FriendsBridge.isVoiceNotifEnabled === 'function' && FS.Store) {
+        FS.Store.setGlobal('voice_notif_enabled', !!global.FriendsBridge.isVoiceNotifEnabled());
       }
       document.querySelectorAll('.nav-ico').forEach(function(el) {
         el.innerHTML = FSIcons.svg(el.getAttribute('data-ico'), 20);
@@ -58,8 +68,22 @@
         FS.AppLock.checkAndShowIfNeeded(false);
       }
       if (FS.Updater) FS.Updater.checkAndEnforce();
+      var hadSessionAtBoot = !!(FS.Auth && FS.Auth.getSession());
       if (!FS.App._autoRouteIfEligible()) {
         FS.App.route();
+      }
+      FS.App.hideBootSplash();
+
+      // Hydrate heavy IndexedDB snapshots asynchronously in background (0ms startup block!)
+      if (FS.Store && typeof FS.Store.ready === 'function') {
+        FS.Store.ready().then(function() {
+          var nowHasSession = !!(FS.Auth && FS.Auth.getSession());
+          if (!hadSessionAtBoot && nowHasSession) {
+            if (!FS.App._autoRouteIfEligible()) FS.App.route();
+          } else if (FS.App.activeSomityId) {
+            FS.App.renderCurrentTab();
+          }
+        }).catch(function() {});
       }
     },
 
@@ -323,6 +347,10 @@
   };
 
   global.openFromAndroidNotification = function(somityId, tab) {
+    if (tab === 'app_admin' && FS.Auth && FS.Auth.isAppAdmin()) {
+      FS.App.openAppAdmin();
+      return;
+    }
     if (somityId) FS.App.openSomity(somityId, tab || 'chat');
   };
 

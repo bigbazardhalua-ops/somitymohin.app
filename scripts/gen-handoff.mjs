@@ -59,7 +59,7 @@ const manifest = {
   architecture: {
     frontend: 'Android WebViewAssetLoader (https://appassets.androidplatform.net/assets/index.html) + IndexedDB TenantStore + Hybrid Smart Auto-Routing + Admin/Member View Toggle + Smart Back Dispatcher + Neo-Glass UI',
     backend: 'Google Apps Script (GAS) Multi-Tenant Sharded Google Sheets + Member Privacy-Transparency Filter + Quota/Restore/Handover Approvals + Drive Backups',
-    notifications: 'Zero-API ~50ms Ping Cache + Android WorkManager (BootSyncWorker)',
+    notifications: 'Zero-API ~50ms Role-Targeted Ring-Buffer Ping + Android WorkManager (BootSyncWorker) + Offline Bangla TTS (VoiceNotifier) + 12AM-6AM Quiet Hours & 6:05AM Morning Digest',
     anti_clone_security: 'Release Keystore SHA-256 Signature Lock + Package Name Lock + WebView Debug Lock + R8 Log Strip/Repackage + Build-Time JS Obfuscation & Base64 URL Encoding',
     build_pipeline: 'GitHub Actions Private Repo -> npm run check -> Sync Clean Repo -> keytool SHA-256 Pin + harden-prod-bundle.mjs -> Gradle Release APK -> Drive Auto-Publish (ci_publish_apk)'
   },

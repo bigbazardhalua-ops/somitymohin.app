@@ -74,5 +74,29 @@ public class AlarmScheduler {
                 );
             }
         } catch (Exception ignored) {}
+        scheduleMorningDigestCheck(ctx);
+    }
+
+    public static void scheduleMorningDigestCheck(Context ctx) {
+        if (ctx == null) return;
+        AlarmManager am = (AlarmManager) ctx.getSystemService(Context.ALARM_SERVICE);
+        if (am == null) return;
+
+        Calendar cal = Calendar.getInstance();
+        cal.set(Calendar.HOUR_OF_DAY, 6);
+        cal.set(Calendar.MINUTE, 5);
+        cal.set(Calendar.SECOND, 0);
+        cal.set(Calendar.MILLISECOND, 0);
+        if (cal.getTimeInMillis() <= System.currentTimeMillis()) {
+            cal.add(Calendar.DAY_OF_YEAR, 1);
+        }
+
+        Intent i = new Intent(ctx, AlarmReceiver.class);
+        i.putExtra("action_type", "morning_digest");
+        PendingIntent pi = PendingIntent.getBroadcast(
+                ctx, 60500, i,
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+
+        am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, cal.getTimeInMillis(), pi);
     }
 }

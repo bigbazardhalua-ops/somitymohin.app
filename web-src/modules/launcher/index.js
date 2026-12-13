@@ -237,6 +237,12 @@
             (FS.AppLock && FS.AppLock.isEnabled() ? '<button id="btn-al-off" class="btn btn-sm btn-danger">বন্ধ</button>' : '') +
           '</div>' +
         '</div>' +
+        '<div class="neo-inset" style="margin-top:12px;">' +
+          '<div class="row-between">' +
+            '<div><strong>বাংলা ভয়েস নোটিফিকেশন</strong><div class="muted" style="font-size:11.5px;">অ্যাডমিন রিকোয়েস্টে ১ বার বলবে (রাত ১২–সকাল ৬ বন্ধ)</div></div>' +
+            '<button id="btn-voice-toggle" class="btn btn-sm ' + (FS.Store.getGlobal('voice_notif_enabled', true) !== false ? 'btn-green' : '') + '">' + (FS.Store.getGlobal('voice_notif_enabled', true) !== false ? 'চালু ✓' : 'বন্ধ') + '</button>' +
+          '</div>' +
+        '</div>' +
         '<button id="btn-acc-out" class="btn btn-danger" style="width:100%;margin-top:12px;">নিরাপদ লগআউট</button>',
         function() {
           document.getElementById('btn-cp-save').onclick = async function() {
@@ -255,6 +261,18 @@
             document.getElementById('btn-al-off').onclick = function() {
               FS.AppLock.disable();
               FS.UI.toast('অ্যাপ লক বন্ধ করা হয়েছে');
+              FS.UI.closeModal();
+              FS.Launcher.openAccountModal();
+            };
+          }
+          if (document.getElementById('btn-voice-toggle')) {
+            document.getElementById('btn-voice-toggle').onclick = function() {
+              var nextV = !(FS.Store.getGlobal('voice_notif_enabled', true) !== false);
+              FS.Store.setGlobal('voice_notif_enabled', nextV);
+              if (global.FriendsBridge && typeof global.FriendsBridge.setVoiceNotifEnabled === 'function') {
+                global.FriendsBridge.setVoiceNotifEnabled(nextV);
+              }
+              FS.UI.toast(nextV ? 'বাংলা ভয়েস নোটিফিকেশন চালু হয়েছে ✓' : 'বাংলা ভয়েস নোটিফিকেশন বন্ধ করা হয়েছে');
               FS.UI.closeModal();
               FS.Launcher.openAccountModal();
             };

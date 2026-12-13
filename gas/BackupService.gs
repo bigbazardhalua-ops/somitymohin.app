@@ -293,6 +293,8 @@ function handleBackupRestoreRequest_(user, body) {
   }
 
   appendAudit_(ctx.ss, user, 'RESTORE_REQUEST', reqId, { file_name: fileName, reason: reason });
+  clearAdminOverviewCache_();
+  pushAdminPingEvent_('app_admin', reqId, 'restore_req', user.user_id, somityId, ctx.name);
   return {
     ok: true,
     req_id: reqId,

@@ -67,9 +67,19 @@ function getPublicAppConfig_(master) {
   return out;
 }
 
+function clearAdminOverviewCache_() {
+  try { CacheService.getScriptCache().remove('fs_sa_overview_v1'); } catch (e) {}
+}
+
 function handleAppAdminOverview_(user) {
   var gate = requireAppAdmin_(user);
   if (!gate.ok) return gate;
+
+  var cache = CacheService.getScriptCache();
+  try {
+    var hit = cache.get('fs_sa_overview_v1');
+    if (hit) return JSON.parse(hit);
+  } catch (e) {}
 
   var master = getMasterSS_();
   var uRows = master.getSheetByName('Users').getDataRange().getValues();
@@ -115,7 +125,7 @@ function handleAppAdminOverview_(user) {
   var quotas = listAllQuotaRequests_(master);
   var pendingQta = quotas.filter(function(q) { return q.status === 'pending'; }).length;
 
-  return {
+  var payload = {
     ok: true,
     version: FS_VERSION_,
     stats: {
@@ -134,6 +144,11 @@ function handleAppAdminOverview_(user) {
     restore_requests: restores,
     quota_requests: quotas
   };
+  try {
+    var jsonStr = JSON.stringify(payload);
+    if (jsonStr.length < 95000) cache.put('fs_sa_overview_v1', jsonStr, 30);
+  } catch (e) {}
+  return payload;
 }
 
 function handleAppAdminUpdateConfig_(user, body) {
@@ -167,6 +182,7 @@ function handleAppAdminUpdateConfig_(user, body) {
   else sh.appendRow(['global_config', JSON.stringify(cur), now, user.user_id]);
 
   try { CacheService.getScriptCache().remove('fs_pub_app_cfg'); } catch (e) {}
+  clearAdminOverviewCache_();
   return { ok: true, app_config: cur, message: 'গ্লোবাল অ্যাপ কনফিগারেশন সেভ হয়েছে ✓' };
 }
 
@@ -184,6 +200,7 @@ function handleAppAdminSetSomityStatus_(user, body) {
   var row = findRowByCol_(sSh, 0, somityId);
   if (!row) return { ok: false, error: 'সমিতি পাওয়া যায়নি' };
   sSh.getRange(row.rowIndex, 8).setValue(nextStatus);
+  clearAdminOverviewCache_();
   return { ok: true, somity_id: somityId, status: nextStatus, message: 'সমিতির স্ট্যাটাস আপডেট হয়েছে (' + nextStatus + ')' };
 }
 
@@ -375,6 +392,7 @@ function handleCiPublishApk_(body) {
   else sh.appendRow(['global_config', JSON.stringify(cur), now, 'ci_release_bot']);
 
   try { CacheService.getScriptCache().remove('fs_pub_app_cfg'); } catch (e) {}
+  clearAdminOverviewCache_();
   return {
     ok: true,
     version: rawVer,

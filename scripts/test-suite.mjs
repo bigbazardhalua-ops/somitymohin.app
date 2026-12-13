@@ -672,7 +672,45 @@ async function run() {
   const mpV23 = fs.readFileSync('web-src/modules/members-policy/index.js', 'utf8');
   assert(mpV23.includes('FS.isMemberViewActive(state)') && mpV23.includes('btn-mp-back-admin'), 'Members-Policy respects hybrid member view with 1-tap return to Admin Panel');
 
-  console.log(`✅ ALL ${passed}/${passed} v2.0.3 TESTS PASSED (Hybrid Panel + 5-Tap Logo Shortcut + Smart Auto-Routing + Admin/Member Toggle + Privacy-Transparency Filter).`);
+  // === SECTION 18: v2.0.4 Instant Startup, Zero White-Screen Splash, Fast Obfuscation & 0ms Cache-First Control Center ===
+  const idxHtmlV24 = fs.readFileSync('web-src/index.html', 'utf8');
+  assert(idxHtmlV24.includes('id="fs-boot-splash"'), 'index.html includes instant boot splash to prevent white screen');
+  const rtSrcV24 = fs.readFileSync('web-src/entries/runtime.entry.js', 'utf8');
+  assert(rtSrcV24.includes('hideBootSplash') && !rtSrcV24.includes('await FS.Store.ready()'), 'Startup renders immediately without blocking on IndexedDB hydration');
+  const aaSrcV24 = fs.readFileSync('web-src/modules/app-admin/index.js', 'utf8');
+  assert(aaSrcV24.includes('sa_overview_cache') && aaSrcV24.includes('paintActiveTab') && aaSrcV24.includes('btn-sa-refresh'), 'App Control Center uses 0ms Cache-First rendering & instant tab switching');
+  const obfSrcV24 = fs.readFileSync('scripts/harden-prod-bundle.mjs', 'utf8');
+  assert(obfSrcV24.includes("'--split-strings', 'false'") && !obfSrcV24.includes("'--string-array-encoding', 'base64'"), 'Build-time obfuscator avoids slow split-strings & base64 runtime decode');
+  const saGasV24 = fs.readFileSync('gas/SuperAdminService.gs', 'utf8');
+  assert(saGasV24.includes('fs_sa_overview_v1') && saGasV24.includes('clearAdminOverviewCache_'), 'GAS SuperAdmin overview uses 30s server cache with auto-invalidation');
+
+  // === SECTION 19: v2.0.5 Role-Targeted Admin Voice + Status Bar Notifications, Deduplication & Quiet Hours ===
+  // 19.1 App Admin ring-buffer receives quota, handover & restore events (isolated from regular member ping)
+  const fpAppAdmin = await FS.Api.fastPing('', '', true);
+  assert(fpAppAdmin.ok && Array.isArray(fpAppAdmin.admin_events) && fpAppAdmin.admin_events.some(e => e.type === 'quota_req'), 'App Admin fastPing receives quota_req event');
+  assert(fpAppAdmin.admin_events.some(e => e.type === 'handover_req') && fpAppAdmin.admin_events.some(e => e.type === 'restore_req'), 'App Admin fastPing receives handover_req & restore_req events');
+
+  // 19.2 Somity Admin ring-buffer receives pay_req & bank_req events for sidA, isolated from regular member ping
+  const fpSomAdmin = await FS.Api.fastPing('', sidA, false);
+  assert(fpSomAdmin.ok && fpSomAdmin.admin_events.some(e => e.type === 'pay_req') && fpSomAdmin.admin_events.some(e => e.type === 'bank_req'), 'Somity Admin fastPing receives pay_req & bank_req events');
+  const fpRegular = await FS.Api.fastPing(sidA, '', false);
+  assert(fpRegular.ok && Array.isArray(fpRegular.admin_events) && fpRegular.admin_events.length === 0, 'Regular member fastPing receives 0 admin_events');
+
+  // 19.3 Static verification of VoiceNotifier, Quiet Hours (12AM-6AM), Morning 6:05 AM Digest, Deduplication & Bridge
+  assert(fs.existsSync(`${javaDir}/VoiceNotifier.java`), 'VoiceNotifier.java exists');
+  const vnJava = fs.readFileSync(`${javaDir}/VoiceNotifier.java`, 'utf8');
+  assert(vnJava.includes('isQuietHours') && vnJava.includes('RINGER_MODE_NORMAL') && vnJava.includes('TextToSpeech') && vnJava.includes('new Locale("bn", "BD")'), 'VoiceNotifier enforces quiet hours, silent-mode safety & Bangla TTS');
+  const bswV25 = fs.readFileSync(`${javaDir}/BootSyncWorker.java`, 'utf8');
+  assert(bswV25.includes('VoiceNotifier.isQuietHours()') && bswV25.includes('seen_admin_event_ids_v1') && bswV25.includes('VoiceNotifier.speakOnce') && bswV25.includes('CH_ADMIN_REQ'), 'BootSyncWorker implements quiet hours, event-ID deduplication, 1x voice & CH_ADMIN_REQ');
+  const aschV25 = fs.readFileSync(`${javaDir}/AlarmScheduler.java`, 'utf8');
+  assert(aschV25.includes('scheduleMorningDigestCheck') && aschV25.includes('morning_digest'), 'AlarmScheduler schedules daily 06:05 AM morning digest check');
+  const arV25 = fs.readFileSync(`${javaDir}/AlarmReceiver.java`, 'utf8');
+  assert(arV25.includes('morning_digest') && arV25.includes('fs_morning_digest_sync'), 'AlarmReceiver triggers morning digest BootSyncWorker');
+  assert(mainJava.includes('saveRoleNotificationConfig') && mainJava.includes('setVoiceNotifEnabled') && mainJava.includes('isVoiceNotifEnabled'), 'MainActivity exposes role notification & voice toggle bridge methods');
+  const lnV25 = fs.readFileSync('web-src/modules/launcher/index.js', 'utf8');
+  assert(lnV25.includes('btn-voice-toggle') && lnV25.includes('বাংলা ভয়েস নোটিফিকেশন'), 'Account modal includes Bengali Voice Notification toggle');
+
+  console.log(`✅ ALL ${passed}/${passed} v2.0.5 TESTS PASSED (Role-Targeted Admin Voice + Status Bar + Deduplication + Quiet Hours 12AM-6AM + 6:05AM Morning Digest).`);
 }
 
 run().catch(err => {

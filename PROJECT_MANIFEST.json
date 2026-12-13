@@ -1,27 +1,27 @@
 {
   "project": "Friends Somity (ফ্রেন্ডস সমবায় সমিতি)",
   "application_id": "com.somitymohin.app",
-  "version_name": "2.0.3",
-  "version_code": 16,
+  "version_name": "2.0.5",
+  "version_code": 18,
   "architecture": {
     "frontend": "Android WebViewAssetLoader (https://appassets.androidplatform.net/assets/index.html) + IndexedDB TenantStore + Hybrid Smart Auto-Routing + Admin/Member View Toggle + Smart Back Dispatcher + Neo-Glass UI",
     "backend": "Google Apps Script (GAS) Multi-Tenant Sharded Google Sheets + Member Privacy-Transparency Filter + Quota/Restore/Handover Approvals + Drive Backups",
-    "notifications": "Zero-API ~50ms Ping Cache + Android WorkManager (BootSyncWorker)",
+    "notifications": "Zero-API ~50ms Role-Targeted Ring-Buffer Ping + Android WorkManager (BootSyncWorker) + Offline Bangla TTS (VoiceNotifier) + 12AM-6AM Quiet Hours & 6:05AM Morning Digest",
     "anti_clone_security": "Release Keystore SHA-256 Signature Lock + Package Name Lock + WebView Debug Lock + R8 Log Strip/Repackage + Build-Time JS Obfuscation & Base64 URL Encoding",
     "build_pipeline": "GitHub Actions Private Repo -> npm run check -> Sync Clean Repo -> keytool SHA-256 Pin + harden-prod-bundle.mjs -> Gradle Release APK -> Drive Auto-Publish (ci_publish_apk)"
   },
   "counts": {
     "gas_files": 10,
-    "gas_functions": 138,
+    "gas_functions": 141,
     "web_core_files": 10,
     "web_modules": 13,
     "web_styles": 11,
-    "java_classes": 8,
+    "java_classes": 9,
     "api_actions": 64,
     "sync_ops": 10,
     "sheet_tabs": 25,
-    "bridge_methods": 14,
-    "prod_bundle_bytes": 517518
+    "bridge_methods": 17,
+    "prod_bundle_bytes": 521902
   },
   "api_actions": [
     "admin_global_backup",
@@ -131,16 +131,19 @@
   "bridge_methods": [
     "downloadAndInstallApk",
     "exitApp",
+    "isVoiceNotifEnabled",
     "openExternalUrl",
     "openSms",
     "printWebView",
     "requestIgnoreBatteryOpt",
     "saveApiConfig",
+    "saveRoleNotificationConfig",
     "saveTextFile",
     "saveUserSession",
     "saveWidgetStyle",
     "scheduleInstallmentAlarm",
     "setStatusBarDark",
+    "setVoiceNotifEnabled",
     "shareReceiptPng",
     "updateWidgetSummary"
   ],
@@ -148,17 +151,17 @@
     "gas": [
       {
         "file": "gas/BackupService.gs",
-        "lines": 496,
+        "lines": 498,
         "functions": 19
       },
       {
         "file": "gas/Code.gs",
-        "lines": 772,
-        "functions": 36
+        "lines": 863,
+        "functions": 38
       },
       {
         "file": "gas/FinanceGovService.gs",
-        "lines": 698,
+        "lines": 699,
         "functions": 16
       },
       {
@@ -168,7 +171,7 @@
       },
       {
         "file": "gas/PaymentRequestService.gs",
-        "lines": 333,
+        "lines": 335,
         "functions": 10
       },
       {
@@ -178,17 +181,17 @@
       },
       {
         "file": "gas/SheetTemplateService.gs",
-        "lines": 810,
+        "lines": 814,
         "functions": 17
       },
       {
         "file": "gas/SuperAdminService.gs",
-        "lines": 388,
-        "functions": 9
+        "lines": 406,
+        "functions": 10
       },
       {
         "file": "gas/TenantManager.gs",
-        "lines": 669,
+        "lines": 677,
         "functions": 22
       },
       {
@@ -232,7 +235,8 @@
       "app/src/main/java/com/somitymohin/app/MainActivity.java",
       "app/src/main/java/com/somitymohin/app/QuickReplyDialogActivity.java",
       "app/src/main/java/com/somitymohin/app/SomityApplication.java",
-      "app/src/main/java/com/somitymohin/app/SomityGlassWidgetProvider.java"
+      "app/src/main/java/com/somitymohin/app/SomityGlassWidgetProvider.java",
+      "app/src/main/java/com/somitymohin/app/VoiceNotifier.java"
     ]
   },
   "hard_rules": [

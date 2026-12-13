@@ -5,16 +5,21 @@
   FS.Api = {
     isCloudMode: function() { return !!FS.getApiUrl(); },
 
-    fastPing: async function(somityIdsCsv) {
+    fastPing: async function(somityIdsCsv, adminIdsCsv, isAppAdmin) {
       var ids = String(somityIdsCsv || '').trim();
-      if (!ids) return { ok: true, pings: {}, server_ts: Date.now() };
+      var aIds = String(adminIdsCsv || '').trim();
+      var wantAa = !!isAppAdmin;
+      if (!ids && !aIds && !wantAa) return { ok: true, pings: {}, admin_events: [], server_ts: Date.now() };
       var url = FS.getApiUrl();
       if (!url) {
-        if (typeof FS._localFastPing === 'function') return FS._localFastPing(ids);
+        if (typeof FS._localFastPing === 'function') return FS._localFastPing(ids, aIds, wantAa);
         return { ok: false, offline: true };
       }
       try {
-        var pingUrl = url + (url.indexOf('?') === -1 ? '?' : '&') + 'a=ping&ids=' + encodeURIComponent(ids);
+        var pingUrl = url + (url.indexOf('?') === -1 ? '?' : '&') + 'a=ping';
+        if (ids) pingUrl += '&ids=' + encodeURIComponent(ids);
+        if (aIds) pingUrl += '&admin_ids=' + encodeURIComponent(aIds);
+        if (wantAa) pingUrl += '&app_admin=1';
         var res = await fetch(pingUrl, { method: 'GET', redirect: 'follow' });
         var txt = await res.text();
         return JSON.parse(txt);

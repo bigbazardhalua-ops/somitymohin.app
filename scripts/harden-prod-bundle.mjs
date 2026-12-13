@@ -24,7 +24,6 @@ if (deployId) {
   );
   console.log('✅ Injected & Base64-encoded live GAS_DEPLOYMENT_ID into production bundle.');
 } else {
-  // Even without env override, encode existing DEFAULT_API_URL so plain URL grep does not expose it trivially
   code = code.replace(
     /FS\.DEFAULT_API_URL\s*=\s*'(https:\/\/script\.google\.com\/macros\/s\/[^']+)';/,
     (_, u) => `FS.DEFAULT_API_URL = atob('${Buffer.from(u, 'utf8').toString('base64')}');`
@@ -33,7 +32,7 @@ if (deployId) {
 
 fs.writeFileSync(BUNDLE_PATH, code, 'utf8');
 
-// 2. Apply WebView-safe Build-Time JS Obfuscation (keeps globals like FS, FriendsBridge & callbacks 100% intact)
+// 2. Fast WebView-Optimized Build-Time JS Obfuscation (removes heavy split-strings & base64 runtime decode -> instant startup!)
 const tmpOut = path.join(ROOT, 'app/src/main/assets/app.bundle.obf.js');
 try {
   execFileSync('npx', [
@@ -45,12 +44,10 @@ try {
     '--identifier-names-generator', 'hexadecimal',
     '--rename-globals', 'false',
     '--string-array', 'true',
-    '--string-array-encoding', 'base64',
-    '--string-array-threshold', '0.75',
+    '--string-array-threshold', '0.25',
     '--rotate-string-array', 'true',
-    '--shuffle-string-array', 'true',
-    '--split-strings', 'true',
-    '--split-strings-chunk-length', '12',
+    '--shuffle-string-array', 'false',
+    '--split-strings', 'false',
     '--control-flow-flattening', 'false',
     '--dead-code-injection', 'false',
     '--self-defending', 'false',
@@ -58,13 +55,11 @@ try {
   ], { stdio: 'inherit', timeout: 120000 });
 
   const obfCode = fs.readFileSync(tmpOut, 'utf8');
-  // Syntax-verify obfuscated output before swapping in!
   new vm.Script(obfCode, { filename: 'app.bundle.obf.js' });
   fs.renameSync(tmpOut, BUNDLE_PATH);
-  console.log(`✅ Production JS bundle obfuscated & syntax-verified (${obfCode.length} bytes).`);
+  console.log(`✅ Production JS bundle fast-obfuscated & syntax-verified (${obfCode.length} bytes).`);
 } catch (err) {
   try { if (fs.existsSync(tmpOut)) fs.unlinkSync(tmpOut); } catch (e) {}
-  // Syntax-verify URL-encoded compacted fallback so CI build never fails on transient npm registry outages
   new vm.Script(code, { filename: 'app.bundle.js' });
   console.warn('⚠️ javascript-obfuscator skipped (offline/registry fallback) — URL-encoded compacted prod bundle verified.');
 }

@@ -121,6 +121,8 @@ function handleCreateSomity_(user, body) {
 
   try { rebuildHumanSheets_(ss, somityId); } catch (e) {}
   updatePingCache_(somityId, 'notice', user.name, '', user.user_id, 'notice', '');
+  clearAdminOverviewCache_();
+  if (initStatus === 'pending') pushAdminPingEvent_('app_admin', 'SOM_' + somityId, 'somity_approval', user.user_id, somityId, name);
 
   return { ok: true, somity: settings, somities: listUserSomities_(master, user.user_id), somity_quota: computeUserSomityQuota_(master, user) };
 }
@@ -183,8 +185,10 @@ function handleJoinByCode_(user, body) {
     }
   }
 
-  reqSh.appendRow(['REQ_' + Date.now(), somityId, user.user_id, user.phone, user.name, note, 'pending', Date.now()]);
-  updatePingCache_(somityId, 'join_request', user.name, user.name + ' যোগদানের আবেদন করেছেন');
+  var jReqId = 'REQ_' + Date.now();
+  reqSh.appendRow([jReqId, somityId, user.user_id, user.phone, user.name, note, 'pending', Date.now()]);
+  updatePingCache_(somityId, 'join_request', user.name, '', user.user_id, 'notice', '');
+  pushAdminPingEvent_('som_' + somityId, jReqId, 'join_req', user.user_id, somityId, somName);
   return { ok: true, somity_name: somName, message: 'আবেদন পাঠানো হয়েছে। এডমিন অ্যাপ্রুভ করলে যুক্ত হবেন।' };
 }
 
@@ -629,6 +633,8 @@ function handleSomityQuotaRequest_(user, body) {
     reqId, user.user_id, user.phone, user.name, quota.owned, reason,
     'pending', '', '', now, now
   ], [2]);
+  clearAdminOverviewCache_();
+  pushAdminPingEvent_('app_admin', reqId, 'quota_req', user.user_id, '', user.name);
 
   return {
     ok: true,
@@ -660,9 +666,11 @@ function handleAdminQuotaReview_(user, body) {
   var now = Date.now();
   if (decision === 'reject') {
     qSh.getRange(rowObj.rowIndex, 7, 1, 5).setValues([['rejected', adminNote || 'অ্যাপ অ্যাডমিন বাতিল করেছেন — প্রয়োজনে পুনরায় আবেদন করুন', user.name, r[9], now]]);
+    clearAdminOverviewCache_();
     return { ok: true, status: 'rejected', message: 'সমিতি খোলার আবেদন বাতিল করা হয়েছে (ইউজার প্রয়োজনে আবার আবেদন করতে পারবেন)।' };
   }
 
   qSh.getRange(rowObj.rowIndex, 7, 1, 5).setValues([['approved', adminNote || '+১ নতুন সমিতি খোলার অনুমতি দেওয়া হলো', user.name, r[9], now]]);
+  clearAdminOverviewCache_();
   return { ok: true, status: 'approved', message: String(r[3] || 'ইউজার') + '-এর জন্য +১ নতুন সমিতি খোলার ট্যাব ওপেন করা হয়েছে ✓' };
 }

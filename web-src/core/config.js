@@ -3,7 +3,7 @@
   var BN_DIGITS = ['০', '১', '২', '৩', '৪', '৫', '৬', '৭', '৮', '৯'];
   var FS = global.FS = global.FS || {};
 
-  FS.APP_VERSION = '2.0.3';
+  FS.APP_VERSION = '2.0.5';
   FS.DEFAULT_API_URL = 'https://script.google.com/macros/s/AKfycbyPQbwYKMK0yrT7BDOvPCxZahBVBpcEfNxvUvi0oQvdIJ62PERDcZUMJ9usUGwaiT_fyg/exec';
   FS.STORAGE_PREFIX = 'fs_v1';
 

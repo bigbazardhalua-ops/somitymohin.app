@@ -6,10 +6,34 @@ import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import androidx.core.app.NotificationCompat;
+import androidx.work.Constraints;
+import androidx.work.ExistingWorkPolicy;
+import androidx.work.NetworkType;
+import androidx.work.OneTimeWorkRequest;
+import androidx.work.WorkManager;
 
 public class AlarmReceiver extends BroadcastReceiver {
     @Override
     public void onReceive(Context ctx, Intent intent) {
+        String actionType = intent != null ? intent.getStringExtra("action_type") : null;
+        if ("morning_digest".equals(actionType)) {
+            Constraints c = new Constraints.Builder()
+                    .setRequiredNetworkType(NetworkType.CONNECTED)
+                    .build();
+            OneTimeWorkRequest req = new OneTimeWorkRequest.Builder(BootSyncWorker.class)
+                    .setConstraints(c)
+                    .build();
+            WorkManager.getInstance(ctx.getApplicationContext()).enqueueUniqueWork(
+                    "fs_morning_digest_sync",
+                    ExistingWorkPolicy.REPLACE,
+                    req
+            );
+            AlarmScheduler.scheduleMorningDigestCheck(ctx);
+            return;
+        }
+
+        if (VoiceNotifier.isQuietHours()) return;
+
         String somityId = intent.getStringExtra("somity_id");
         String somityName = intent.getStringExtra("somity_name");
         int dueDay = intent.getIntExtra("due_day", 10);
@@ -36,7 +60,6 @@ public class AlarmReceiver extends BroadcastReceiver {
         NotificationManager nm = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
         if (nm != null) nm.notify((int) (System.currentTimeMillis() & 0xFFFF), b.build());
 
-        // Auto-schedule next month's offline reminder
         if (somityId != null && !somityId.isEmpty()) {
             AlarmScheduler.scheduleMonthlyReminder(ctx, somityId, somityName, dueDay, amount);
         }

@@ -1,10 +1,10 @@
-/* Friends Somity v2.0.3 PRODUCTION (Stripped) */
+/* Friends Somity v2.0.5 PRODUCTION (Stripped) */
 "use strict";
 (function(global) {
 'use strict';
 var BN_DIGITS = ['০', '১', '২', '৩', '৪', '৫', '৬', '৭', '৮', '৯'];
 var FS = global.FS = global.FS || {};
-FS.APP_VERSION = '2.0.3';
+FS.APP_VERSION = '2.0.5';
 FS.DEFAULT_API_URL = 'https://script.google.com/macros/s/AKfycbyPQbwYKMK0yrT7BDOvPCxZahBVBpcEfNxvUvi0oQvdIJ62PERDcZUMJ9usUGwaiT_fyg/exec';
 FS.STORAGE_PREFIX = 'fs_v1';
 FS.toBn = function(val) {
@@ -475,16 +475,21 @@ FS.Store.setTenant(userId, somityId, 'pending_queue', list);
 var FS = global.FS = global.FS || {};
 FS.Api = {
 isCloudMode: function() { return !!FS.getApiUrl(); },
-fastPing: async function(somityIdsCsv) {
+fastPing: async function(somityIdsCsv, adminIdsCsv, isAppAdmin) {
 var ids = String(somityIdsCsv || '').trim();
-if (!ids) return { ok: true, pings: {}, server_ts: Date.now() };
+var aIds = String(adminIdsCsv || '').trim();
+var wantAa = !!isAppAdmin;
+if (!ids && !aIds && !wantAa) return { ok: true, pings: {}, admin_events: [], server_ts: Date.now() };
 var url = FS.getApiUrl();
 if (!url) {
-if (typeof FS._localFastPing === 'function') return FS._localFastPing(ids);
+if (typeof FS._localFastPing === 'function') return FS._localFastPing(ids, aIds, wantAa);
 return { ok: false, offline: true };
 }
 try {
-var pingUrl = url + (url.indexOf('?') === -1 ? '?' : '&') + 'a=ping&ids=' + encodeURIComponent(ids);
+var pingUrl = url + (url.indexOf('?') === -1 ? '?' : '&') + 'a=ping';
+if (ids) pingUrl += '&ids=' + encodeURIComponent(ids);
+if (aIds) pingUrl += '&admin_ids=' + encodeURIComponent(aIds);
+if (wantAa) pingUrl += '&app_admin=1';
 var res = await fetch(pingUrl, { method: 'GET', redirect: 'follow' });
 var txt = await res.text();
 return JSON.parse(txt);
@@ -560,15 +565,25 @@ return (s && s.app_config) || { feature_flags: {}, broadcast_notice: '', apk_upd
 },
 saveSession: function(data) {
 FS.Store.setGlobal('session', data);
+var somList = data && Array.isArray(data.somities) ? data.somities : [];
 if (global.FriendsBridge && typeof global.FriendsBridge.saveUserSession === 'function') {
-var ids = (data.somities || []).map(function(s) { return s.somity_id; }).join(',');
-global.FriendsBridge.saveUserSession(data.user.user_id, ids);
+var ids = somList.map(function(s) { return s.somity_id; }).join(',');
+global.FriendsBridge.saveUserSession(data && data.user ? data.user.user_id : '', ids);
+}
+if (global.FriendsBridge && typeof global.FriendsBridge.saveRoleNotificationConfig === 'function') {
+var adminIds = somList.filter(function(s) {
+return ['owner', 'admin', 'cashier', 'officer'].indexOf(s.role) !== -1;
+}).map(function(s) { return s.somity_id; }).join(',');
+global.FriendsBridge.saveRoleNotificationConfig(!!(data && data.is_app_admin), adminIds);
 }
 },
 clearSession: function() {
 FS.Store.removeGlobal('session');
 if (global.FriendsBridge && typeof global.FriendsBridge.saveUserSession === 'function') {
 global.FriendsBridge.saveUserSession('', '');
+}
+if (global.FriendsBridge && typeof global.FriendsBridge.saveRoleNotificationConfig === 'function') {
+global.FriendsBridge.saveRoleNotificationConfig(false, '');
 }
 },
 register: async function(name, phone, pin, recovery, inviteCode) {
@@ -1611,6 +1626,12 @@ FS.UI.openModal('অ্যাকাউন্ট ও নিরাপত্তা'
 (FS.AppLock && FS.AppLock.isEnabled() ? '<button id="btn-al-off" class="btn btn-sm btn-danger">বন্ধ</button>' : '') +
 '</div>' +
 '</div>' +
+'<div class="neo-inset" style="margin-top:12px;">' +
+'<div class="row-between">' +
+'<div><strong>বাংলা ভয়েস নোটিফিকেশন</strong><div class="muted" style="font-size:11.5px;">অ্যাডমিন রিকোয়েস্টে ১ বার বলবে (রাত ১২–সকাল ৬ বন্ধ)</div></div>' +
+'<button id="btn-voice-toggle" class="btn btn-sm ' + (FS.Store.getGlobal('voice_notif_enabled', true) !== false ? 'btn-green' : '') + '">' + (FS.Store.getGlobal('voice_notif_enabled', true) !== false ? 'চালু ✓' : 'বন্ধ') + '</button>' +
+'</div>' +
+'</div>' +
 '<button id="btn-acc-out" class="btn btn-danger" style="width:100%;margin-top:12px;">নিরাপদ লগআউট</button>',
 function() {
 document.getElementById('btn-cp-save').onclick = async function() {
@@ -1629,6 +1650,18 @@ if (document.getElementById('btn-al-off')) {
 document.getElementById('btn-al-off').onclick = function() {
 FS.AppLock.disable();
 FS.UI.toast('অ্যাপ লক বন্ধ করা হয়েছে');
+FS.UI.closeModal();
+FS.Launcher.openAccountModal();
+};
+}
+if (document.getElementById('btn-voice-toggle')) {
+document.getElementById('btn-voice-toggle').onclick = function() {
+var nextV = !(FS.Store.getGlobal('voice_notif_enabled', true) !== false);
+FS.Store.setGlobal('voice_notif_enabled', nextV);
+if (global.FriendsBridge && typeof global.FriendsBridge.setVoiceNotifEnabled === 'function') {
+global.FriendsBridge.setVoiceNotifEnabled(nextV);
+}
+FS.UI.toast(nextV ? 'বাংলা ভয়েস নোটিফিকেশন চালু হয়েছে ✓' : 'বাংলা ভয়েস নোটিফিকেশন বন্ধ করা হয়েছে');
 FS.UI.closeModal();
 FS.Launcher.openAccountModal();
 };
@@ -2068,11 +2101,37 @@ var activeTab = 'overview';
 var somityFilter = 'all';
 var somityQuery = '';
 var cachedOverview = null;
+var cachedAt = 0;
+function paintActiveTab(container, res) {
+if (!container || !res) return;
+var pHo = (res.stats && res.stats.pending_handovers) || 0;
+var hoTabEl = document.getElementById('sa-tab-ho');
+if (hoTabEl) hoTabEl.textContent = pHo > 0 ? ('হ্যান্ডওভার (' + FS.toBn(pHo) + ')') : 'হ্যান্ডওভার';
+var pRst = (res.stats && res.stats.pending_restores) || 0;
+var rstTabEl = document.getElementById('sa-tab-rst');
+if (rstTabEl) rstTabEl.textContent = pRst > 0 ? ('রিস্টোর (' + FS.toBn(pRst) + ')') : 'রিস্টোর';
+var pQta = (res.stats && res.stats.pending_quotas) || 0;
+var qtaTabEl = document.getElementById('sa-tab-qta');
+if (qtaTabEl) qtaTabEl.textContent = pQta > 0 ? ('কোটা (' + FS.toBn(pQta) + ')') : 'কোটা';
+var slot = document.getElementById('sa-slot');
+if (!slot) return;
+if (activeTab === 'overview') renderOverviewFlags(slot, res);
+else if (activeTab === 'branches') renderBranches(slot, res);
+else if (activeTab === 'handovers') renderHandoversTab(slot, res);
+else if (activeTab === 'restores') renderRestoresTab(slot, res);
+else if (activeTab === 'quotas') renderQuotasTab(slot, res);
+else if (activeTab === 'broadcast') renderBroadcastApk(slot, res);
+else renderSystemTools(slot, res);
+}
 FS.AppAdmin = {
-render: async function(container) {
+render: async function(container, forceRefresh) {
 if (!FS.Auth.isAppAdmin()) {
 FS.App.exitAppAdmin();
 return;
+}
+if (!cachedOverview && FS.Store) {
+var persisted = FS.Store.getGlobal('sa_overview_cache', null);
+if (persisted && persisted.ok) cachedOverview = persisted;
 }
 container.innerHTML =
 '<div class="row-between" style="margin-bottom:12px;">' +
@@ -2080,7 +2139,10 @@ container.innerHTML =
 '<span class="badge badge-coral">SUPER ADMIN • স্তর ১</span>' +
 '<h2 style="margin:4px 0 0;font-size:19px;">অ্যাপ কন্ট্রোল সেন্টার</h2>' +
 '</div>' +
+'<div class="row-gap" style="gap:6px;">' +
+'<button id="btn-sa-refresh" class="btn btn-sm" title="রিফ্রেশ">' + FSIcons.svg('sync', 14) + '</button>' +
 '<button id="btn-sa-back" class="btn btn-sm">← লঞ্চার</button>' +
+'</div>' +
 '</div>' +
 '<div class="seg-tabs">' +
 '<button class="seg-tab ' + (activeTab === 'overview' ? 'active' : '') + '" data-sat="overview">ফ্ল্যাগ</button>' +
@@ -2091,39 +2153,43 @@ container.innerHTML =
 '<button class="seg-tab ' + (activeTab === 'broadcast' ? 'active' : '') + '" data-sat="broadcast">নোটিশ/APK</button>' +
 '<button class="seg-tab ' + (activeTab === 'system' ? 'active' : '') + '" data-sat="system">সার্ভার</button>' +
 '</div>' +
-'<div id="sa-slot"><div class="neo-card muted-center">ডেটা লোড হচ্ছে...</div></div>';
+'<div id="sa-slot">' + (cachedOverview ? '' : '<div class="neo-card muted-center">ডেটা লোড হচ্ছে...</div>') + '</div>';
 document.getElementById('btn-sa-back').onclick = function() { FS.App.exitAppAdmin(); };
+document.getElementById('btn-sa-refresh').onclick = function() {
+FS.UI.toast('আপডেট হচ্ছে...');
+FS.AppAdmin.render(container, true);
+};
 container.querySelectorAll('[data-sat]').forEach(function(b) {
 b.onclick = function() {
 activeTab = b.getAttribute('data-sat');
-FS.AppAdmin.render(container);
+container.querySelectorAll('[data-sat]').forEach(function(x) {
+x.classList.toggle('active', x.getAttribute('data-sat') === activeTab);
+});
+if (cachedOverview) paintActiveTab(container, cachedOverview);
+else FS.AppAdmin.render(container, true);
 };
 });
+if (cachedOverview) {
+paintActiveTab(container, cachedOverview);
+}
+var isFresh = cachedOverview && cachedAt > 0 && (Date.now() - cachedAt < 20000);
+if (isFresh && !forceRefresh) return;
 var res = await FS.Api.call('admin_overview', {});
 if (!res.ok) {
-document.getElementById('sa-slot').innerHTML = '<div class="neo-card muted-center">' + FS.esc(res.error || 'লোড ব্যর্থ') + '</div>';
+if (!cachedOverview) {
+var sEl = document.getElementById('sa-slot');
+if (sEl) sEl.innerHTML = '<div class="neo-card muted-center">' + FS.esc(res.error || 'লোড ব্যর্থ') + '</div>';
+}
 return;
 }
 cachedOverview = res;
+cachedAt = Date.now();
+if (FS.Store) FS.Store.setGlobal('sa_overview_cache', res);
 var s = FS.Auth.getSession();
 if (s && res.app_config) { s.app_config = res.app_config; FS.Auth.saveSession(s); }
-var pHo = (res.stats && res.stats.pending_handovers) || 0;
-var hoTabEl = document.getElementById('sa-tab-ho');
-if (hoTabEl && pHo > 0) hoTabEl.textContent = 'হ্যান্ডওভার (' + FS.toBn(pHo) + ')';
-var pRst = (res.stats && res.stats.pending_restores) || 0;
-var rstTabEl = document.getElementById('sa-tab-rst');
-if (rstTabEl && pRst > 0) rstTabEl.textContent = 'রিস্টোর (' + FS.toBn(pRst) + ')';
-var pQta = (res.stats && res.stats.pending_quotas) || 0;
-var qtaTabEl = document.getElementById('sa-tab-qta');
-if (qtaTabEl && pQta > 0) qtaTabEl.textContent = 'কোটা (' + FS.toBn(pQta) + ')';
-var slot = document.getElementById('sa-slot');
-if (activeTab === 'overview') renderOverviewFlags(slot, res);
-else if (activeTab === 'branches') renderBranches(slot, res);
-else if (activeTab === 'handovers') renderHandoversTab(slot, res);
-else if (activeTab === 'restores') renderRestoresTab(slot, res);
-else if (activeTab === 'quotas') renderQuotasTab(slot, res);
-else if (activeTab === 'broadcast') renderBroadcastApk(slot, res);
-else renderSystemTools(slot, res);
+if (FS.App && FS.App.inAppAdmin) {
+paintActiveTab(container, res);
+}
 }
 };
 function renderOverviewFlags(slot, data) {
@@ -2231,7 +2297,7 @@ box.querySelectorAll('[data-sa-st]').forEach(function(b) {
 b.onclick = async function() {
 var res = await FS.Api.call('admin_set_somity_status', { somity_id: b.getAttribute('data-sa-st'), status: b.getAttribute('data-next') });
 FS.UI.toast(res.ok ? res.message : (res.error || 'ব্যর্থ'));
-if (res.ok) FS.AppAdmin.render(document.getElementById('view-app-admin'));
+if (res.ok) FS.AppAdmin.render(document.getElementById('view-app-admin'), true);
 };
 });
 box.querySelectorAll('[data-sa-rb]').forEach(function(b) {
@@ -2410,7 +2476,7 @@ btn.disabled = true;
 if (dec === 'approve') FS.UI.toast('স্ট্যান্ডঅ্যালোন শিট তৈরি ও অনুমোদন হচ্ছে...');
 var res = await FS.Api.call('admin_handover_review', { req_id: id, decision: dec });
 FS.UI.toast(res.ok ? res.message : (res.error || 'ব্যর্থ'));
-if (res.ok) FS.AppAdmin.render(document.getElementById('view-app-admin'));
+if (res.ok) FS.AppAdmin.render(document.getElementById('view-app-admin'), true);
 else btn.disabled = false;
 };
 });
@@ -2455,7 +2521,7 @@ btn.disabled = true;
 if (dec === 'approve') FS.UI.toast('সেফটি কপি সংরক্ষণ ও ব্যাকআপ রিস্টোর হচ্ছে...');
 var res = await FS.Api.call('admin_restore_review', { req_id: id, decision: dec });
 FS.UI.toast(res.ok ? res.message : (res.error || 'ব্যর্থ'));
-if (res.ok) FS.AppAdmin.render(document.getElementById('view-app-admin'));
+if (res.ok) FS.AppAdmin.render(document.getElementById('view-app-admin'), true);
 else btn.disabled = false;
 };
 });
@@ -2499,7 +2565,7 @@ var id = btn.getAttribute('data-qta-id');
 btn.disabled = true;
 var res = await FS.Api.call('admin_quota_review', { req_id: id, decision: dec });
 FS.UI.toast(res.ok ? res.message : (res.error || 'ব্যর্থ'));
-if (res.ok) FS.AppAdmin.render(document.getElementById('view-app-admin'));
+if (res.ok) FS.AppAdmin.render(document.getElementById('view-app-admin'), true);
 else btn.disabled = false;
 };
 });
@@ -8763,11 +8829,20 @@ activeTab: 'home',
 inAppAdmin: false,
 chatPollTimer: null,
 lastKnownMsgCount: 0,
-init: async function() {
-if (FS.Store && typeof FS.Store.ready === 'function') await FS.Store.ready();
+hideBootSplash: function() {
+var sp = document.getElementById('fs-boot-splash');
+if (sp) {
+sp.style.opacity = '0';
+setTimeout(function() { if (sp && sp.parentNode) sp.parentNode.removeChild(sp); }, 180);
+}
+},
+init: function() {
 FS.setTheme(FS.getTheme());
 if (global.FriendsBridge && typeof global.FriendsBridge.saveApiConfig === 'function') {
 global.FriendsBridge.saveApiConfig(FS.getApiUrl());
+}
+if (global.FriendsBridge && typeof global.FriendsBridge.isVoiceNotifEnabled === 'function' && FS.Store) {
+FS.Store.setGlobal('voice_notif_enabled', !!global.FriendsBridge.isVoiceNotifEnabled());
 }
 document.querySelectorAll('.nav-ico').forEach(function(el) {
 el.innerHTML = FSIcons.svg(el.getAttribute('data-ico'), 20);
@@ -8808,8 +8883,20 @@ FS.AppLock.initResumeGuard();
 FS.AppLock.checkAndShowIfNeeded(false);
 }
 if (FS.Updater) FS.Updater.checkAndEnforce();
+var hadSessionAtBoot = !!(FS.Auth && FS.Auth.getSession());
 if (!FS.App._autoRouteIfEligible()) {
 FS.App.route();
+}
+FS.App.hideBootSplash();
+if (FS.Store && typeof FS.Store.ready === 'function') {
+FS.Store.ready().then(function() {
+var nowHasSession = !!(FS.Auth && FS.Auth.getSession());
+if (!hadSessionAtBoot && nowHasSession) {
+if (!FS.App._autoRouteIfEligible()) FS.App.route();
+} else if (FS.App.activeSomityId) {
+FS.App.renderCurrentTab();
+}
+}).catch(function() {});
 }
 },
 updateHeader: function() {
@@ -9046,6 +9133,10 @@ FS.App.updateSyncIndicator();
 }
 };
 global.openFromAndroidNotification = function(somityId, tab) {
+if (tab === 'app_admin' && FS.Auth && FS.Auth.isAppAdmin()) {
+FS.App.openAppAdmin();
+return;
+}
 if (somityId) FS.App.openSomity(somityId, tab || 'chat');
 };
 var lastBackPressTs = 0;

@@ -122,7 +122,8 @@ function handlePayReqSubmit_(user, body) {
     'pending', '', '', '', now, now
   ], [4, 8, 9]);
 
-  updatePingCache_(somityId, 'notice', memberName, '৳' + amt + ' পেমেন্ট রিকোয়েস্ট পাঠিয়েছেন (' + method + ')');
+  updatePingCache_(somityId, 'notice', memberName, '', user.user_id, 'notice', '');
+  pushAdminPingEvent_('som_' + somityId, reqId, txType === 'loan_repay' ? 'loan_pay_req' : 'pay_req', user.user_id, somityId, ctx.name);
   return { ok: true, req_id: reqId, status: 'pending', message: 'পেমেন্ট রিকোয়েস্ট পাঠানো হয়েছে। অ্যাডমিন অ্যাপ্রুভ করলেই আপনার হিসাবে যুক্ত হবে ✓' };
 }
 
@@ -219,7 +220,8 @@ function handleBankReqSubmit_(user, body) {
     breqId, memberId, memberName, bankName.slice(0, 80), String(body.note || '').slice(0, 200),
     'pending', '', now, now
   ]);
-  updatePingCache_(somityId, 'notice', memberName, 'নতুন ব্যাংক অ্যাকাউন্ট (' + bankName + ') অনুরোধ করেছেন');
+  updatePingCache_(somityId, 'notice', memberName, '', user.user_id, 'notice', '');
+  pushAdminPingEvent_('som_' + somityId, breqId, 'bank_req', user.user_id, somityId, ctx.name);
   return { ok: true, breq_id: breqId, message: 'সেম-ব্যাংক রিকোয়েস্ট অ্যাডমিনের কাছে পাঠানো হয়েছে ✓' };
 }
 

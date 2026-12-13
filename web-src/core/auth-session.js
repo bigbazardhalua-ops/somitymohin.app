@@ -32,15 +32,25 @@
     },
     saveSession: function(data) {
       FS.Store.setGlobal('session', data);
+      var somList = data && Array.isArray(data.somities) ? data.somities : [];
       if (global.FriendsBridge && typeof global.FriendsBridge.saveUserSession === 'function') {
-        var ids = (data.somities || []).map(function(s) { return s.somity_id; }).join(',');
-        global.FriendsBridge.saveUserSession(data.user.user_id, ids);
+        var ids = somList.map(function(s) { return s.somity_id; }).join(',');
+        global.FriendsBridge.saveUserSession(data && data.user ? data.user.user_id : '', ids);
+      }
+      if (global.FriendsBridge && typeof global.FriendsBridge.saveRoleNotificationConfig === 'function') {
+        var adminIds = somList.filter(function(s) {
+          return ['owner', 'admin', 'cashier', 'officer'].indexOf(s.role) !== -1;
+        }).map(function(s) { return s.somity_id; }).join(',');
+        global.FriendsBridge.saveRoleNotificationConfig(!!(data && data.is_app_admin), adminIds);
       }
     },
     clearSession: function() {
       FS.Store.removeGlobal('session');
       if (global.FriendsBridge && typeof global.FriendsBridge.saveUserSession === 'function') {
         global.FriendsBridge.saveUserSession('', '');
+      }
+      if (global.FriendsBridge && typeof global.FriendsBridge.saveRoleNotificationConfig === 'function') {
+        global.FriendsBridge.saveRoleNotificationConfig(false, '');
       }
     },
     register: async function(name, phone, pin, recovery, inviteCode) {

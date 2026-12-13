@@ -5,12 +5,41 @@
   var somityFilter = 'all';
   var somityQuery = '';
   var cachedOverview = null;
+  var cachedAt = 0;
+
+  function paintActiveTab(container, res) {
+    if (!container || !res) return;
+    var pHo = (res.stats && res.stats.pending_handovers) || 0;
+    var hoTabEl = document.getElementById('sa-tab-ho');
+    if (hoTabEl) hoTabEl.textContent = pHo > 0 ? ('হ্যান্ডওভার (' + FS.toBn(pHo) + ')') : 'হ্যান্ডওভার';
+    var pRst = (res.stats && res.stats.pending_restores) || 0;
+    var rstTabEl = document.getElementById('sa-tab-rst');
+    if (rstTabEl) rstTabEl.textContent = pRst > 0 ? ('রিস্টোর (' + FS.toBn(pRst) + ')') : 'রিস্টোর';
+    var pQta = (res.stats && res.stats.pending_quotas) || 0;
+    var qtaTabEl = document.getElementById('sa-tab-qta');
+    if (qtaTabEl) qtaTabEl.textContent = pQta > 0 ? ('কোটা (' + FS.toBn(pQta) + ')') : 'কোটা';
+
+    var slot = document.getElementById('sa-slot');
+    if (!slot) return;
+    if (activeTab === 'overview') renderOverviewFlags(slot, res);
+    else if (activeTab === 'branches') renderBranches(slot, res);
+    else if (activeTab === 'handovers') renderHandoversTab(slot, res);
+    else if (activeTab === 'restores') renderRestoresTab(slot, res);
+    else if (activeTab === 'quotas') renderQuotasTab(slot, res);
+    else if (activeTab === 'broadcast') renderBroadcastApk(slot, res);
+    else renderSystemTools(slot, res);
+  }
 
   FS.AppAdmin = {
-    render: async function(container) {
+    render: async function(container, forceRefresh) {
       if (!FS.Auth.isAppAdmin()) {
         FS.App.exitAppAdmin();
         return;
+      }
+
+      if (!cachedOverview && FS.Store) {
+        var persisted = FS.Store.getGlobal('sa_overview_cache', null);
+        if (persisted && persisted.ok) cachedOverview = persisted;
       }
 
       container.innerHTML =
@@ -19,7 +48,10 @@
             '<span class="badge badge-coral">SUPER ADMIN • স্তর ১</span>' +
             '<h2 style="margin:4px 0 0;font-size:19px;">অ্যাপ কন্ট্রোল সেন্টার</h2>' +
           '</div>' +
-          '<button id="btn-sa-back" class="btn btn-sm">← লঞ্চার</button>' +
+          '<div class="row-gap" style="gap:6px;">' +
+            '<button id="btn-sa-refresh" class="btn btn-sm" title="রিফ্রেশ">' + FSIcons.svg('sync', 14) + '</button>' +
+            '<button id="btn-sa-back" class="btn btn-sm">← লঞ্চার</button>' +
+          '</div>' +
         '</div>' +
         '<div class="seg-tabs">' +
           '<button class="seg-tab ' + (activeTab === 'overview' ? 'active' : '') + '" data-sat="overview">ফ্ল্যাগ</button>' +
@@ -30,43 +62,49 @@
           '<button class="seg-tab ' + (activeTab === 'broadcast' ? 'active' : '') + '" data-sat="broadcast">নোটিশ/APK</button>' +
           '<button class="seg-tab ' + (activeTab === 'system' ? 'active' : '') + '" data-sat="system">সার্ভার</button>' +
         '</div>' +
-        '<div id="sa-slot"><div class="neo-card muted-center">ডেটা লোড হচ্ছে...</div></div>';
+        '<div id="sa-slot">' + (cachedOverview ? '' : '<div class="neo-card muted-center">ডেটা লোড হচ্ছে...</div>') + '</div>';
 
       document.getElementById('btn-sa-back').onclick = function() { FS.App.exitAppAdmin(); };
+      document.getElementById('btn-sa-refresh').onclick = function() {
+        FS.UI.toast('আপডেট হচ্ছে...');
+        FS.AppAdmin.render(container, true);
+      };
       container.querySelectorAll('[data-sat]').forEach(function(b) {
         b.onclick = function() {
           activeTab = b.getAttribute('data-sat');
-          FS.AppAdmin.render(container);
+          container.querySelectorAll('[data-sat]').forEach(function(x) {
+            x.classList.toggle('active', x.getAttribute('data-sat') === activeTab);
+          });
+          if (cachedOverview) paintActiveTab(container, cachedOverview);
+          else FS.AppAdmin.render(container, true);
         };
       });
 
+      // 0ms Instant Cache-First Paint!
+      if (cachedOverview) {
+        paintActiveTab(container, cachedOverview);
+      }
+
+      var isFresh = cachedOverview && cachedAt > 0 && (Date.now() - cachedAt < 20000);
+      if (isFresh && !forceRefresh) return;
+
       var res = await FS.Api.call('admin_overview', {});
       if (!res.ok) {
-        document.getElementById('sa-slot').innerHTML = '<div class="neo-card muted-center">' + FS.esc(res.error || 'লোড ব্যর্থ') + '</div>';
+        if (!cachedOverview) {
+          var sEl = document.getElementById('sa-slot');
+          if (sEl) sEl.innerHTML = '<div class="neo-card muted-center">' + FS.esc(res.error || 'লোড ব্যর্থ') + '</div>';
+        }
         return;
       }
       cachedOverview = res;
+      cachedAt = Date.now();
+      if (FS.Store) FS.Store.setGlobal('sa_overview_cache', res);
       var s = FS.Auth.getSession();
       if (s && res.app_config) { s.app_config = res.app_config; FS.Auth.saveSession(s); }
 
-      var pHo = (res.stats && res.stats.pending_handovers) || 0;
-      var hoTabEl = document.getElementById('sa-tab-ho');
-      if (hoTabEl && pHo > 0) hoTabEl.textContent = 'হ্যান্ডওভার (' + FS.toBn(pHo) + ')';
-      var pRst = (res.stats && res.stats.pending_restores) || 0;
-      var rstTabEl = document.getElementById('sa-tab-rst');
-      if (rstTabEl && pRst > 0) rstTabEl.textContent = 'রিস্টোর (' + FS.toBn(pRst) + ')';
-      var pQta = (res.stats && res.stats.pending_quotas) || 0;
-      var qtaTabEl = document.getElementById('sa-tab-qta');
-      if (qtaTabEl && pQta > 0) qtaTabEl.textContent = 'কোটা (' + FS.toBn(pQta) + ')';
-
-      var slot = document.getElementById('sa-slot');
-      if (activeTab === 'overview') renderOverviewFlags(slot, res);
-      else if (activeTab === 'branches') renderBranches(slot, res);
-      else if (activeTab === 'handovers') renderHandoversTab(slot, res);
-      else if (activeTab === 'restores') renderRestoresTab(slot, res);
-      else if (activeTab === 'quotas') renderQuotasTab(slot, res);
-      else if (activeTab === 'broadcast') renderBroadcastApk(slot, res);
-      else renderSystemTools(slot, res);
+      if (FS.App && FS.App.inAppAdmin) {
+        paintActiveTab(container, res);
+      }
     }
   };
 
@@ -182,7 +220,7 @@
         b.onclick = async function() {
           var res = await FS.Api.call('admin_set_somity_status', { somity_id: b.getAttribute('data-sa-st'), status: b.getAttribute('data-next') });
           FS.UI.toast(res.ok ? res.message : (res.error || 'ব্যর্থ'));
-          if (res.ok) FS.AppAdmin.render(document.getElementById('view-app-admin'));
+          if (res.ok) FS.AppAdmin.render(document.getElementById('view-app-admin'), true);
         };
       });
       box.querySelectorAll('[data-sa-rb]').forEach(function(b) {
@@ -369,7 +407,7 @@
         if (dec === 'approve') FS.UI.toast('স্ট্যান্ডঅ্যালোন শিট তৈরি ও অনুমোদন হচ্ছে...');
         var res = await FS.Api.call('admin_handover_review', { req_id: id, decision: dec });
         FS.UI.toast(res.ok ? res.message : (res.error || 'ব্যর্থ'));
-        if (res.ok) FS.AppAdmin.render(document.getElementById('view-app-admin'));
+        if (res.ok) FS.AppAdmin.render(document.getElementById('view-app-admin'), true);
         else btn.disabled = false;
       };
     });
@@ -415,7 +453,7 @@
         if (dec === 'approve') FS.UI.toast('সেফটি কপি সংরক্ষণ ও ব্যাকআপ রিস্টোর হচ্ছে...');
         var res = await FS.Api.call('admin_restore_review', { req_id: id, decision: dec });
         FS.UI.toast(res.ok ? res.message : (res.error || 'ব্যর্থ'));
-        if (res.ok) FS.AppAdmin.render(document.getElementById('view-app-admin'));
+        if (res.ok) FS.AppAdmin.render(document.getElementById('view-app-admin'), true);
         else btn.disabled = false;
       };
     });
@@ -460,7 +498,7 @@
         btn.disabled = true;
         var res = await FS.Api.call('admin_quota_review', { req_id: id, decision: dec });
         FS.UI.toast(res.ok ? res.message : (res.error || 'ব্যর্থ'));
-        if (res.ok) FS.AppAdmin.render(document.getElementById('view-app-admin'));
+        if (res.ok) FS.AppAdmin.render(document.getElementById('view-app-admin'), true);
         else btn.disabled = false;
       };
     });

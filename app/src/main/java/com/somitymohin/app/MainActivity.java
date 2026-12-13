@@ -281,6 +281,13 @@ public class MainActivity extends AppCompatActivity {
         String tab = intent.getStringExtra("tab");
         String replyText = intent.getStringExtra("quick_reply_text");
 
+        if ("app_admin".equals(tab)) {
+            intent.removeExtra("tab");
+            webView.post(() -> webView.evaluateJavascript(
+                    "if(window.openFromAndroidNotification) window.openFromAndroidNotification('','app_admin');",
+                    null));
+            return;
+        }
         if (sid != null && !sid.isEmpty()) {
             String jsSid = JSONObject.quote(sid);
             if (replyText != null && !replyText.trim().isEmpty()) {
@@ -713,6 +720,26 @@ public class MainActivity extends AppCompatActivity {
                     apkDownloading = false;
                 }
             }).start();
+        }
+
+        @JavascriptInterface
+        public void saveRoleNotificationConfig(boolean isAppAdmin, String adminSomityIdsCsv) {
+            getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+                    .putBoolean("is_app_admin", isAppAdmin)
+                    .putString("admin_somity_ids", adminSomityIdsCsv == null ? "" : adminSomityIdsCsv.trim())
+                    .apply();
+        }
+
+        @JavascriptInterface
+        public void setVoiceNotifEnabled(boolean enabled) {
+            getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+                    .putBoolean(VoiceNotifier.PREF_VOICE_ENABLED, enabled)
+                    .apply();
+        }
+
+        @JavascriptInterface
+        public boolean isVoiceNotifEnabled() {
+            return VoiceNotifier.isEnabled(MainActivity.this);
         }
 
         @JavascriptInterface
