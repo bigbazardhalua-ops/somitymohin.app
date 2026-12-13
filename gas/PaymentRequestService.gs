@@ -188,7 +188,7 @@ function handlePayReqReview_(user, body) {
 
   prSh.getRange(rowObj.rowIndex, 14, 1, 6).setValues([['approved', adminNote || 'অনুমোদিত', user.name, txId, r[17], now]]);
   appendAudit_(ctx.ss, user, 'PAY_REQ_APPROVE', reqId, { member: memberName, amount: amt, method: method, tx_id: txId });
-  updatePingCache_(somityId, 'notice', user.name, memberName + '-এর ৳' + amt + ' জমা অনুমোদিত হয়েছে ✓');
+  updatePingCache_(somityId, 'notice', user.name, '', user.user_id, 'notice', '');
 
   return { ok: true, status: 'approved', tx_id: txId, message: 'পেমেন্ট অনুমোদিত ও লেজারে যুক্ত হয়েছে ✓' };
 }

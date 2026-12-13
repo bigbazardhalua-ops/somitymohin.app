@@ -1,11 +1,9 @@
-# Friends Somity (`com.somitymohin.app`) — v1.5.0 FINAL RELEASE Audit Report
+# Friends Somity (`com.somitymohin.app`) — v1.7.0 Release Audit Report
 
-- **Version:** `1.5.0` (`versionCode 7`)
-- **All 5 Roadmap Steps Complete:**
-  1. `v1.1.0`: Bug Fixes (Android 15 Insets, Plain-Text Sheets Period/MemberNo, 0% Donut Dot) + Clean Login + 4-Tier Architecture (Super Admin `01820906716` → Somity Owner Hub → Delegated Staff + Read-Only Auditor → Member)
-  2. `v1.2.0`: Dual-Layer Human-Ready Standalone Sheet Engine (5 Bangla Summary Sheets + Individual Per-Member Ledger Sheets) + Super-Admin Approval-Gated Handover (`/copy` + `.xlsx`)
-  3. `v1.3.0`: Self Payment Requests (TrxID + Screenshot + 1-Click Approval) + Payment Channels + Same-Bank Request + Smart Installment Simulator + Legacy/One-Time Capital + Rate History + Decimal Share Mode + Full KYC Directory + Digital Member ID Card (JPG) + 4-Digit Quick App Lock + WhatsApp-Style Encrypted `.fsbak` Personal Drive Backup + 5-Snapshot Auto-Vault
-  4. `v1.4.0`: Multi-Bank Accounts & Transfers + Bank-Linked FDR + Investments/Land Split Funding & Asset Sale + Two-Way Loans/Guarantors/EMI Checklist + Separate Capital vs Dividend Ledger + Opening Cash + Fine Waivers + Meetings/AGM + Share Transfers + Committee Directory + Exit Settlement NOC + Fiscal Year Lock
-  5. `v1.5.0`: 3-Tab Chat (Recent, Rooms, 1-to-1 DM + Voice + Photo + Emoji Reactions + Quick Chips + Clear + Notification Archive) + Rich Dashboard (Month Selector, Asset Allocation Bar, 12-Month Bar Chart, Collapsible Summary Hub, 1-Click WhatsApp Defaulter List) + Offline Verification QR & Bangla Words on PNG Receipts + 10-Type Report Center & 12-Month Member Statement + Universal Safe Entry Editor (Negative Cash Guard) + 5-Point Validation + Fraud Scanner + Blackbox Error Logger + Glass Widget Customizer + Read-Only Web Portal (`?a=portal`)
-- **Security Leaks:** **0**
-- **Verified Counts:** 40 JS/MJS/GS, 8 Java, 116 GAS functions (0 missing helpers), 53/53 API actions, 8/8 Sync ops, 12/12 FriendsBridge methods.
+- **Version:** `1.7.0` (`versionCode 10`)
+- **v1.7.0 Upgrades (Private-Repo 1-Click Auto-Release + In-App Updater):**
+  1. **Private-Repo 2-Mode Workflow (`testing` vs `public`):** `testing` builds a private test APK without touching Live GAS or alerting users; `public` auto-deploys Live GAS, uploads the signed `.apk` to Google Drive (`APK_Releases`, keeping latest 3) via `ci_publish_apk` (authenticated with private `GAS_SCRIPT_ID`), and activates In-App Update automatically.
+  2. **In-App Direct APK Downloader & Installer (`MainActivity.java` + `core/app-updater.js`):** Downloads `.apk` inside the app with live `0% -> 100%` progress bar, verifies ZIP/PK magic bytes, handles Android 8+ `REQUEST_INSTALL_PACKAGES` permission & auto-resumes installer via `FileProvider`, plus browser fallback.
+  3. **Mandatory Force-Update Lock (`FS.Updater`):** Enforces full-screen unclosable update screen for `mandatory` or `< min_version` releases, with safe online/HTTPS guards and Super Admin (`01820906716`) emergency bypass.
+- **Security Leaks:** **0** | **Strict JS Token+Bracket Issues:** **0**
+- **Verified Counts:** 41 JS/MJS/GS, 8 Java, 118 GAS functions, 54/54 API actions, 8/8 Sync ops, 13/13 FriendsBridge methods.

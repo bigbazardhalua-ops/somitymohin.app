@@ -10,8 +10,46 @@
     return Object.keys(map).map(function(k) { return map[k]; });
   }
 
+  function mergeChatMessages(existing, incoming, isDelta) {
+    var base = isDelta ? (existing || []).slice() : [];
+    if (!isDelta) {
+      (existing || []).forEach(function(m) {
+        if (m && m._pending) base.push(m);
+      });
+    }
+    var byKey = {};
+    var uuidToKey = {};
+    base.forEach(function(m) {
+      if (!m) return;
+      var k = m.msg_id || m.client_uuid;
+      byKey[k] = m;
+      if (m.client_uuid) uuidToKey[m.client_uuid] = k;
+    });
+    (incoming || []).forEach(function(m) {
+      if (!m) return;
+      if (m.client_uuid && uuidToKey[m.client_uuid] && uuidToKey[m.client_uuid] !== m.msg_id) {
+        delete byKey[uuidToKey[m.client_uuid]];
+      }
+      var clean = Object.assign({}, m);
+      delete clean._pending;
+      byKey[clean.msg_id] = clean;
+      if (clean.client_uuid) uuidToKey[clean.client_uuid] = clean.msg_id;
+    });
+    return Object.keys(byKey).map(function(k) { return byKey[k]; }).sort(function(a, b) {
+      return Number(a.created_at || 0) - Number(b.created_at || 0);
+    });
+  }
+
+  function getMaxChatUpdatedTs(chatArr) {
+    return (chatArr || []).reduce(function(acc, m) {
+      return Math.max(acc, Number((m && (m.updated_at || m.created_at)) || 0));
+    }, 0);
+  }
+
   FS.Sync = {
     isFlushing: false,
+    flushPendingAgain: false,
+    isChatPulling: false,
 
     getPendingCount: function(userId, somityId) {
       if (!userId || !somityId) return 0;
@@ -34,11 +72,117 @@
       return FS.Sync.flushAndPull(somityId, false);
     },
 
+    enqueueChatFast: async function(somityId, kind, payload, optimisticMsg) {
+      var s = FS.Auth.getSession();
+      if (!s || !s.user) return { ok: false, error: 'লগইন নেই' };
+      var uid = s.user.user_id;
+      var opUuid = FS.uuid('OP');
+      var now = Date.now();
+
+      if (optimisticMsg) {
+        var cur = FS.Store.getSomityState(uid, somityId);
+        var opt = Object.assign({
+          msg_id: 'LOCAL_' + opUuid,
+          client_uuid: opUuid,
+          sender_id: uid,
+          sender_name: s.user.name,
+          created_at: now,
+          updated_at: now,
+          _pending: true
+        }, optimisticMsg);
+        cur.chat = mergeChatMessages(cur.chat || [], [opt], true);
+        var inserted = cur.chat.find(function(x) { return x.client_uuid === opUuid; });
+        if (inserted) inserted._pending = true;
+        FS.Store.saveSomityState(uid, somityId, cur);
+        if (FS.Chat && typeof FS.Chat.updateMessagesInPlace === 'function') {
+          FS.Chat.updateMessagesInPlace(cur);
+        }
+      }
+
+      var q = FS.Store.getQueue(uid, somityId);
+      q.push({ client_uuid: opUuid, kind: kind, payload: payload, queued_at: now });
+      FS.Store.saveQueue(uid, somityId, q);
+      if (FS.App && typeof FS.App.updateSyncIndicator === 'function') FS.App.updateSyncIndicator();
+
+      return FS.Sync.flushChatFast(somityId);
+    },
+
+    flushChatFast: async function(somityId) {
+      var s = FS.Auth.getSession();
+      if (!s || !s.user || !somityId) return { ok: false };
+      if (FS.Sync.isFlushing) {
+        FS.Sync.flushPendingAgain = true;
+        return { ok: true, queued: true };
+      }
+      FS.Sync.isFlushing = true;
+      var rerun = false;
+      try {
+        var uid = s.user.user_id;
+        var q = FS.Store.getQueue(uid, somityId);
+        if (q.length > 0) {
+          var pushRes = await FS.Api.call('sync_push', { somity_id: somityId, ops: q });
+          if (pushRes && pushRes.ok) {
+            var applied = pushRes.applied_uuids || [];
+            q = q.filter(function(op) { return applied.indexOf(op.client_uuid) === -1; });
+            FS.Store.saveQueue(uid, somityId, q);
+          }
+        }
+        var pullRes = await FS.Sync.pullChatFast(somityId, true);
+        if (FS.App && typeof FS.App.updateSyncIndicator === 'function') FS.App.updateSyncIndicator();
+        return pullRes;
+      } finally {
+        FS.Sync.isFlushing = false;
+        if (FS.Sync.flushPendingAgain) {
+          FS.Sync.flushPendingAgain = false;
+          rerun = true;
+        }
+        if (rerun) {
+          setTimeout(function() { FS.Sync.flushChatFast(somityId); }, 60);
+        }
+      }
+    },
+
+    pullChatFast: async function(somityId, skipBusyCheck) {
+      var s = FS.Auth.getSession();
+      if (!s || !s.user || !somityId) return { ok: false };
+      if (FS.Sync.isChatPulling && !skipBusyCheck) return { ok: false, busy: true };
+      FS.Sync.isChatPulling = true;
+      try {
+        var uid = s.user.user_id;
+        var cur = FS.Store.getSomityState(uid, somityId);
+        var prevLen = (cur.chat || []).length;
+        var prevMaxUpd = getMaxChatUpdatedTs(cur.chat || []);
+        var since = Number(cur.last_chat_sync_ts || cur.last_sync_ts || 0);
+
+        var res = await FS.Api.call('chat_pull', { somity_id: somityId, since_ts: since });
+        if (!res || !res.ok) return res || { ok: false };
+
+        var merged = mergeChatMessages(cur.chat || [], res.chat || [], res.is_delta);
+        var nextMaxUpd = getMaxChatUpdatedTs(merged);
+        var changed = (merged.length !== prevLen) || (nextMaxUpd !== prevMaxUpd) || (res.chat && res.chat.length > 0);
+
+        cur.chat = merged;
+        cur.last_chat_sync_ts = res.server_ts || Date.now();
+        FS.Store.saveSomityState(uid, somityId, cur);
+
+        if (changed && FS.App && FS.App.activeTab === 'chat' && FS.Chat && typeof FS.Chat.updateMessagesInPlace === 'function') {
+          FS.Chat.updateMessagesInPlace(cur);
+        }
+        return { ok: true, state: cur, changed: changed, prevLen: prevLen, newLen: merged.length };
+      } finally {
+        FS.Sync.isChatPulling = false;
+      }
+    },
+
     flushAndPull: async function(somityId, fullPull) {
       var s = FS.Auth.getSession();
       if (!s || !s.user || !somityId) return { ok: false };
-      if (FS.Sync.isFlushing && !fullPull) return { ok: false, busy: true };
+      if (FS.Sync.isFlushing && !fullPull) {
+        FS.Sync.flushPendingAgain = true;
+        return { ok: false, busy: true };
+      }
       FS.Sync.isFlushing = true;
+      var rerun = false;
 
       try {
         var uid = s.user.user_id;
@@ -63,6 +207,7 @@
         if (pullRes.app_config) {
           s.app_config = pullRes.app_config;
           FS.Auth.saveSession(s);
+          if (FS.Updater && pullRes.app_config.apk_update) FS.Updater.checkAndEnforce(pullRes.app_config.apk_update);
         }
         var next = {
           role: pullRes.role || cur.role,
@@ -75,7 +220,7 @@
           ledger: pullRes.is_delta ? mergeById(cur.ledger, pullRes.ledger, 'tx_id') : (pullRes.ledger || []),
           loans: pullRes.is_delta ? mergeById(cur.loans, pullRes.loans, 'loan_id') : (pullRes.loans || []),
           schemes: pullRes.is_delta ? mergeById(cur.schemes, pullRes.schemes, 'item_id') : (pullRes.schemes || []),
-          chat: pullRes.is_delta ? mergeById(cur.chat, pullRes.chat, 'msg_id') : (pullRes.chat || []),
+          chat: mergeChatMessages(cur.chat || [], pullRes.chat || [], pullRes.is_delta),
           audit: pullRes.is_delta ? mergeById(cur.audit, pullRes.audit, 'audit_id') : (pullRes.audit || []),
           payment_channels: pullRes.payment_channels || cur.payment_channels || [],
           payment_requests: pullRes.payment_requests || cur.payment_requests || [],
@@ -85,7 +230,8 @@
           assets: pullRes.assets || cur.assets || [],
           governance: pullRes.governance || cur.governance || [],
           join_requests: pullRes.join_requests || [],
-          last_sync_ts: pullRes.server_ts || Date.now()
+          last_sync_ts: pullRes.server_ts || Date.now(),
+          last_chat_sync_ts: pullRes.server_ts || Date.now()
         };
         FS.Store.saveSomityState(uid, somityId, next);
         FS.Sync.autoLocalSnapshotDaily(uid, somityId, next);
@@ -95,6 +241,13 @@
         return { ok: true, state: next, pending: q.length };
       } finally {
         FS.Sync.isFlushing = false;
+        if (FS.Sync.flushPendingAgain) {
+          FS.Sync.flushPendingAgain = false;
+          rerun = true;
+        }
+        if (rerun) {
+          setTimeout(function() { FS.Sync.flushAndPull(somityId, false); }, 80);
+        }
       }
     },
 
@@ -169,7 +322,6 @@
     }
   };
 
-  // Auto-flush offline queue as soon as internet reconnects
   global.addEventListener('online', function() {
     if (FS.App && FS.App.activeSomityId) {
       FS.Sync.flushAndPull(FS.App.activeSomityId, false).then(function(r) {
@@ -181,7 +333,6 @@
     }
   });
 
-  // Hook called by Android MainActivity.onPause() / onStop()
   global.onAndroidAppBackground = function() {
     if (FS.App && FS.App.activeSomityId) {
       FS.Sync.flushAndPull(FS.App.activeSomityId, false);
@@ -189,10 +340,9 @@
     }
   };
 
-  // Hook called by Android QuickReplyDialogActivity
   global.onAndroidQuickReply = async function(somityId, text) {
     if (!somityId || !text) return;
-    await FS.Sync.enqueue(somityId, 'chat_send', { channel: 'general', text: String(text).trim() });
+    await FS.Sync.enqueueChatFast(somityId, 'chat_send', { channel: 'general', text: String(text).trim() }, { channel: 'general', text: String(text).trim() });
     if (FS.App) FS.App.openSomity(somityId, 'chat');
   };
 })(window);

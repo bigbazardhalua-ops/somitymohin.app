@@ -18,6 +18,7 @@ import android.util.Base64;
 import android.view.ViewGroup;
 import android.view.Window;
 import android.webkit.JavascriptInterface;
+import android.webkit.PermissionRequest;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
@@ -41,6 +42,11 @@ import androidx.webkit.WebViewAssetLoader;
 import org.json.JSONObject;
 import java.io.File;
 import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.nio.charset.StandardCharsets;
 
 public class MainActivity extends AppCompatActivity {
@@ -52,6 +58,9 @@ public class MainActivity extends AppCompatActivity {
     private WebView webView;
     private WebViewAssetLoader assetLoader;
     private ValueCallback<Uri[]> filePathCallback;
+    private PermissionRequest pendingWebPermission;
+    private File pendingApkFile;
+    private volatile boolean apkDownloading = false;
 
     private final ActivityResultLauncher<Intent> fileChooserLauncher =
             registerForActivityResult(new ActivityResultContracts.StartActivityForResult(), result -> {
@@ -148,6 +157,31 @@ public class MainActivity extends AppCompatActivity {
                     return false;
                 }
             }
+
+            @Override
+            public void onPermissionRequest(final PermissionRequest request) {
+                runOnUiThread(() -> {
+                    String origin = request.getOrigin() != null ? request.getOrigin().toString() : "";
+                    if (!origin.startsWith("https://appassets.androidplatform.net")) {
+                        request.deny();
+                        return;
+                    }
+                    boolean wantsAudio = false;
+                    for (String res : request.getResources()) {
+                        if (PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(res)) wantsAudio = true;
+                    }
+                    if (!wantsAudio) {
+                        request.deny();
+                        return;
+                    }
+                    if (ContextCompat.checkSelfPermission(MainActivity.this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                        request.grant(new String[]{ PermissionRequest.RESOURCE_AUDIO_CAPTURE });
+                    } else {
+                        pendingWebPermission = request;
+                        ActivityCompat.requestPermissions(MainActivity.this, new String[]{ Manifest.permission.RECORD_AUDIO }, 102);
+                    }
+                });
+            }
         });
 
         webView.loadUrl(START_URL);
@@ -184,6 +218,66 @@ public class MainActivity extends AppCompatActivity {
     }
 
     @Override
+    protected void onResume() {
+        super.onResume();
+        if (pendingApkFile != null && pendingApkFile.exists()) {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || getPackageManager().canRequestPackageInstalls()) {
+                File apkToInstall = pendingApkFile;
+                pendingApkFile = null;
+                launchApkInstaller(apkToInstall);
+            }
+        }
+    }
+
+    private void emitApkProgress(int pct, String status, long dlKb, long totKb) {
+        if (webView == null) return;
+        String jsStatus = JSONObject.quote(status == null ? "" : status);
+        webView.post(() -> webView.evaluateJavascript(
+                "if(window.onApkDownloadProgress) window.onApkDownloadProgress(" + pct + "," + jsStatus + "," + dlKb + "," + totKb + ");",
+                null));
+    }
+
+    private String normalizeApkDownloadUrl(String raw) {
+        String u = raw == null ? "" : raw.trim();
+        if (u.contains("drive.google.com")) {
+            Matcher m = Pattern.compile("/d/([^/?#]+)").matcher(u);
+            String fid = null;
+            if (m.find()) fid = m.group(1);
+            else {
+                Matcher m2 = Pattern.compile("[?&]id=([^&#]+)").matcher(u);
+                if (m2.find()) fid = m2.group(1);
+            }
+            if (fid != null && !fid.isEmpty()) {
+                return "https://drive.usercontent.google.com/download?id=" + fid + "&export=download&confirm=t";
+            }
+        }
+        return u;
+    }
+
+    private void launchApkInstaller(File apkFile) {
+        runOnUiThread(() -> {
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !getPackageManager().canRequestPackageInstalls()) {
+                    pendingApkFile = apkFile;
+                    emitApkProgress(100, "need_permission", apkFile.length() / 1024, apkFile.length() / 1024);
+                    Intent permIntent = new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + getPackageName()));
+                    permIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    startActivity(permIntent);
+                    return;
+                }
+                Uri apkUri = FileProvider.getUriForFile(MainActivity.this, getPackageName() + ".fileprovider", apkFile);
+                Intent install = new Intent(Intent.ACTION_VIEW);
+                install.setDataAndType(apkUri, "application/vnd.android.package-archive");
+                install.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+                emitApkProgress(100, "installing", apkFile.length() / 1024, apkFile.length() / 1024);
+                startActivity(install);
+            } catch (Exception e) {
+                emitApkProgress(0, "error:" + e.getMessage(), 0, 0);
+            }
+        });
+    }
+
+    @Override
     protected void onPause() {
         super.onPause();
         triggerBackgroundSync();
@@ -208,6 +302,19 @@ public class MainActivity extends AppCompatActivity {
             webView.goBack();
         } else {
             super.onBackPressed();
+        }
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == 102 && pendingWebPermission != null) {
+            if (grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+                pendingWebPermission.grant(new String[]{ PermissionRequest.RESOURCE_AUDIO_CAPTURE });
+            } else {
+                pendingWebPermission.deny();
+            }
+            pendingWebPermission = null;
         }
     }
 
@@ -335,6 +442,98 @@ public class MainActivity extends AppCompatActivity {
                     .putInt("w_unread", Math.max(0, unread))
                     .apply();
             SomityGlassWidgetProvider.triggerUpdate(MainActivity.this);
+        }
+
+        @JavascriptInterface
+        public void downloadAndInstallApk(String rawUrl, String versionName) {
+            if (apkDownloading) return;
+            final String targetUrl = normalizeApkDownloadUrl(rawUrl);
+            if (targetUrl.isEmpty() || !targetUrl.startsWith("https://")) {
+                emitApkProgress(0, "error:অবৈধ ডাউনলোড লিংক", 0, 0);
+                return;
+            }
+            apkDownloading = true;
+            emitApkProgress(2, "downloading", 0, 0);
+            new Thread(() -> {
+                HttpURLConnection conn = null;
+                try {
+                    File updDir = new File(getCacheDir(), "updates");
+                    if (!updDir.exists()) updDir.mkdirs();
+                    File[] oldFiles = updDir.listFiles();
+                    if (oldFiles != null) {
+                        for (File f : oldFiles) {
+                            try { f.delete(); } catch (Exception ignored) {}
+                        }
+                    }
+
+                    String curUrl = targetUrl;
+                    int code = 0;
+                    for (int hop = 0; hop <= 6; hop++) {
+                        conn = (HttpURLConnection) new URL(curUrl).openConnection();
+                        conn.setConnectTimeout(20000);
+                        conn.setReadTimeout(45000);
+                        conn.setInstanceFollowRedirects(true);
+                        conn.setRequestMethod("GET");
+                        conn.setRequestProperty("User-Agent", "FriendsSomityUpdater/1.7");
+                        code = conn.getResponseCode();
+                        if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
+                            String loc = conn.getHeaderField("Location");
+                            conn.disconnect();
+                            if (loc == null || loc.isEmpty()) throw new Exception("রিডাইরেক্ট লিংক খালি");
+                            curUrl = loc;
+                            continue;
+                        }
+                        break;
+                    }
+                    if (code != 200 || conn == null) {
+                        throw new Exception("সার্ভার রেসপন্স কোড: " + code);
+                    }
+
+                    long totalBytes = conn.getContentLengthLong();
+                    String safeVer = (versionName == null ? "latest" : versionName).replaceAll("[^a-zA-Z0-9._-]", "_");
+                    File outFile = new File(updDir, "Friends_Somity_" + safeVer + ".apk");
+
+                    long downloaded = 0;
+                    int lastPct = 2;
+                    byte[] header = new byte[2];
+                    int headerRead = 0;
+
+                    try (InputStream is = conn.getInputStream(); FileOutputStream fos = new FileOutputStream(outFile)) {
+                        byte[] buf = new byte[16384];
+                        int n;
+                        while ((n = is.read(buf)) != -1) {
+                            if (headerRead < 2) {
+                                for (int k = 0; k < n && headerRead < 2; k++) {
+                                    header[headerRead++] = buf[k];
+                                }
+                            }
+                            fos.write(buf, 0, n);
+                            downloaded += n;
+                            int pct = totalBytes > 0
+                                    ? Math.min(99, Math.max(3, (int) ((downloaded * 100L) / totalBytes)))
+                                    : Math.min(95, 5 + (int) (downloaded / 65536));
+                            if (pct > lastPct) {
+                                lastPct = pct;
+                                emitApkProgress(pct, "downloading", downloaded / 1024, Math.max(0, totalBytes / 1024));
+                            }
+                        }
+                    }
+
+                    // Validate genuine APK (ZIP magic bytes PK + minimum 200KB size)
+                    if (headerRead < 2 || header[0] != 0x50 || header[1] != 0x4B || outFile.length() < 200000) {
+                        try { outFile.delete(); } catch (Exception ignored) {}
+                        throw new Exception("ডাউনলোডকৃত ফাইলটি বৈধ APK নয়");
+                    }
+
+                    emitApkProgress(100, "ready", outFile.length() / 1024, outFile.length() / 1024);
+                    launchApkInstaller(outFile);
+                } catch (Exception e) {
+                    emitApkProgress(0, "error:" + (e.getMessage() == null ? "ডাউনলোড ব্যর্থ" : e.getMessage()), 0, 0);
+                } finally {
+                    if (conn != null) conn.disconnect();
+                    apkDownloading = false;
+                }
+            }).start();
         }
 
         @JavascriptInterface

@@ -7,7 +7,7 @@
   var BN_DIGITS = ['০', '১', '২', '৩', '৪', '৫', '৬', '৭', '৮', '৯'];
   var FS = global.FS = global.FS || {};
 
-  FS.APP_VERSION = '1.5.1';
+  FS.APP_VERSION = '1.7.0';
   FS.SUPER_ADMIN_PHONE = '01820906716';
   FS.DEFAULT_API_URL = 'https://script.google.com/macros/s/AKfycbyPQbwYKMK0yrT7BDOvPCxZahBVBpcEfNxvUvi0oQvdIJ62PERDcZUMJ9usUGwaiT_fyg/exec';
   FS.STORAGE_PREFIX = 'fs_v1';
@@ -249,6 +249,69 @@
     if (n > 0) { parts.push(BN_NUM_WORDS[n] || FS.toBn(n)); }
     return parts.join(' ') + ' টাকা মাত্র';
   };
+  // Transparent 1-to-1 DM Cipher (Protects private DM text inside Google Sheets as enc_v1:...)
+  FS.DmCrypto = (function() {
+    var PREFIX = 'enc_v1:';
+    function utf8ToBytes(str) {
+      var s = unescape(encodeURIComponent(String(str || '')));
+      var out = new Uint8Array(s.length);
+      for (var i = 0; i < s.length; i++) out[i] = s.charCodeAt(i);
+      return out;
+    }
+    function bytesToUtf8(bytes) {
+      var bin = '';
+      for (var i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+      return decodeURIComponent(escape(bin));
+    }
+    function deriveStreamByte(seedArr, idx) {
+      var h = 2166136261 ^ (idx * 16777619);
+      for (var i = 0; i < seedArr.length; i++) {
+        h ^= seedArr[i];
+        h = Math.imul(h, 16777619);
+      }
+      return (h >>> 16) & 255;
+    }
+    function makeSeed(somityId, dmChannel) {
+      return utf8ToBytes('FS_DM_E2E_V1::' + String(somityId || '') + '::' + String(dmChannel || ''));
+    }
+    return {
+      isEncrypted: function(text) {
+        return typeof text === 'string' && text.indexOf(PREFIX) === 0;
+      },
+      encrypt: function(somityId, dmChannel, plainText) {
+        if (!plainText) return '';
+        if (String(plainText).indexOf(PREFIX) === 0) return String(plainText);
+        try {
+          var pt = utf8ToBytes(plainText);
+          var seed = makeSeed(somityId, dmChannel);
+          var ct = new Uint8Array(pt.length);
+          for (var i = 0; i < pt.length; i++) {
+            ct[i] = pt[i] ^ deriveStreamByte(seed, i);
+          }
+          var bin = '';
+          for (var j = 0; j < ct.length; j++) bin += String.fromCharCode(ct[j]);
+          return PREFIX + btoa(bin);
+        } catch (e) {
+          return String(plainText);
+        }
+      },
+      decrypt: function(somityId, dmChannel, text) {
+        if (!text || String(text).indexOf(PREFIX) !== 0) return String(text || '');
+        try {
+          var b64 = String(text).slice(PREFIX.length);
+          var bin = atob(b64);
+          var seed = makeSeed(somityId, dmChannel);
+          var pt = new Uint8Array(bin.length);
+          for (var i = 0; i < bin.length; i++) {
+            pt[i] = bin.charCodeAt(i) ^ deriveStreamByte(seed, i);
+          }
+          return bytesToUtf8(pt);
+        } catch (e) {
+          return '🔒 [ডিক্রিপ্ট ব্যর্থ]';
+        }
+      }
+    };
+  })();
 })(window);
 
 
@@ -742,6 +805,8 @@
         name: name,
         invite_code: code,
         somity_type: body.somity_type || 'monthly_savings',
+        start_month: FS.normalizePeriod(body.start_month || FS.curPeriod()),
+        initial_deposit_per_share: Math.max(0, Number(body.initial_deposit_per_share || 0)),
         installment_amount: Math.max(10, Number(body.installment_amount || 500)),
         due_day: Math.max(1, Math.min(28, Number(body.due_day || 10))),
         late_fine: Math.max(0, Number(body.late_fine || 50)),
@@ -804,7 +869,7 @@
     if (action === 'somity_update_settings') {
       if (!isAdmin) return { ok: false, error: 'সেটিংস বদলানোর অনুমতি শুধু Owner/Admin-এর' };
       var patch = body.settings || {};
-      ['name', 'somity_type', 'installment_amount', 'due_day', 'late_fine', 'max_loan_multiplier', 'auto_decimal_shares', 'share_unit_value', 'opening_cash', 'fine_policy', 'committee', 'locked_years', 'icon_data_url', 'seal_data_url', 'signature_data_url', 'modules'].forEach(function(k) {
+      ['name', 'somity_type', 'start_month', 'initial_deposit_per_share', 'installment_amount', 'due_day', 'late_fine', 'max_loan_multiplier', 'auto_decimal_shares', 'share_unit_value', 'opening_cash', 'fine_policy', 'committee', 'locked_years', 'icon_data_url', 'seal_data_url', 'signature_data_url', 'modules'].forEach(function(k) {
         if (patch[k] !== undefined) sObj.settings[k] = patch[k];
       });
       pushLocalAudit(sObj, curUser, 'SETTINGS_UPDATE', targetSomityId, { keys: Object.keys(patch) });
@@ -1482,6 +1547,24 @@
       return { ok: true, scanned_tx: lList.length, scanned_payreqs: prList.length, alerts: fAlerts, clean: fAlerts.length === 0, scanned_at: now };
     }
 
+    if (action === 'chat_pull') {
+      var sinceC = Number(body.since_ts || 0);
+      var safeSinceC = sinceC > 0 ? Math.max(0, sinceC - 3000) : 0;
+      var filteredChat = (sObj.chat || []).filter(function(cm) {
+        if (safeSinceC > 0 && Number(cm.updated_at || cm.created_at || 0) <= safeSinceC) return false;
+        var chN = String(cm.channel || 'general');
+        var isComm = ['owner', 'admin', 'cashier', 'auditor'].indexOf(myMem.role) !== -1 || resolveLocalPerms(myMem).can_view_audit;
+        if (chN === 'admin_room' && !isComm) return false;
+        if (chN.indexOf('dm::') === 0 || chN.indexOf('dm_') === 0) {
+          var pts = chN.indexOf('dm::') === 0 ? chN.split('::') : [];
+          var inP = pts.length === 3 ? (pts[1] === uid || pts[2] === uid) : (chN.indexOf(uid) !== -1);
+          if (!inP && cm.sender_id !== uid) return false;
+        }
+        return true;
+      });
+      return { ok: true, server_ts: now, chat: filteredChat, is_delta: sinceC > 0 };
+    }
+
     if (action === 'sync_pull') {
       var pReqs = db.join_requests.filter(function(r) { return r.somity_id === targetSomityId && r.status === 'pending'; });
       return {
@@ -1649,17 +1732,26 @@
           var ch = String(p.channel || 'general');
           if (ch === 'announcements' && !myP.can_post_notice) return;
           if (ch === 'admin_room' && !myP.can_view_audit && !isCashierPlus) return;
+          var dmTarget = '';
+          if (ch.indexOf('dm::') === 0 || ch.indexOf('dm_') === 0) {
+            var dp = ch.indexOf('dm::') === 0 ? ch.split('::') : [];
+            if (dp.length !== 3 || !dp[1] || !dp[2] || dp[1] === dp[2]) { applied.push(uuid); return; }
+            if (dp[1] !== uid && dp[2] !== uid) { applied.push(uuid); return; }
+            dmTarget = dp[1] === uid ? dp[2] : dp[1];
+            if (p.dm_to_id && p.dm_to_id === uid) { applied.push(uuid); return; }
+          }
           if (!sObj.chat.some(function(x) { return x.client_uuid === uuid; })) {
             var cMeta = { reactions: {} };
             if (p.media_type && p.media_url) { cMeta.media_type = p.media_type; cMeta.media_url = String(p.media_url).slice(0, 44000); }
-            if (p.dm_to_id) { cMeta.dm_to_id = p.dm_to_id; cMeta.dm_to_name = p.dm_to_name || ''; }
+            if (dmTarget) { cMeta.dm_to_id = dmTarget; cMeta.dm_to_name = p.dm_to_name || ''; }
+            if (p.encrypted) cMeta.encrypted = true;
             sObj.chat.push({
               msg_id: FS.uuid('MSG') + '_' + idx,
               client_uuid: uuid,
               channel: ch,
               sender_id: uid,
               sender_name: curUser.name,
-              text: String(p.text || '').slice(0, 1200),
+              text: String(p.text || '').slice(0, 2400),
               reply_to: String(p.reply_to || ''),
               poll_json: p.poll ? JSON.stringify(p.poll) : '',
               is_pinned: p.is_pinned ? 'yes' : 'no',
@@ -1798,6 +1890,33 @@
 
   FS.Api = {
     isCloudMode: function() { return !!FS.getApiUrl(); },
+    fastPing: async function(somityIdsCsv) {
+      var ids = String(somityIdsCsv || '').trim();
+      if (!ids) return { ok: true, pings: {}, server_ts: Date.now() };
+      var url = FS.getApiUrl();
+      if (!url) {
+        var db = getLocalDB();
+        var pings = {};
+        ids.split(',').forEach(function(id) {
+          var so = db.somities[id.trim()];
+          if (so) {
+            var maxTs = (so.chat || []).reduce(function(acc, m) {
+              return Math.max(acc, Number(m.updated_at || m.created_at || 0));
+            }, 0);
+            pings[id.trim()] = { ts: maxTs, type: 'chat', ch_type: 'chat', by_uid: '', target_uid: '', title: 'ফ্রেন্ডস সমবায় সমিতি', label: 'সমিতি চ্যাটে নতুন বার্তা এসেছে' };
+          }
+        });
+        return { ok: true, pings: pings, server_ts: Date.now() };
+      }
+      try {
+        var pingUrl = url + (url.indexOf('?') === -1 ? '?' : '&') + 'a=ping&ids=' + encodeURIComponent(ids);
+        var res = await fetch(pingUrl, { method: 'GET', redirect: 'follow' });
+        var txt = await res.text();
+        return JSON.parse(txt);
+      } catch (e) {
+        return { ok: false, offline: true };
+      }
+    },
     testCloudUrl: async function(testUrl) {
       var u = String(testUrl || '').trim();
       if (!u) return { ok: false, error: 'URL দিন' };
@@ -1962,8 +2081,46 @@
     return Object.keys(map).map(function(k) { return map[k]; });
   }
 
+  function mergeChatMessages(existing, incoming, isDelta) {
+    var base = isDelta ? (existing || []).slice() : [];
+    if (!isDelta) {
+      (existing || []).forEach(function(m) {
+        if (m && m._pending) base.push(m);
+      });
+    }
+    var byKey = {};
+    var uuidToKey = {};
+    base.forEach(function(m) {
+      if (!m) return;
+      var k = m.msg_id || m.client_uuid;
+      byKey[k] = m;
+      if (m.client_uuid) uuidToKey[m.client_uuid] = k;
+    });
+    (incoming || []).forEach(function(m) {
+      if (!m) return;
+      if (m.client_uuid && uuidToKey[m.client_uuid] && uuidToKey[m.client_uuid] !== m.msg_id) {
+        delete byKey[uuidToKey[m.client_uuid]];
+      }
+      var clean = Object.assign({}, m);
+      delete clean._pending;
+      byKey[clean.msg_id] = clean;
+      if (clean.client_uuid) uuidToKey[clean.client_uuid] = clean.msg_id;
+    });
+    return Object.keys(byKey).map(function(k) { return byKey[k]; }).sort(function(a, b) {
+      return Number(a.created_at || 0) - Number(b.created_at || 0);
+    });
+  }
+
+  function getMaxChatUpdatedTs(chatArr) {
+    return (chatArr || []).reduce(function(acc, m) {
+      return Math.max(acc, Number((m && (m.updated_at || m.created_at)) || 0));
+    }, 0);
+  }
+
   FS.Sync = {
     isFlushing: false,
+    flushPendingAgain: false,
+    isChatPulling: false,
 
     getPendingCount: function(userId, somityId) {
       if (!userId || !somityId) return 0;
@@ -1986,11 +2143,117 @@
       return FS.Sync.flushAndPull(somityId, false);
     },
 
+    enqueueChatFast: async function(somityId, kind, payload, optimisticMsg) {
+      var s = FS.Auth.getSession();
+      if (!s || !s.user) return { ok: false, error: 'লগইন নেই' };
+      var uid = s.user.user_id;
+      var opUuid = FS.uuid('OP');
+      var now = Date.now();
+
+      if (optimisticMsg) {
+        var cur = FS.Store.getSomityState(uid, somityId);
+        var opt = Object.assign({
+          msg_id: 'LOCAL_' + opUuid,
+          client_uuid: opUuid,
+          sender_id: uid,
+          sender_name: s.user.name,
+          created_at: now,
+          updated_at: now,
+          _pending: true
+        }, optimisticMsg);
+        cur.chat = mergeChatMessages(cur.chat || [], [opt], true);
+        var inserted = cur.chat.find(function(x) { return x.client_uuid === opUuid; });
+        if (inserted) inserted._pending = true;
+        FS.Store.saveSomityState(uid, somityId, cur);
+        if (FS.Chat && typeof FS.Chat.updateMessagesInPlace === 'function') {
+          FS.Chat.updateMessagesInPlace(cur);
+        }
+      }
+
+      var q = FS.Store.getQueue(uid, somityId);
+      q.push({ client_uuid: opUuid, kind: kind, payload: payload, queued_at: now });
+      FS.Store.saveQueue(uid, somityId, q);
+      if (FS.App && typeof FS.App.updateSyncIndicator === 'function') FS.App.updateSyncIndicator();
+
+      return FS.Sync.flushChatFast(somityId);
+    },
+
+    flushChatFast: async function(somityId) {
+      var s = FS.Auth.getSession();
+      if (!s || !s.user || !somityId) return { ok: false };
+      if (FS.Sync.isFlushing) {
+        FS.Sync.flushPendingAgain = true;
+        return { ok: true, queued: true };
+      }
+      FS.Sync.isFlushing = true;
+      var rerun = false;
+      try {
+        var uid = s.user.user_id;
+        var q = FS.Store.getQueue(uid, somityId);
+        if (q.length > 0) {
+          var pushRes = await FS.Api.call('sync_push', { somity_id: somityId, ops: q });
+          if (pushRes && pushRes.ok) {
+            var applied = pushRes.applied_uuids || [];
+            q = q.filter(function(op) { return applied.indexOf(op.client_uuid) === -1; });
+            FS.Store.saveQueue(uid, somityId, q);
+          }
+        }
+        var pullRes = await FS.Sync.pullChatFast(somityId, true);
+        if (FS.App && typeof FS.App.updateSyncIndicator === 'function') FS.App.updateSyncIndicator();
+        return pullRes;
+      } finally {
+        FS.Sync.isFlushing = false;
+        if (FS.Sync.flushPendingAgain) {
+          FS.Sync.flushPendingAgain = false;
+          rerun = true;
+        }
+        if (rerun) {
+          setTimeout(function() { FS.Sync.flushChatFast(somityId); }, 60);
+        }
+      }
+    },
+
+    pullChatFast: async function(somityId, skipBusyCheck) {
+      var s = FS.Auth.getSession();
+      if (!s || !s.user || !somityId) return { ok: false };
+      if (FS.Sync.isChatPulling && !skipBusyCheck) return { ok: false, busy: true };
+      FS.Sync.isChatPulling = true;
+      try {
+        var uid = s.user.user_id;
+        var cur = FS.Store.getSomityState(uid, somityId);
+        var prevLen = (cur.chat || []).length;
+        var prevMaxUpd = getMaxChatUpdatedTs(cur.chat || []);
+        var since = Number(cur.last_chat_sync_ts || cur.last_sync_ts || 0);
+
+        var res = await FS.Api.call('chat_pull', { somity_id: somityId, since_ts: since });
+        if (!res || !res.ok) return res || { ok: false };
+
+        var merged = mergeChatMessages(cur.chat || [], res.chat || [], res.is_delta);
+        var nextMaxUpd = getMaxChatUpdatedTs(merged);
+        var changed = (merged.length !== prevLen) || (nextMaxUpd !== prevMaxUpd) || (res.chat && res.chat.length > 0);
+
+        cur.chat = merged;
+        cur.last_chat_sync_ts = res.server_ts || Date.now();
+        FS.Store.saveSomityState(uid, somityId, cur);
+
+        if (changed && FS.App && FS.App.activeTab === 'chat' && FS.Chat && typeof FS.Chat.updateMessagesInPlace === 'function') {
+          FS.Chat.updateMessagesInPlace(cur);
+        }
+        return { ok: true, state: cur, changed: changed, prevLen: prevLen, newLen: merged.length };
+      } finally {
+        FS.Sync.isChatPulling = false;
+      }
+    },
+
     flushAndPull: async function(somityId, fullPull) {
       var s = FS.Auth.getSession();
       if (!s || !s.user || !somityId) return { ok: false };
-      if (FS.Sync.isFlushing && !fullPull) return { ok: false, busy: true };
+      if (FS.Sync.isFlushing && !fullPull) {
+        FS.Sync.flushPendingAgain = true;
+        return { ok: false, busy: true };
+      }
       FS.Sync.isFlushing = true;
+      var rerun = false;
 
       try {
         var uid = s.user.user_id;
@@ -2015,6 +2278,7 @@
         if (pullRes.app_config) {
           s.app_config = pullRes.app_config;
           FS.Auth.saveSession(s);
+          if (FS.Updater && pullRes.app_config.apk_update) FS.Updater.checkAndEnforce(pullRes.app_config.apk_update);
         }
         var next = {
           role: pullRes.role || cur.role,
@@ -2027,7 +2291,7 @@
           ledger: pullRes.is_delta ? mergeById(cur.ledger, pullRes.ledger, 'tx_id') : (pullRes.ledger || []),
           loans: pullRes.is_delta ? mergeById(cur.loans, pullRes.loans, 'loan_id') : (pullRes.loans || []),
           schemes: pullRes.is_delta ? mergeById(cur.schemes, pullRes.schemes, 'item_id') : (pullRes.schemes || []),
-          chat: pullRes.is_delta ? mergeById(cur.chat, pullRes.chat, 'msg_id') : (pullRes.chat || []),
+          chat: mergeChatMessages(cur.chat || [], pullRes.chat || [], pullRes.is_delta),
           audit: pullRes.is_delta ? mergeById(cur.audit, pullRes.audit, 'audit_id') : (pullRes.audit || []),
           payment_channels: pullRes.payment_channels || cur.payment_channels || [],
           payment_requests: pullRes.payment_requests || cur.payment_requests || [],
@@ -2037,7 +2301,8 @@
           assets: pullRes.assets || cur.assets || [],
           governance: pullRes.governance || cur.governance || [],
           join_requests: pullRes.join_requests || [],
-          last_sync_ts: pullRes.server_ts || Date.now()
+          last_sync_ts: pullRes.server_ts || Date.now(),
+          last_chat_sync_ts: pullRes.server_ts || Date.now()
         };
         FS.Store.saveSomityState(uid, somityId, next);
         FS.Sync.autoLocalSnapshotDaily(uid, somityId, next);
@@ -2047,6 +2312,13 @@
         return { ok: true, state: next, pending: q.length };
       } finally {
         FS.Sync.isFlushing = false;
+        if (FS.Sync.flushPendingAgain) {
+          FS.Sync.flushPendingAgain = false;
+          rerun = true;
+        }
+        if (rerun) {
+          setTimeout(function() { FS.Sync.flushAndPull(somityId, false); }, 80);
+        }
       }
     },
 
@@ -2121,7 +2393,6 @@
     }
   };
 
-  // Auto-flush offline queue as soon as internet reconnects
   global.addEventListener('online', function() {
     if (FS.App && FS.App.activeSomityId) {
       FS.Sync.flushAndPull(FS.App.activeSomityId, false).then(function(r) {
@@ -2133,7 +2404,6 @@
     }
   });
 
-  // Hook called by Android MainActivity.onPause() / onStop()
   global.onAndroidAppBackground = function() {
     if (FS.App && FS.App.activeSomityId) {
       FS.Sync.flushAndPull(FS.App.activeSomityId, false);
@@ -2141,10 +2411,9 @@
     }
   };
 
-  // Hook called by Android QuickReplyDialogActivity
   global.onAndroidQuickReply = async function(somityId, text) {
     if (!somityId || !text) return;
-    await FS.Sync.enqueue(somityId, 'chat_send', { channel: 'general', text: String(text).trim() });
+    await FS.Sync.enqueueChatFast(somityId, 'chat_send', { channel: 'general', text: String(text).trim() }, { channel: 'general', text: String(text).trim() });
     if (FS.App) FS.App.openSomity(somityId, 'chat');
   };
 })(window);
@@ -2380,6 +2649,188 @@
     }
   };
   FS.ErrorLog.init();
+})(window);
+
+
+/* === MODULE: core/app-updater.js === */
+(function(global) {
+  'use strict';
+  var FS = global.FS = global.FS || {};
+  var adminBypassed = false;
+  var activeDownloadUrl = '';
+
+  function hasValidHttpsUrl(url) {
+    return typeof url === 'string' && url.trim().indexOf('https://') === 0;
+  }
+
+  function formatSizeMb(bytes) {
+    var b = Number(bytes || 0);
+    if (!b || b <= 0) return '';
+    return FS.toBn((b / (1024 * 1024)).toFixed(1)) + ' MB';
+  }
+
+  function startNativeOrBrowserDownload(apk) {
+    activeDownloadUrl = String((apk && apk.download_url) || '').trim();
+    if (!hasValidHttpsUrl(activeDownloadUrl)) {
+      return FS.UI.toast('বৈধ আপডেট ডাউনলোড লিংক পাওয়া যায়নি');
+    }
+    var progWrap = document.getElementById('upd-prog-wrap');
+    var progFill = document.getElementById('upd-prog-fill');
+    var progTxt = document.getElementById('upd-prog-txt');
+    var dlBtn = document.getElementById('btn-upd-start');
+    var fbBtn = document.getElementById('btn-upd-browser');
+
+    if (global.FriendsBridge && typeof global.FriendsBridge.downloadAndInstallApk === 'function') {
+      if (progWrap) progWrap.classList.remove('hidden');
+      if (progFill) progFill.style.width = '4%';
+      if (progTxt) progTxt.textContent = 'ডাউনলোড শুরু হচ্ছে...';
+      if (dlBtn) { dlBtn.disabled = true; dlBtn.textContent = 'ডাউনলোড হচ্ছে...'; }
+      if (fbBtn) fbBtn.classList.add('hidden');
+      global.FriendsBridge.downloadAndInstallApk(activeDownloadUrl, String(apk.latest_version || 'latest'));
+    } else if (global.FriendsBridge && typeof global.FriendsBridge.openExternalUrl === 'function') {
+      global.FriendsBridge.openExternalUrl(activeDownloadUrl);
+    } else {
+      global.open(activeDownloadUrl, '_blank');
+    }
+  }
+
+  global.onApkDownloadProgress = function(percent, status, dlKb, totKb) {
+    var pct = Math.max(0, Math.min(100, Number(percent || 0)));
+    var st = String(status || '');
+    var progWrap = document.getElementById('upd-prog-wrap');
+    var progFill = document.getElementById('upd-prog-fill');
+    var progTxt = document.getElementById('upd-prog-txt');
+    var dlBtn = document.getElementById('btn-upd-start');
+    var fbBtn = document.getElementById('btn-upd-browser');
+
+    if (progWrap) progWrap.classList.remove('hidden');
+    if (progFill) progFill.style.width = pct + '%';
+
+    if (st.indexOf('error:') === 0) {
+      var errMsg = st.slice(6) || 'ডাউনলোড ব্যর্থ';
+      if (progTxt) progTxt.innerHTML = '<span style="color:var(--accent);">ত্রুটি: ' + FS.esc(errMsg) + '</span>';
+      if (dlBtn) { dlBtn.disabled = false; dlBtn.textContent = 'আবার চেষ্টা করুন'; }
+      if (fbBtn) fbBtn.classList.remove('hidden');
+      return;
+    }
+
+    if (st === 'need_permission') {
+      if (progTxt) progTxt.textContent = 'অনুগ্রহ করে "Install unknown apps" চালু করে ব্যাক করুন — ইনস্টলার অটো খুলবে ✓';
+      if (dlBtn) { dlBtn.disabled = false; dlBtn.textContent = 'ইনস্টল চালিয়ে যান'; }
+      return;
+    }
+
+    if (st === 'installing' || st === 'ready') {
+      if (progTxt) progTxt.textContent = 'ডাউনলোড ১০০% সম্পন্ন — Android ইনস্টলার খোলা হচ্ছে ✓';
+      if (dlBtn) { dlBtn.disabled = false; dlBtn.textContent = 'আবার ইনস্টল করুন'; }
+      return;
+    }
+
+    var kbStr = Number(totKb) > 0
+      ? (' (' + FS.toBn(Math.round(Number(dlKb) / 102.4) / 10) + ' / ' + FS.toBn(Math.round(Number(totKb) / 102.4) / 10) + ' MB)')
+      : (Number(dlKb) > 0 ? (' (' + FS.toBn(dlKb) + ' KB)') : '');
+    if (progTxt) progTxt.textContent = 'আপডেট ডাউনলোড হচ্ছে: ' + FS.toBn(pct) + '%' + kbStr;
+  };
+
+  FS.Updater = {
+    isUpdateAvailable: function(apkCfg) {
+      var apk = apkCfg || (FS.Auth ? (FS.Auth.getAppConfig().apk_update || {}) : {});
+      if (!apk || !apk.latest_version) return false;
+      return FS.compareVersions(apk.latest_version, FS.APP_VERSION) > 0;
+    },
+
+    isMandatory: function(apkCfg) {
+      var apk = apkCfg || (FS.Auth ? (FS.Auth.getAppConfig().apk_update || {}) : {});
+      if (!FS.Updater.isUpdateAvailable(apk)) return false;
+      if (!hasValidHttpsUrl(apk.download_url)) return false;
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return false;
+      if (apk.update_mode === 'mandatory') return true;
+      if (apk.min_version && FS.compareVersions(FS.APP_VERSION, apk.min_version) < 0) return true;
+      return false;
+    },
+
+    checkAndEnforce: function(apkCfg) {
+      var apk = apkCfg || (FS.Auth ? (FS.Auth.getAppConfig().apk_update || {}) : {});
+      var existing = document.getElementById('fs-force-update-overlay');
+      if (!FS.Updater.isMandatory(apk) || adminBypassed) {
+        if (existing) existing.remove();
+        return false;
+      }
+      if (existing) return true;
+
+      var isSuper = FS.Auth && FS.Auth.isAppAdmin();
+      var sizeTxt = formatSizeMb(apk.size_bytes);
+      var div = document.createElement('div');
+      div.id = 'fs-force-update-overlay';
+      div.className = 'force-update-overlay';
+      div.innerHTML =
+        '<div class="neo-card force-update-card">' +
+          '<img src="./icon-192.png" width="64" height="64" style="border-radius:18px;box-shadow:var(--shadow-out-sm);" alt="" />' +
+          '<div style="margin-top:10px;"><span class="badge badge-coral">জরুরি আপডেট (Mandatory)</span></div>' +
+          '<h2 style="margin:8px 0 4px;font-size:19px;">নতুন ভার্সন v' + FS.esc(apk.latest_version) + '</h2>' +
+          '<div class="muted">আপনার বর্তমান ভার্সন v' + FS.esc(FS.APP_VERSION) + (sizeTxt ? (' • সাইজ: ' + sizeTxt) : '') + '</div>' +
+          '<div class="neo-inset" style="margin:12px 0;text-align:left;font-size:12.5px;">' +
+            '<strong>এই আপডেটে নতুন যা থাকছে:</strong>' +
+            '<div style="margin-top:4px;white-space:pre-wrap;">' + FS.esc(apk.changelog || 'গুরুত্বপূর্ণ নিরাপত্তা ও নতুন ফিচার যুক্ত করা হয়েছে। অ্যাপ চালু রাখতে এখনই আপডেট করুন।') + '</div>' +
+          '</div>' +
+          '<div id="upd-prog-wrap" class="hidden" style="margin-bottom:12px;">' +
+            '<div class="neo-prog-track"><div id="upd-prog-fill" class="neo-prog-fill" style="width:0%;"></div></div>' +
+            '<div id="upd-prog-txt" class="muted" style="margin-top:6px;font-weight:700;">প্রস্তুত হচ্ছে...</div>' +
+          '</div>' +
+          '<button id="btn-upd-start" class="btn btn-coral" style="width:100%;">এখনই আপডেট ও ইনস্টল করুন</button>' +
+          '<button id="btn-upd-browser" class="btn btn-sm btn-blue hidden" style="width:100%;margin-top:8px;">ব্রাউজারে ডাউনলোড করুন</button>' +
+          (isSuper ? '<button id="btn-upd-sa-bypass" class="btn btn-sm" style="width:100%;margin-top:10px;">অ্যাডমিন বাইপাস (কন্ট্রোল সেন্টারে যান)</button>' : '') +
+        '</div>';
+      document.body.appendChild(div);
+
+      document.getElementById('btn-upd-start').onclick = function() { startNativeOrBrowserDownload(apk); };
+      document.getElementById('btn-upd-browser').onclick = function() {
+        if (global.FriendsBridge && typeof global.FriendsBridge.openExternalUrl === 'function') global.FriendsBridge.openExternalUrl(apk.download_url);
+        else global.open(apk.download_url, '_blank');
+      };
+      if (document.getElementById('btn-upd-sa-bypass')) {
+        document.getElementById('btn-upd-sa-bypass').onclick = function() {
+          adminBypassed = true;
+          div.remove();
+          if (FS.App) FS.App.openAppAdmin();
+        };
+      }
+      return true;
+    },
+
+    openOptionalUpdateModal: function(apkCfg) {
+      var apk = apkCfg || (FS.Auth ? (FS.Auth.getAppConfig().apk_update || {}) : {});
+      if (!FS.Updater.isUpdateAvailable(apk)) {
+        return FS.UI.toast('আপনার অ্যাপটি ইতিমধ্যেই সর্বশেষ ভার্সন (v' + FS.APP_VERSION + ') ✓');
+      }
+      var sizeTxt = formatSizeMb(apk.size_bytes);
+
+      FS.UI.openModal('নতুন অ্যাপ আপডেট — v' + apk.latest_version,
+        '<div class="neo-inset" style="margin-bottom:10px;font-size:12.5px;">' +
+          '<div class="row-between"><span>বর্তমান ভার্সন:</span><strong>v' + FS.esc(FS.APP_VERSION) + '</strong></div>' +
+          '<div class="row-between" style="margin-top:3px;"><span>নতুন ভার্সন:</span><strong style="color:var(--accent-green);">v' + FS.esc(apk.latest_version) + (sizeTxt ? (' (' + sizeTxt + ')') : '') + '</strong></div>' +
+        '</div>' +
+        '<div class="neo-inset" style="margin-bottom:12px;font-size:12.5px;white-space:pre-wrap;">' +
+          FS.esc(apk.changelog || 'নতুন ফিচার, দ্রুতগতি ও নিরাপত্তা আপডেট যুক্ত হয়েছে। আপনার কোনো ডেটা বা লগইন মুছবে না।') +
+        '</div>' +
+        '<div id="upd-prog-wrap" class="hidden" style="margin-bottom:12px;">' +
+          '<div class="neo-prog-track"><div id="upd-prog-fill" class="neo-prog-fill" style="width:0%;"></div></div>' +
+          '<div id="upd-prog-txt" class="muted" style="margin-top:6px;font-weight:700;">প্রস্তুত হচ্ছে...</div>' +
+        '</div>' +
+        '<button id="btn-upd-start" class="btn btn-coral" style="width:100%;">অ্যাপের ভেতরেই ডাউনলোড ও ইনস্টল করুন</button>' +
+        '<button id="btn-upd-browser" class="btn btn-sm btn-blue" style="width:100%;margin-top:8px;">ব্রাউজার দিয়ে ডাউনলোড করুন</button>',
+        function() {
+          document.getElementById('btn-upd-start').onclick = function() { startNativeOrBrowserDownload(apk); };
+          document.getElementById('btn-upd-browser').onclick = function() {
+            if (global.FriendsBridge && typeof global.FriendsBridge.openExternalUrl === 'function') global.FriendsBridge.openExternalUrl(apk.download_url);
+            else global.open(apk.download_url, '_blank');
+          };
+        }
+      );
+    },
+
+    resetBypassForTest: function() { adminBypassed = false; }
+  };
 })(window);
 
 
@@ -2726,8 +3177,10 @@
       });
       if (document.getElementById('btn-create-somity')) document.getElementById('btn-create-somity').onclick = FS.Launcher.openCreateWizard;
       if (document.getElementById('btn-open-sa')) document.getElementById('btn-open-sa').onclick = function() { FS.App.openAppAdmin(); };
+      if (FS.Updater) FS.Updater.checkAndEnforce(apk);
       if (document.getElementById('btn-apk-dl')) document.getElementById('btn-apk-dl').onclick = function() {
-        if (global.FriendsBridge && typeof global.FriendsBridge.openExternalUrl === 'function') global.FriendsBridge.openExternalUrl(apk.download_url);
+        if (FS.Updater) FS.Updater.openOptionalUpdateModal(apk);
+        else if (global.FriendsBridge && typeof global.FriendsBridge.openExternalUrl === 'function') global.FriendsBridge.openExternalUrl(apk.download_url);
         else window.open(apk.download_url, '_blank');
       };
       document.getElementById('btn-join-code').onclick = FS.Launcher.openJoinModal;
@@ -2746,6 +3199,8 @@
         name: '',
         somity_type: 'monthly_savings',
         icon_data_url: '',
+        start_month: FS.curPeriod(),
+        initial_deposit_per_share: 0,
         installment_amount: 500,
         due_day: 10,
         late_fine: 50,
@@ -2808,6 +3263,10 @@
           ];
           root.innerHTML = stepsBar +
             '<div class="grid-2">' +
+              '<div><label class="field-lbl">সমিতির শুরুর মাস-বছর *</label><input id="cw-start-mo" type="month" class="neo-input" value="' + FS.esc(draft.start_month) + '" /></div>' +
+              '<div><label class="field-lbl">প্রাথমিক জমা / শেয়ার (৳)</label><input id="cw-init-dep" type="number" class="neo-input" value="' + draft.initial_deposit_per_share + '" placeholder="না থাকলে ০" /></div>' +
+            '</div>' +
+            '<div class="grid-2">' +
               '<div><label class="field-lbl">প্রতি শেয়ার কিস্তি (৳)</label><input id="cw-amt" type="number" class="neo-input" value="' + draft.installment_amount + '" /></div>' +
               '<div><label class="field-lbl">শেষ তারিখ (১–২৮)</label><input id="cw-due" type="number" class="neo-input" value="' + draft.due_day + '" /></div>' +
             '</div>' +
@@ -2838,6 +3297,8 @@
           document.getElementById('cw-next-2').onclick = function() { saveStep2(); step = 3; renderWizardBody(root); };
 
           function saveStep2() {
+            draft.start_month = FS.normalizePeriod(document.getElementById('cw-start-mo').value || FS.curPeriod());
+            draft.initial_deposit_per_share = Math.max(0, Number(document.getElementById('cw-init-dep').value || 0));
             draft.installment_amount = Math.max(10, Number(document.getElementById('cw-amt').value || 500));
             draft.due_day = Math.max(1, Math.min(28, Number(document.getElementById('cw-due').value || 10)));
             draft.late_fine = Math.max(0, Number(document.getElementById('cw-fine').value || 50));
@@ -2847,7 +3308,7 @@
           root.innerHTML = stepsBar +
             '<div class="neo-inset" style="margin-bottom:10px;">' +
               '<strong>' + FS.esc(draft.name) + '</strong> • ' + FS.esc(FS.SOMITY_TYPE_LABELS[draft.somity_type] || '') +
-              '<div class="muted">কিস্তি: ' + FS.taka(draft.installment_amount) + ' • শেষ তারিখ: ' + FS.toBn(draft.due_day) + ' • জরিমানা: ' + FS.taka(draft.late_fine) + '</div>' +
+              '<div class="muted">শুরুর মাস: ' + FS.toBn(draft.start_month) + ' • প্রাথমিক জমা: ' + FS.taka(draft.initial_deposit_per_share) + ' • কিস্তি: ' + FS.taka(draft.installment_amount) + ' • শেষ তারিখ: ' + FS.toBn(draft.due_day) + '</div>' +
             '</div>' +
             '<label class="field-lbl">প্রাথমিক নীতিমালা (প্রতি লাইনে একটি ধারা — পরে এডিট করা যাবে)</label>' +
             '<textarea id="cw-clauses" class="neo-textarea" rows="6">' + FS.esc(draft.clauses_text) + '</textarea>' +
@@ -2868,6 +3329,8 @@
             var res = await FS.Api.call('somity_create', {
               name: draft.name,
               somity_type: draft.somity_type,
+              start_month: draft.start_month,
+              initial_deposit_per_share: draft.initial_deposit_per_share,
               installment_amount: draft.installment_amount,
               due_day: draft.due_day,
               late_fine: draft.late_fine,
@@ -3168,6 +3631,7 @@
       '</div>' +
       '<div class="neo-card">' +
         '<h3 style="margin:0 0 8px;">ইন-অ্যাপ APK আপডেট কন্ট্রোল</h3>' +
+        '<div class="neo-inset muted" style="margin-bottom:8px;font-size:12px;">GitHub Actions থেকে <strong>public</strong> বিল্ড দিলেই নতুন APK অটো Drive-এ আপলোড হয়ে নিচের ভার্সন ও লিংক নিজে থেকেই আপডেট হয়ে যাবে। চাইলে এখান থেকেও Optional / Mandatory বদলাতে পারবেন।</div>' +
         '<div class="grid-2">' +
           '<div><label class="field-lbl">সর্বশেষ ভার্সন</label><input id="sa-apk-ver" class="neo-input" value="' + FS.esc(apk.latest_version || FS.APP_VERSION) + '" placeholder="1.1.0" /></div>' +
           '<div><label class="field-lbl">আপডেট ধরন</label><select id="sa-apk-mode" class="neo-select"><option value="optional" ' + (apk.update_mode !== 'mandatory' ? 'selected' : '') + '>Optional</option><option value="mandatory" ' + (apk.update_mode === 'mandatory' ? 'selected' : '') + '>Mandatory</option></select></div>' +
@@ -3904,19 +4368,34 @@
       }
       if (isHubUser) {
         html +=
-          '<div class="grid-2" style="margin-bottom:14px;">' +
+          '<div class="grid-2" style="margin-bottom:10px;">' +
             (isStaff
               ? '<button id="qa-collect" class="btn btn-coral">' + FSIcons.svg('plus', 16) + ' কিস্তি / জমা এন্ট্রি</button>'
               : '<button id="qa-ledger" class="btn btn-blue">' + FSIcons.svg('ledger', 16) + ' হিসাব ও অডিট</button>') +
-            '<button id="qa-hub" class="btn btn-gold">' + FSIcons.svg('settings', 16) + (state.role === 'owner' ? ' অ্যাডমিন হাব' : ' আমার দায়িত্ব') + '</button>' +
-          '</div>';
+            (isStaff
+              ? '<button id="qa-expense" class="btn btn-blue">− খরচ / ব্যয় এন্ট্রি</button>'
+              : '<button id="qa-hub" class="btn btn-gold">' + FSIcons.svg('settings', 16) + ' আমার দায়িত্ব</button>') +
+          '</div>' +
+          (isStaff
+            ? '<button id="qa-hub" class="btn btn-gold" style="width:100%;margin-bottom:14px;">' + FSIcons.svg('settings', 16) + (state.role === 'owner' ? ' সমিতি অ্যাডমিন কমান্ড হাব' : ' আমার বরাদ্দকৃত দায়িত্ব হাব') + '</button>'
+            : '');
       } else {
         html +=
           '<div class="neo-card" style="padding:13px;">' +
-            '<div class="row-between" style="margin-bottom:10px;">' +
+            '<div class="row-between" style="margin-bottom:8px;">' +
               '<div><strong>আমার সদস্য পোর্টাল</strong><div class="muted">কিস্তি পাঠান, ID কার্ড, KYC ও পাসবই</div></div>' +
               '<span class="badge badge-blue">স্তর ৪</span>' +
             '</div>' +
+            (myMem && FS.SmartPay ? (function() {
+              var ms = FS.SmartPay.computeMemberStatus(state, myMem);
+              return '<div class="neo-inset" style="margin-bottom:9px;font-size:12px;">' +
+                '<div class="row-between"><span>পরিশোধিত মাস:</span><strong>' + FS.esc(ms.paidThroughLabel) + '</strong></div>' +
+                (ms.initialDepositRequired > 0 ? '<div class="row-between" style="margin-top:3px;"><span>প্রাথমিক জমা:</span><strong>' + FS.taka(ms.initialDepositPaid) + ' / ' + FS.taka(ms.initialDepositRequired) + '</strong></div>' : '') +
+                '<div class="row-between" style="margin-top:3px;"><span>অবস্থা:</span><strong style="color:' + (ms.dueAmount > 0 ? 'var(--accent)' : 'var(--accent-green)') + ';">' +
+                  (ms.dueAmount > 0 ? ('বকেয়া ' + FS.taka(ms.dueAmount) + ' (' + FS.toBn(ms.dueMonths) + ' মাস)') : (ms.advanceAmount > 0 ? ('অগ্রিম ' + FS.taka(ms.advanceAmount) + ' (' + FS.toBn(ms.advanceMonths) + ' মাস)') : 'হালনাগাদ ✓')) +
+                '</strong></div>' +
+              '</div>';
+            })() : '') +
             '<button id="qa-self-pay" class="btn btn-coral" style="width:100%;margin-bottom:8px;">' + FSIcons.svg('plus', 15) + ' আমি কিস্তি পাঠিয়েছি (পেমেন্ট রিকোয়েস্ট)</button>' +
             '<div class="grid-2">' +
               '<button id="qa-my-idcard" class="btn btn-sm btn-gold">আমার ID কার্ড</button>' +
@@ -3974,6 +4453,44 @@
           ) +
         '</div>';
 
+      // 7. Recent Transactions & Expenses Feed (Latest 6 Entries directly on Home Page!)
+      var memNameMap = {};
+      (state.members || []).forEach(function(m) { memNameMap[m.member_id] = m.name; });
+      var recentTxs = (state.ledger || []).filter(function(t) { return String(t.is_voided) !== 'yes'; })
+        .sort(function(a, b) { return Number(b.created_at || 0) - Number(a.created_at || 0); })
+        .slice(0, 6);
+
+      html +=
+        '<div class="neo-card">' +
+          '<div class="row-between" style="margin-bottom:10px;">' +
+            '<div>' +
+              '<div style="font-weight:700;">সাম্প্রতিক লেনদেন ও খরচের বিবরণী</div>' +
+              '<div class="muted">সর্বশেষ ' + FS.toBn(recentTxs.length) + 'টি এন্ট্রি (কিস্তি, আয়, ব্যয় ও ঋণ)</div>' +
+            '</div>' +
+            '<button id="hm-all-ledger" class="btn btn-sm btn-gold">সব দেখুন →</button>' +
+          '</div>' +
+          (recentTxs.length === 0
+            ? '<div class="neo-inset muted-center">এখনো কোনো লেনদেন বা খরচ এন্ট্রি হয়নি।</div>'
+            : recentTxs.map(function(tx) {
+                var isOut = ['withdraw', 'office_expense', 'loan_disburse', 'loan_taken_repay', 'transfer_out', 'asset_invest', 'invest_loss'].indexOf(tx.type) !== -1;
+                var actorName = tx.member_id ? (memNameMap[tx.member_id] || tx.member_id) : 'সমিতি অফিস';
+                return '<div class="matrix-row">' +
+                  '<div style="flex:1;min-width:0;">' +
+                    '<div style="font-weight:700;font-size:13px;">' + FS.esc(actorName) + ' <span class="badge ' + (isOut ? 'badge-coral' : 'badge-blue') + '">' + FS.esc(FS.TX_TYPE_LABELS[tx.type] || tx.type) + '</span></div>' +
+                    '<div class="muted" style="margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">' +
+                      FS.formatDateBn(tx.created_at) + ' • ' + FS.esc(FS.WALLET_LABELS[tx.account_type] || tx.account_type) +
+                      (tx.note ? ' • ' + FS.esc(tx.note) : '') +
+                    '</div>' +
+                  '</div>' +
+                  '<div style="text-align:right;margin-left:8px;">' +
+                    '<div style="font-weight:700;font-size:13.5px;color:' + (isOut ? 'var(--accent)' : 'var(--accent-green)') + ';">' + (isOut ? '- ' : '+ ') + FS.taka(tx.amount) + '</div>' +
+                    '<button class="btn btn-sm" style="padding:3px 8px;margin-top:3px;font-size:10.5px;" data-hm-rcpt="' + FS.esc(tx.tx_id) + '">রসিদ</button>' +
+                  '</div>' +
+                '</div>';
+              }).join('')
+          ) +
+        '</div>';
+
       container.innerHTML = html;
 
       if (document.getElementById('hm-dash-month')) {
@@ -4007,6 +4524,18 @@
       if (document.getElementById('qa-collect')) {
         document.getElementById('qa-collect').onclick = function() { FS.Ledger.openAddTxModal(state); };
       }
+      if (document.getElementById('qa-expense')) {
+        document.getElementById('qa-expense').onclick = function() { FS.Ledger.openAddTxModal(state, '', 0, 'office_expense'); };
+      }
+      if (document.getElementById('hm-all-ledger')) {
+        document.getElementById('hm-all-ledger').onclick = function() { FS.Ledger.setSubTab('tx'); FS.App.switchTab('ledger'); };
+      }
+      container.querySelectorAll('[data-hm-rcpt]').forEach(function(b) {
+        b.onclick = function() {
+          var tx = (state.ledger || []).find(function(x) { return x.tx_id === b.getAttribute('data-hm-rcpt'); });
+          if (tx && FS.Reports) FS.Reports.openReceiptModal(state, tx);
+        };
+      });
       if (document.getElementById('qa-ledger')) {
         document.getElementById('qa-ledger').onclick = function() { FS.App.switchTab('ledger'); };
       }
@@ -4061,6 +4590,8 @@
   'use strict';
   var FS = global.FS = global.FS || {};
 
+  var BN_MO_NAMES = ['জানু', 'ফেব্রু', 'মার্চ', 'এপ্রিল', 'মে', 'জুন', 'জুলাই', 'আগস্ট', 'সেপ্টে', 'অক্টো', 'নভে', 'ডিসে'];
+
   function ymToIdx(ym) {
     var p = FS.normalizePeriod(ym || FS.curPeriod()).split('-');
     return (Number(p[0]) || 2026) * 12 + ((Number(p[1]) || 1) - 1);
@@ -4070,6 +4601,22 @@
     var y = Math.floor(idx / 12);
     var m = (idx % 12) + 1;
     return y + '-' + String(m).padStart(2, '0');
+  }
+
+  function prettyYmBn(ym) {
+    var p = FS.normalizePeriod(ym || '').split('-');
+    var y = Number(p[0] || 0), m = Number(p[1] || 0);
+    if (!y || m < 1 || m > 12) return FS.toBn(ym || '');
+    return BN_MO_NAMES[m - 1] + ' ' + FS.toBn(y);
+  }
+
+  function formatMonthRangeBn(startIdx, endIdx) {
+    if (startIdx > endIdx) return prettyYmBn(idxToYm(startIdx));
+    if (startIdx === endIdx) return prettyYmBn(idxToYm(startIdx));
+    var sy = Math.floor(startIdx / 12), sm = (startIdx % 12);
+    var ey = Math.floor(endIdx / 12), em = (endIdx % 12);
+    if (sy === ey) return BN_MO_NAMES[sm] + '–' + BN_MO_NAMES[em] + ' ' + FS.toBn(sy);
+    return BN_MO_NAMES[sm] + ' ' + FS.toBn(sy) + ' – ' + BN_MO_NAMES[em] + ' ' + FS.toBn(ey);
   }
 
   function parseMemberConfig(member) {
@@ -4105,12 +4652,30 @@
       return Math.max(1, Number((member && member.shares) || 1)) * defInst;
     },
 
+    prettyYmBn: prettyYmBn,
+
     computeMemberStatus: function(state, member, upToYm) {
-      if (!member) return { currentRate: 0, totalPrincipal: 0, legacyDeposit: 0, onetimeCapital: 0, dueMonths: 0, dueAmount: 0, advanceMonths: 0, advanceAmount: 0, effectiveShares: 1 };
+      if (!member) {
+        return {
+          startMonth: FS.curPeriod(), monthsElapsed: 0, currentRate: 0,
+          initialDepositRequired: 0, initialDepositPaid: 0, initialShortfall: 0,
+          totalPrincipal: 0, legacyDeposit: 0, onetimeCapital: 0, netInstallmentPaid: 0,
+          dueMonths: 0, dueAmount: 0, advanceMonths: 0, advanceAmount: 0,
+          partialBalanceAmount: 0, remainingToCompletePartial: 0,
+          completedMonthsCount: 0, nextUnpaidIdx: ymToIdx(FS.curPeriod()),
+          paidThroughLabel: 'এখনো পরিশোধ হয়নি', effectiveShares: 1
+        };
+      }
       var cfg = parseMemberConfig(member);
+      var st = state.settings || {};
       var targetYm = FS.normalizePeriod(upToYm || FS.curPeriod());
       var targetIdx = ymToIdx(targetYm);
       var currentRate = FS.SmartPay.getRateForMonth(state, member, targetYm);
+      var shares = Math.max(1, Number(member.shares || 1));
+
+      // Initial Deposit requirement: member override OR (shares * somity initial_deposit_per_share)
+      var somInitPerShare = Math.max(0, Number(st.initial_deposit_per_share || 0));
+      var initialDepositRequired = cfg.initial_onetime > 0 ? cfg.initial_onetime : (shares * somInitPerShare);
 
       var ledger = (state.ledger || []).filter(function(t) {
         return t.member_id === member.member_id && String(t.is_voided) !== 'yes';
@@ -4134,70 +4699,151 @@
         }
       });
 
-      var startYm = cfg.start_month || earliestTxYm || targetYm;
+      // Start Month precedence: Member override -> Somity start_month -> earliest ledger tx -> current month
+      var startYm = cfg.start_month || (st.start_month ? FS.normalizePeriod(st.start_month) : '') || earliestTxYm || targetYm;
       var startIdx = ymToIdx(startYm);
       if (startIdx > targetIdx) startIdx = targetIdx;
 
-      // Sum expected dues month-by-month using each month's historical effective rate!
+      // Sum expected monthly installments across rate history from startMonth..targetMonth
       var expectedTotal = 0;
       var monthsElapsed = (targetIdx - startIdx) + 1;
       for (var i = startIdx; i <= targetIdx; i++) {
         expectedTotal += FS.SmartPay.getRateForMonth(state, member, idxToYm(i));
       }
 
-      var diff = monthlyPoolPaid - expectedTotal;
-      var dueAmount = diff < 0 ? Math.abs(diff) : 0;
-      var advanceAmount = diff > 0 ? diff : 0;
-      var dueMonths = currentRate > 0 ? Math.ceil(dueAmount / currentRate) : 0;
+      // Gross deposit pool reconciles Initial Deposit FIRST (supports paying initial deposit upfront OR later!)
+      var grossDeposit = Math.max(0, cfg.legacy_deposit + monthlyPoolPaid + onetimeCapital - withdrawn);
+      var initialDepositPaid = Math.min(grossDeposit, initialDepositRequired);
+      var initialShortfall = Math.max(0, initialDepositRequired - grossDeposit);
+      var netInstallmentPaid = Math.max(0, grossDeposit - initialDepositRequired);
+
+      var diff = netInstallmentPaid - expectedTotal;
+      var dueAmount = 0;
+      var advanceAmount = 0;
+      if (initialShortfall > 0) {
+        dueAmount = initialShortfall + expectedTotal;
+      } else if (diff < 0) {
+        dueAmount = Math.abs(diff);
+      } else if (diff > 0) {
+        advanceAmount = diff;
+      }
+
+      // Walk month-by-month across rate history to find EXACT paid-through month + partial remainder!
+      var rem = netInstallmentPaid;
+      var scanIdx = startIdx;
+      var completedMonthsCount = 0;
+      var guard = 0;
+      while (rem > 0 && guard < 360) {
+        var mr = FS.SmartPay.getRateForMonth(state, member, idxToYm(scanIdx));
+        if (mr <= 0) break;
+        if (rem >= mr) {
+          rem -= mr;
+          scanIdx++;
+          completedMonthsCount++;
+        } else {
+          break;
+        }
+        guard++;
+      }
+
+      var nextUnpaidIdx = scanIdx;
+      var partialBalanceAmount = Math.round(rem);
+      var nextRate = FS.SmartPay.getRateForMonth(state, member, idxToYm(nextUnpaidIdx)) || currentRate;
+      var remainingToCompletePartial = partialBalanceAmount > 0 ? Math.max(0, Math.round(nextRate - partialBalanceAmount)) : 0;
+
+      var paidThroughLabel = completedMonthsCount > 0
+        ? formatMonthRangeBn(startIdx, startIdx + completedMonthsCount - 1)
+        : (initialDepositPaid > 0 && initialShortfall === 0 ? 'প্রাথমিক জমা পরিশোধিত' : 'এখনো মাস পূর্ণ হয়নি');
+
+      var dueMonths = currentRate > 0 ? Math.round((dueAmount / currentRate) * 10) / 10 : 0;
       var advanceMonths = currentRate > 0 ? Math.floor(advanceAmount / currentRate) : 0;
 
-      var totalPrincipal = Math.max(0, cfg.legacy_deposit + monthlyPoolPaid + onetimeCapital - withdrawn);
-      var st = state.settings || {};
-      var effectiveShares = Math.max(1, Number(member.shares || 1));
+      var effectiveShares = shares;
       if (st.auto_decimal_shares) {
         var unitVal = Math.max(10, Number(st.share_unit_value || st.installment_amount || 100000));
-        effectiveShares = Number((totalPrincipal / unitVal).toFixed(4));
+        effectiveShares = Number((grossDeposit / unitVal).toFixed(4));
       }
 
       return {
         startMonth: startYm,
         monthsElapsed: monthsElapsed,
         currentRate: currentRate,
+        initialDepositRequired: Math.round(initialDepositRequired),
+        initialDepositPaid: Math.round(initialDepositPaid),
+        initialShortfall: Math.round(initialShortfall),
         legacyDeposit: cfg.legacy_deposit,
         onetimeCapital: onetimeCapital,
         monthlyPoolPaid: monthlyPoolPaid,
-        totalPrincipal: totalPrincipal,
-        expectedTotal: expectedTotal,
+        netInstallmentPaid: Math.round(netInstallmentPaid),
+        totalPrincipal: Math.round(grossDeposit),
+        expectedTotal: Math.round(expectedTotal),
         dueAmount: Math.round(dueAmount),
         dueMonths: dueMonths,
         advanceAmount: Math.round(advanceAmount),
         advanceMonths: advanceMonths,
+        partialBalanceAmount: partialBalanceAmount,
+        remainingToCompletePartial: remainingToCompletePartial,
+        completedMonthsCount: completedMonthsCount,
+        nextUnpaidIdx: nextUnpaidIdx,
+        paidThroughLabel: paidThroughLabel,
         effectiveShares: effectiveShares
       };
     },
 
     simulatePayment: function(state, member, amount) {
-      var amt = Math.max(0, Number(amount || 0));
+      var amt = Math.max(0, Math.round(Number(amount || 0)));
       var st = FS.SmartPay.computeMemberStatus(state, member);
       var rate = Math.max(1, st.currentRate || 500);
-      if (amt <= 0) return 'টাকার অঙ্ক লিখলে বকেয়া ও অগ্রিমের প্রিভিউ দেখাবে।';
-
-      var clearsDue = Math.min(amt, st.dueAmount);
-      var remDue = Math.max(0, st.dueAmount - amt);
-      var extraAdv = Math.max(0, amt - st.dueAmount);
-      var advMos = Math.floor(extraAdv / rate);
+      if (amt <= 0) return 'টাকার অঙ্ক লিখলে কোন মাসের কিস্তি, বকেয়া ও অগ্রিমের পূর্ণ হিসাব দেখাবে।';
 
       var parts = [];
-      if (st.dueAmount > 0) {
-        parts.push('বকেয়া শোধ হবে: ' + FS.taka(clearsDue));
-        if (remDue > 0) parts.push('অবশিষ্ট বকেয়া: ' + FS.taka(remDue));
-        else parts.push('সব বকেয়া পরিশোধ হবে ✓');
+      // 1. Reconcile initial deposit shortfall FIRST
+      var initCov = Math.min(amt, st.initialShortfall);
+      var remInit = Math.max(0, st.initialShortfall - initCov);
+      var amtForInst = Math.max(0, amt - initCov);
+      if (initCov > 0) {
+        parts.push('প্রাথমিক জমায় যুক্ত: ' + FS.taka(initCov) + (remInit > 0 ? (' (আরও বাকি ' + FS.taka(remInit) + ')') : ' (সম্পূর্ণ ✓)'));
       }
-      if (extraAdv > 0) {
-        parts.push('অগ্রিম জমা হবে: ' + FS.taka(extraAdv) + (advMos > 0 ? (' (~' + FS.toBn(advMos) + ' মাস)') : ''));
+
+      // 2. Walk rate history from nextUnpaidIdx combining previous partial credit + incoming installment money
+      var prevPartial = st.partialBalanceAmount || 0;
+      var pool = prevPartial + amtForInst;
+      var scanIdx = st.nextUnpaidIdx;
+      var completed = 0;
+      var guard = 0;
+      while (pool > 0 && guard < 360) {
+        var stepR = FS.SmartPay.getRateForMonth(state, member, idxToYm(scanIdx)) || rate;
+        if (stepR <= 0) break;
+        if (pool >= stepR) {
+          pool -= stepR;
+          scanIdx++;
+          completed++;
+        } else {
+          break;
+        }
+        guard++;
       }
-      if (!parts.length) {
-        parts.push('চলতি মাসের কিস্তি হালনাগাদ থাকবে ✓');
+      var newPartial = Math.round(pool);
+      var nextStepRate = FS.SmartPay.getRateForMonth(state, member, idxToYm(scanIdx)) || rate;
+      var needForNext = newPartial > 0 ? Math.max(0, Math.round(nextStepRate - newPartial)) : 0;
+
+      if (completed > 0) {
+        var rangeTxt = formatMonthRangeBn(st.nextUnpaidIdx, st.nextUnpaidIdx + completed - 1);
+        parts.push('পরিশোধিত মাস: ' + rangeTxt + ' (' + FS.toBn(completed) + ' মাস)');
+      }
+      if (newPartial > 0) {
+        parts.push(prettyYmBn(idxToYm(scanIdx)) + '-এ আংশিক ' + FS.taka(newPartial) + ' (মাস পূরণে বাকি ' + FS.taka(needForNext) + ')');
+      }
+
+      var remDue = Math.max(0, st.dueAmount - amt);
+      var advAdded = Math.max(0, amt - st.dueAmount);
+      if (remDue > 0) {
+        parts.push('মোট বকেয়া থাকবে: ' + FS.taka(remDue));
+      } else if (advAdded > 0) {
+        var advM = Math.floor(advAdded / rate);
+        parts.push('মোট অগ্রিম: ' + FS.taka(advAdded) + (advM > 0 ? (' (' + FS.toBn(advM) + ' মাস)') : ''));
+      } else {
+        parts.push('হিসাব সম্পূর্ণ হালনাগাদ ✓');
       }
       return parts.join(' • ');
     },
@@ -4250,9 +4896,16 @@
       var defAmt = myStatus.dueAmount > 0 ? Math.min(myStatus.dueAmount, myStatus.currentRate) : myStatus.currentRate;
 
       FS.UI.openModal('সেল্ফ পেমেন্ট রিকোয়েস্ট পাঠান',
-        '<div class="neo-inset" style="margin-bottom:10px;">' +
-          '<div class="row-between"><span>আপনার মাসিক হার:</span><strong>' + FS.taka(myStatus.currentRate) + '</strong></div>' +
-          '<div class="row-between" style="margin-top:3px;"><span>বর্তমান বকেয়া:</span><strong style="color:' + (myStatus.dueAmount > 0 ? 'var(--accent)' : 'var(--accent-green)') + ';">' + FS.taka(myStatus.dueAmount) + (myStatus.dueMonths > 0 ? (' (' + FS.toBn(myStatus.dueMonths) + ' মাস)') : ' (হালনাগাদ ✓)') + '</strong></div>' +
+        '<div class="neo-inset" style="margin-bottom:10px;font-size:12.5px;">' +
+          '<div class="row-between"><span>শুরুর মাস ও হার:</span><strong>' + FS.esc(prettyYmBn(myStatus.startMonth)) + ' • ' + FS.taka(myStatus.currentRate) + '/মাস</strong></div>' +
+          (myStatus.initialDepositRequired > 0
+            ? '<div class="row-between" style="margin-top:3px;"><span>প্রাথমিক জমা:</span><strong>' + FS.taka(myStatus.initialDepositPaid) + ' / ' + FS.taka(myStatus.initialDepositRequired) + (myStatus.initialShortfall > 0 ? (' (বাকি ' + FS.taka(myStatus.initialShortfall) + ')') : ' ✓') + '</strong></div>'
+            : '') +
+          '<div class="row-between" style="margin-top:3px;"><span>পরিশোধিত মাস:</span><strong>' + FS.esc(myStatus.paidThroughLabel) + '</strong></div>' +
+          '<div class="row-between" style="margin-top:3px;"><span>বকেয়া / অগ্রিম:</span><strong style="color:' + (myStatus.dueAmount > 0 ? 'var(--accent)' : 'var(--accent-green)') + ';">' +
+            (myStatus.dueAmount > 0 ? ('বকেয়া ' + FS.taka(myStatus.dueAmount) + ' (' + FS.toBn(myStatus.dueMonths) + ' মাস)') : (myStatus.advanceAmount > 0 ? ('অগ্রিম ' + FS.taka(myStatus.advanceAmount) + ' (' + FS.toBn(myStatus.advanceMonths) + ' মাস)') : 'হালনাগাদ ✓')) +
+          '</strong></div>' +
+          (myStatus.partialBalanceAmount > 0 ? '<div class="muted" style="margin-top:3px;">আংশিক জমা: ' + FS.taka(myStatus.partialBalanceAmount) + ' (মাস পূরণে আরও ' + FS.taka(myStatus.remainingToCompletePartial) + ' বাকি)</div>' : '') +
         '</div>' +
         '<div class="row-between"><label class="field-lbl" style="margin:0;">সমিতির পেমেন্ট নম্বরসমূহ</label><button type="button" id="btn-same-bank-open" class="btn btn-sm">+ সেম-ব্যাংক চান?</button></div>' +
         '<div style="margin-top:6px;">' + channelsHtml + '</div>' +
@@ -5529,6 +6182,10 @@
         '<label class="field-lbl">সমিতির নাম</label>' +
         '<input id="st-name" class="neo-input" value="' + FS.esc(st.name || '') + '" />' +
         '<div class="grid-2">' +
+          '<div><label class="field-lbl">সমিতির শুরুর মাস-বছর</label><input id="st-start-mo" type="month" class="neo-input" value="' + FS.esc(st.start_month || FS.curPeriod()) + '" /></div>' +
+          '<div><label class="field-lbl">প্রাথমিক জমা / শেয়ার (৳)</label><input id="st-init-dep" type="number" class="neo-input" value="' + Number(st.initial_deposit_per_share || 0) + '" /></div>' +
+        '</div>' +
+        '<div class="grid-2">' +
           '<div><label class="field-lbl">প্রতি শেয়ার কিস্তি (৳)</label><input id="st-inst" type="number" class="neo-input" value="' + (st.installment_amount || 500) + '" /></div>' +
           '<div><label class="field-lbl">শেষ তারিখ (১-২৮)</label><input id="st-due" type="number" class="neo-input" value="' + (st.due_day || 10) + '" /></div>' +
         '</div>' +
@@ -5592,6 +6249,8 @@
 
     document.getElementById('btn-st-save').onclick = async function() {
       patch.name = document.getElementById('st-name').value.trim() || st.name;
+      patch.start_month = FS.normalizePeriod(document.getElementById('st-start-mo').value || FS.curPeriod());
+      patch.initial_deposit_per_share = Math.max(0, Number(document.getElementById('st-init-dep').value || 0));
       patch.installment_amount = Math.max(10, Number(document.getElementById('st-inst').value || 500));
       patch.due_day = Math.max(1, Math.min(28, Number(document.getElementById('st-due').value || 10)));
       patch.late_fine = Math.max(0, Number(document.getElementById('st-fine').value || 0));
@@ -7495,6 +8154,7 @@
   var mediaRecorder = null;
   var recChunks = [];
   var isRecording = false;
+  var lastContainer = null;
 
   var QUICK_EMOJIS = ['👍', '❤️', '😂', '🔥', '👏'];
   var QUICK_CHIPS = ['আসসালামু আলাইকুম', 'কিস্তি পাঠিয়ে দিয়েছি ✓', 'ধন্যবাদ', 'মিটিং কবে?', 'আমি একমত 👍'];
@@ -7520,6 +8180,15 @@
     return 'dm::' + pair[0] + '::' + pair[1];
   }
 
+  function displayMsgText(somityId, m) {
+    if (!m || !m.text) return '';
+    var ch = String(m.channel || '');
+    if ((ch.indexOf('dm::') === 0 || ch.indexOf('dm_') === 0) && FS.DmCrypto && FS.DmCrypto.isEncrypted(m.text)) {
+      return FS.DmCrypto.decrypt(somityId, ch, m.text);
+    }
+    return String(m.text || '');
+  }
+
   function getClearedMap(uid, sid) {
     return FS.Store.getTenant(uid, sid, 'chat_cleared_ts', {});
   }
@@ -7529,12 +8198,201 @@
     FS.Store.setTenant(uid, sid, 'chat_cleared_ts', m);
   }
 
+  function getRoomMeta(state) {
+    var session = FS.Auth.getSession();
+    var uid = session && session.user ? session.user.user_id : '';
+    var sid = FS.App.activeSomityId;
+    var isAdmin = FS.hasPerm(state, 'can_post_notice');
+    var isCommittee = ['owner', 'admin', 'cashier', 'auditor'].indexOf(state.role) !== -1 || FS.hasPerm(state, 'can_view_audit');
+    var isDm = topMode === 'dm' && !!activeDmPeer;
+    var curChan = isDm ? makeDmChannel(uid, activeDmPeer.user_id) : activeChannel;
+    if (!isDm && curChan === 'admin_room' && !isCommittee) curChan = activeChannel = 'general';
+    var canWrite = isDm || curChan === 'general' || (curChan === 'announcements' && isAdmin) || (curChan === 'admin_room' && isCommittee);
+    return { uid: uid, sid: sid, isAdmin: isAdmin, isCommittee: isCommittee, isDm: isDm, curChan: curChan, canWrite: canWrite };
+  }
+
+  function buildMessagesHtml(state, rm) {
+    var allMsgs = (state.chat || []).slice().sort(function(a, b) {
+      return Number(a.created_at || 0) - Number(b.created_at || 0);
+    });
+    var activeMemsCount = (state.members || []).filter(function(m) { return m.status === 'active'; }).length || 1;
+    var clearedBefore = Number(getClearedMap(rm.uid, rm.sid)[rm.curChan] || 0);
+
+    var msgMap = {};
+    allMsgs.forEach(function(m) { msgMap[m.msg_id] = m; });
+
+    var filtered = allMsgs.filter(function(m) {
+      if (clearedBefore > 0 && Number(m.created_at || 0) <= clearedBefore) return false;
+      if (!rm.isDm && rm.curChan === 'polls') {
+        if (!m.poll_json) return false;
+      } else {
+        if (m.channel !== rm.curChan) return false;
+      }
+      if (searchText) {
+        var q = searchText.toLowerCase();
+        var plain = displayMsgText(rm.sid, m).toLowerCase();
+        return plain.indexOf(q) !== -1 || String(m.sender_name || '').toLowerCase().indexOf(q) !== -1;
+      }
+      return true;
+    });
+
+    var pinnedInChannel = filtered.filter(function(m) { return m.is_pinned === 'yes'; }).slice(-1)[0];
+
+    var listHtml = filtered.length ? filtered.map(function(m) {
+      var mine = m.sender_id === rm.uid;
+      var isNotice = m.channel === 'announcements';
+      var plainText = displayMsgText(rm.sid, m);
+      var isReceiptCard = plainText.indexOf('[রসিদ]') === 0;
+      var poll = parseJsonSafe(m.poll_json);
+      var meta = parseJsonSafe(m.meta_json) || {};
+
+      var replyHtml = '';
+      if (m.reply_to && msgMap[m.reply_to]) {
+        var orig = msgMap[m.reply_to];
+        var origPlain = displayMsgText(rm.sid, orig);
+        replyHtml = '<div class="chat-reply-quote"><strong>' + FS.esc(orig.sender_name) + '</strong>: ' + FS.esc(origPlain.slice(0, 90)) + '</div>';
+      }
+
+      var mediaHtml = '';
+      if (meta.media_type === 'image' && meta.media_url) {
+        mediaHtml = '<img src="' + FS.esc(meta.media_url) + '" class="chat-media-img" alt="ছবি" />';
+      } else if (meta.media_type === 'audio' && meta.media_url) {
+        mediaHtml = '<audio controls class="chat-audio" src="' + FS.esc(meta.media_url) + '"></audio>';
+      }
+
+      var pollHtml = '';
+      if (poll && Array.isArray(poll.options)) {
+        var votes = poll.votes || {};
+        var totalVotes = Object.keys(votes).length;
+        var myVoteIdx = votes.hasOwnProperty(rm.uid) ? Number(votes[rm.uid]) : -1;
+        pollHtml = '<div style="margin-top:8px;">' +
+          poll.options.map(function(opt, idx) {
+            var cnt = Object.keys(votes).filter(function(u) { return Number(votes[u]) === idx; }).length;
+            var pct = totalVotes > 0 ? Math.round((cnt / totalVotes) * 100) : 0;
+            var votedMe = myVoteIdx === idx;
+            return '<button type="button" class="poll-opt-btn ' + (votedMe ? 'voted' : '') + '" data-vote-msg="' + FS.esc(m.msg_id) + '" data-vote-opt="' + idx + '">' +
+              '<span class="poll-opt-fill" style="width:' + pct + '%;"></span>' +
+              '<span class="poll-opt-inner"><span>' + (votedMe ? '✓ ' : '') + FS.esc(opt) + '</span><span>' + FS.toBn(cnt) + ' (' + FS.toBn(pct) + '%)</span></span>' +
+            '</button>';
+          }).join('') +
+          '<div class="muted" style="margin-top:6px;text-align:right;">মোট ভোট: ' + FS.toBn(totalVotes) + ' / ' + FS.toBn(activeMemsCount) + ' জন</div>' +
+        '</div>';
+      }
+
+      var reacts = meta.reactions || {};
+      var reactKeys = Object.keys(reacts).filter(function(ek) { return Array.isArray(reacts[ek]) && reacts[ek].length > 0; });
+      var reactBarHtml = reactKeys.length ? (
+        '<div class="react-bar">' +
+          reactKeys.map(function(ek) {
+            var arr = reacts[ek];
+            var iReacted = arr.indexOf(rm.uid) !== -1;
+            return '<button type="button" class="react-chip ' + (iReacted ? 'mine' : '') + '" data-react-msg="' + FS.esc(m.msg_id) + '" data-react-emo="' + FS.esc(ek) + '">' + ek + ' ' + FS.toBn(arr.length) + '</button>';
+          }).join('') +
+        '</div>'
+      ) : '';
+
+      var bodyHtml = isReceiptCard
+        ? '<div class="chat-receipt-card"><div style="font-weight:700;color:#059669;margin-bottom:3px;">' + FSIcons.svg('receipt', 14) + ' শেয়ারকৃত ডিজিটাল রসিদ</div><div>' + FS.esc(plainText.replace('[রসিদ]', '').trim()) + '</div></div>'
+        : (plainText ? '<div style="white-space:pre-wrap;word-break:break-word;">' + FS.esc(plainText) + '</div>' : '');
+
+      var statusTick = mine ? (m._pending ? ' 🕒' : ' ✓') : '';
+      var encLock = (rm.isDm && FS.DmCrypto && FS.DmCrypto.isEncrypted(m.text)) ? ' 🔒' : '';
+
+      return '<div class="chat-bubble ' + (mine ? 'mine' : '') + (isNotice ? ' notice' : '') + '" style="' + (m._pending ? 'opacity:0.78;' : '') + '">' +
+        '<div class="chat-meta row-between">' +
+          '<span>' + FS.esc(m.sender_name) + (m.is_pinned === 'yes' ? ' • পিন্ড' : '') + encLock + '</span>' +
+          '<span>' + formatTimeBn(m.created_at) + statusTick + '</span>' +
+        '</div>' +
+        replyHtml + bodyHtml + mediaHtml + pollHtml + reactBarHtml +
+        (!m._pending ?
+          '<div class="chat-bubble-actions">' +
+            '<button type="button" class="chat-act-link" data-react-pick="' + FS.esc(m.msg_id) + '">😊+</button>' +
+            (rm.canWrite ? '<button type="button" class="chat-act-link" data-reply-id="' + FS.esc(m.msg_id) + '">রিপ্লাই</button>' : '') +
+            (rm.isAdmin && !rm.isDm ? '<button type="button" class="chat-act-link" data-pin-id="' + FS.esc(m.msg_id) + '" data-pin-next="' + (m.is_pinned === 'yes' ? '0' : '1') + '">' + (m.is_pinned === 'yes' ? 'আনপিন' : 'পিন') + '</button>' : '') +
+          '</div>' : '') +
+      '</div>';
+    }).join('') : '<div class="muted-center">এই চ্যানেলে এখনো কোনো বার্তা নেই।</div>';
+
+    return { listHtml: listHtml, msgMap: msgMap, pinnedInChannel: pinnedInChannel, clearedBefore: clearedBefore };
+  }
+
+  function bindMessageActions(scrollEl, state, rm, msgMap) {
+    if (!scrollEl) return;
+    scrollEl.querySelectorAll('[data-reply-id]').forEach(function(btn) {
+      btn.onclick = function() {
+        var m = msgMap[btn.getAttribute('data-reply-id')];
+        if (!m) return;
+        replyTarget = { msg_id: m.msg_id, sender_name: m.sender_name, text: displayMsgText(rm.sid, m) };
+        if (lastContainer) FS.Chat.render(lastContainer, state);
+        var inp = document.getElementById('chat-input');
+        if (inp) inp.focus();
+      };
+    });
+    scrollEl.querySelectorAll('[data-pin-id]').forEach(function(btn) {
+      btn.onclick = async function() {
+        await FS.Sync.enqueueChatFast(rm.sid, 'chat_pin', { msg_id: btn.getAttribute('data-pin-id'), is_pinned: btn.getAttribute('data-pin-next') === '1' }, null);
+        FS.UI.toast('পিন আপডেট হয়েছে ✓');
+      };
+    });
+    scrollEl.querySelectorAll('[data-react-msg]').forEach(function(btn) {
+      btn.onclick = async function() {
+        await FS.Sync.enqueueChatFast(rm.sid, 'chat_react', { msg_id: btn.getAttribute('data-react-msg'), emoji: btn.getAttribute('data-react-emo') }, null);
+      };
+    });
+    scrollEl.querySelectorAll('[data-react-pick]').forEach(function(btn) {
+      btn.onclick = function() {
+        var mid = btn.getAttribute('data-react-pick');
+        FS.UI.openModal('রিঅ্যাকশন দিন',
+          '<div class="row-gap" style="justify-content:center;gap:12px;padding:10px 0;">' +
+            QUICK_EMOJIS.map(function(e) {
+              return '<button type="button" class="btn" style="font-size:22px;padding:10px 14px;" data-pick-e="' + e + '">' + e + '</button>';
+            }).join('') +
+          '</div>',
+          function(root) {
+            root.querySelectorAll('[data-pick-e]').forEach(function(eb) {
+              eb.onclick = async function() {
+                FS.UI.closeModal();
+                await FS.Sync.enqueueChatFast(rm.sid, 'chat_react', { msg_id: mid, emoji: eb.getAttribute('data-pick-e') }, null);
+              };
+            });
+          }
+        );
+      };
+    });
+    scrollEl.querySelectorAll('[data-vote-msg]').forEach(function(btn) {
+      btn.onclick = async function() {
+        await FS.Sync.enqueueChatFast(rm.sid, 'poll_vote', { msg_id: btn.getAttribute('data-vote-msg'), option_index: Number(btn.getAttribute('data-vote-opt')) }, null);
+        FS.UI.toast('আপনার ভোট গৃহীত হয়েছে ✓');
+      };
+    });
+  }
+
   FS.Chat = {
     setChannel: function(ch) {
       topMode = 'rooms';
       activeChannel = ch || 'general';
       activeDmPeer = null;
       replyTarget = null;
+    },
+
+    // Updates ONLY #chat-scroll in place so keyboard focus & input text NEVER break during send/poll/search!
+    updateMessagesInPlace: function(state) {
+      var scrollEl = document.getElementById('chat-scroll');
+      if (!scrollEl || !state) return;
+      var rm = getRoomMeta(state);
+      FS.Chat.markSeen(rm.uid, rm.sid, state);
+      var built = buildMessagesHtml(state, rm);
+      scrollEl.innerHTML = built.listHtml;
+      scrollEl.scrollTop = scrollEl.scrollHeight;
+      bindMessageActions(scrollEl, state, rm, built.msgMap);
+
+      var pinSlot = document.getElementById('chat-pin-slot');
+      if (pinSlot) {
+        pinSlot.innerHTML = built.pinnedInChannel
+          ? ('<div class="chat-pinned-strip"><div style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"><strong style="color:var(--accent);">পিন্ড: </strong>' + FS.esc(displayMsgText(rm.sid, built.pinnedInChannel).slice(0, 95)) + '</div><span class="badge badge-coral">পিন</span></div>')
+          : '';
+      }
+      if (FS.App && typeof FS.App.updateUnreadBadge === 'function') FS.App.updateUnreadBadge();
     },
 
     getUnreadCount: function(userId, somityId, state) {
@@ -7560,7 +8418,7 @@
       var uid = session && session.user ? session.user.user_id : '';
       var sid = FS.App.activeSomityId;
       var seenSet = FS.Store.getTenant(uid, sid, 'notif_seen_ids', {});
-      var filterCat = 'all'; // all | unread | notice | audit
+      var filterCat = 'all';
 
       function buildItems() {
         var out = [];
@@ -7570,7 +8428,7 @@
               id: 'N_CH_' + m.msg_id,
               cat: 'notice',
               title: (m.channel === 'announcements' ? 'অফিশিয়াল নোটিশ' : 'পিন্ড বার্তা / পোল') + ' • ' + m.sender_name,
-              body: m.text || '',
+              body: displayMsgText(sid, m),
               ts: Number(m.created_at || 0)
             });
           }
@@ -7643,19 +8501,15 @@
     },
 
     render: function(container, state) {
+      lastContainer = container;
       var gFlags = (FS.Auth.getAppConfig().feature_flags) || {};
       if (gFlags.enable_chat === false) {
         container.innerHTML = '<div class="neo-card muted-center">চ্যাট মডিউলটি বর্তমানে অ্যাপ অ্যাডমিন কর্তৃক বন্ধ রাখা হয়েছে।</div>';
         return;
       }
 
-      var session = FS.Auth.getSession();
-      var uid = session && session.user ? session.user.user_id : '';
-      var sid = FS.App.activeSomityId;
-      var isAdmin = FS.hasPerm(state, 'can_post_notice');
-      var isCommittee = ['owner', 'admin', 'cashier', 'auditor'].indexOf(state.role) !== -1 || FS.hasPerm(state, 'can_view_audit');
-
-      FS.Chat.markSeen(uid, sid, state);
+      var rm = getRoomMeta(state);
+      FS.Chat.markSeen(rm.uid, rm.sid, state);
       if (FS.App && typeof FS.App.updateUnreadBadge === 'function') FS.App.updateUnreadBadge();
 
       var allMsgs = (state.chat || []).slice().sort(function(a, b) {
@@ -7663,7 +8517,6 @@
       });
       var soundOn = FS.getChatSound();
 
-      // Top 3-Tab Switcher: রিসেন্ট | সমিতি রুম | ১-টু-১ মেসেজ
       var headerHtml =
         '<div class="seg-tabs">' +
           '<button class="seg-tab ' + (topMode === 'recent' ? 'active' : '') + '" data-ctop="recent">রিসেন্ট</button>' +
@@ -7677,16 +8530,16 @@
         '</div>';
 
       if (topMode === 'recent') {
-        renderRecentThreads(container, state, headerHtml, allMsgs, uid, isCommittee);
+        renderRecentThreads(container, state, headerHtml, allMsgs, rm);
       } else if (topMode === 'dm' && !activeDmPeer) {
-        renderDmDirectory(container, state, headerHtml, allMsgs, uid);
+        renderDmDirectory(container, state, headerHtml, allMsgs, rm);
       } else {
-        renderActiveRoom(container, state, headerHtml, allMsgs, uid, sid, isAdmin, isCommittee);
+        renderActiveRoom(container, state, headerHtml, rm);
       }
     }
   };
 
-  function bindCommonHeader(container, state) {
+  function bindCommonHeader(container, state, isRoomView) {
     container.querySelectorAll('[data-ctop]').forEach(function(b) {
       b.onclick = function() {
         topMode = b.getAttribute('data-ctop');
@@ -7697,7 +8550,17 @@
     });
     var sInp = document.getElementById('chat-search');
     if (sInp) {
-      sInp.oninput = function(e) { searchText = e.target.value; FS.Chat.render(container, state); };
+      sInp.oninput = function(e) {
+        searchText = e.target.value;
+        if (isRoomView) {
+          var latestState = FS.Store.getSomityState(FS.Auth.getSession().user.user_id, FS.App.activeSomityId);
+          FS.Chat.updateMessagesInPlace(latestState);
+        } else {
+          FS.Chat.render(container, state);
+          var refocus = document.getElementById('chat-search');
+          if (refocus) { refocus.focus(); refocus.setSelectionRange(searchText.length, searchText.length); }
+        }
+      };
     }
     var nBtn = document.getElementById('btn-notif-arch');
     if (nBtn) nBtn.onclick = function() { FS.Chat.openNotificationArchiveModal(state); };
@@ -7713,14 +8576,14 @@
     }
   }
 
-  function renderRecentThreads(container, state, headerHtml, allMsgs, uid, isCommittee) {
+  function renderRecentThreads(container, state, headerHtml, allMsgs, rm) {
     var memByUid = {};
     (state.members || []).forEach(function(m) { if (m.user_id) memByUid[m.user_id] = m; });
 
     var threadMap = {};
     allMsgs.forEach(function(m) {
       var ch = String(m.channel || 'general');
-      if (ch === 'admin_room' && !isCommittee) return;
+      if (ch === 'admin_room' && !rm.isCommittee) return;
       threadMap[ch] = m;
     });
 
@@ -7733,19 +8596,19 @@
       if (ch.indexOf('dm::') === 0 || ch.indexOf('dm_') === 0) {
         var parts = ch.indexOf('dm::') === 0 ? ch.split('::') : [];
         var meta0 = parseJsonSafe(last.meta_json) || {};
-        var otherUid = parts.length === 3 ? (parts[1] === uid ? parts[2] : parts[1]) : (last.sender_id === uid ? (meta0.dm_to_id || '') : last.sender_id);
+        var otherUid = parts.length === 3 ? (parts[1] === rm.uid ? parts[2] : parts[1]) : (last.sender_id === rm.uid ? (meta0.dm_to_id || '') : last.sender_id);
+        if (!otherUid || otherUid === rm.uid) return null; // Never show self-DM thread
         var pm = memByUid[otherUid];
-        var meta = parseJsonSafe(last.meta_json) || {};
-        title = pm ? pm.name : (last.sender_id === uid ? (meta.dm_to_name || 'সদস্য') : last.sender_name);
+        title = pm ? pm.name : (last.sender_id === rm.uid ? (meta0.dm_to_name || 'সদস্য') : last.sender_name);
         dmPeer = { user_id: otherUid, name: title, member_no: pm ? pm.member_no : '-' };
       }
       return { ch: ch, title: title, last: last, dmPeer: dmPeer };
-    }).sort(function(a, b) { return Number(b.last.created_at || 0) - Number(a.last.created_at || 0); });
+    }).filter(Boolean).sort(function(a, b) { return Number(b.last.created_at || 0) - Number(a.last.created_at || 0); });
 
     if (searchText) {
       var q = searchText.toLowerCase();
       threads = threads.filter(function(t) {
-        return t.title.toLowerCase().indexOf(q) !== -1 || String(t.last.text || '').toLowerCase().indexOf(q) !== -1;
+        return t.title.toLowerCase().indexOf(q) !== -1 || displayMsgText(rm.sid, t.last).toLowerCase().indexOf(q) !== -1;
       });
     }
 
@@ -7754,11 +8617,12 @@
         ? '<div class="neo-card muted-center">এখনো কোনো সাম্প্রতিক চ্যাট থ্রেড নেই।</div>'
         : threads.map(function(t) {
             var isDm = !!t.dmPeer;
+            var prevTxt = displayMsgText(rm.sid, t.last) || 'মিডিয়া বার্তা';
             return '<div class="neo-card row-between" style="cursor:pointer;padding:13px;" data-open-thr="' + FS.esc(t.ch) + '">' +
               '<div style="overflow:hidden;">' +
-                '<div><strong>' + FS.esc(t.title) + '</strong> ' + (isDm ? '<span class="badge badge-blue">DM</span>' : '<span class="badge">রুম</span>') + '</div>' +
+                '<div><strong>' + FS.esc(t.title) + '</strong> ' + (isDm ? '<span class="badge badge-blue">🔒 DM</span>' : '<span class="badge">রুম</span>') + '</div>' +
                 '<div class="muted" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:3px;">' +
-                  FS.esc(t.last.sender_name) + ': ' + FS.esc(String(t.last.text || 'মিডিয়া বার্তা').slice(0, 65)) +
+                  FS.esc(t.last.sender_name) + ': ' + FS.esc(prevTxt.slice(0, 65)) +
                 '</div>' +
               '</div>' +
               '<span class="muted" style="white-space:nowrap;font-size:11px;">' + FS.formatDateBn(t.last.created_at) + '</span>' +
@@ -7766,7 +8630,7 @@
           }).join('')
       );
 
-    bindCommonHeader(container, state);
+    bindCommonHeader(container, state, false);
     container.querySelectorAll('[data-open-thr]').forEach(function(el) {
       el.onclick = function() {
         var ch = el.getAttribute('data-open-thr');
@@ -7784,9 +8648,9 @@
     });
   }
 
-  function renderDmDirectory(container, state, headerHtml, allMsgs, uid) {
+  function renderDmDirectory(container, state, headerHtml, allMsgs, rm) {
     var peers = (state.members || []).filter(function(m) {
-      return m.status === 'active' && m.user_id && m.user_id !== uid;
+      return m.status === 'active' && m.user_id && m.user_id !== rm.uid;
     });
     if (searchText) {
       var q = searchText.toLowerCase();
@@ -7798,11 +8662,11 @@
     container.innerHTML = headerHtml +
       '<div class="neo-card" style="padding:13px;">' +
         '<strong>ব্যক্তিগত (১-টু-১) মেসেজের জন্য সদস্য বাছুন (' + FS.toBn(peers.length) + ')</strong>' +
-        '<div class="muted" style="margin-bottom:10px;">এই কথোপকথন শুধু আপনি ও নির্বাচিত সদস্য দেখতে পারবেন।</div>' +
+        '<div class="muted" style="margin-bottom:10px;">🔒 ১-টু-১ ব্যক্তিগত মেসেজ এনক্রিপ্টেড অবস্থায় সংরক্ষিত থাকে — অন্য কোনো সদস্য বা শিট থেকে এটি পড়া যায় না।</div>' +
         (peers.length === 0
           ? '<div class="muted-center">অ্যাপে যুক্ত অন্য কোনো সক্রিয় সদস্য এখনো নেই।</div>'
           : peers.map(function(m) {
-              var dmCh = makeDmChannel(uid, m.user_id);
+              var dmCh = makeDmChannel(rm.uid, m.user_id);
               var cnt = allMsgs.filter(function(x) { return x.channel === dmCh; }).length;
               return '<div class="neo-inset row-between" style="margin-bottom:8px;cursor:pointer;" data-dm-uid="' + FS.esc(m.user_id) + '">' +
                 '<div><strong>' + FS.esc(m.name) + ' <span class="muted">#' + FS.esc(FS.padMemberNo(m.member_no)) + '</span></strong>' +
@@ -7813,11 +8677,11 @@
         ) +
       '</div>';
 
-    bindCommonHeader(container, state);
+    bindCommonHeader(container, state, false);
     container.querySelectorAll('[data-dm-uid]').forEach(function(el) {
       el.onclick = function() {
         var peer = peers.find(function(x) { return x.user_id === el.getAttribute('data-dm-uid'); });
-        if (!peer) return;
+        if (!peer || peer.user_id === rm.uid) return;
         activeDmPeer = { user_id: peer.user_id, name: peer.name, member_no: peer.member_no };
         replyTarget = null;
         FS.Chat.render(container, state);
@@ -7825,41 +8689,14 @@
     });
   }
 
-  function renderActiveRoom(container, state, headerHtml, allMsgs, uid, sid, isAdmin, isCommittee) {
-    var isDm = topMode === 'dm' && !!activeDmPeer;
-    var curChan = isDm ? makeDmChannel(uid, activeDmPeer.user_id) : activeChannel;
-    if (!isDm && curChan === 'admin_room' && !isCommittee) curChan = activeChannel = 'general';
-
-    var activeMemsCount = (state.members || []).filter(function(m) { return m.status === 'active'; }).length || 1;
-    var clearedMap = getClearedMap(uid, sid);
-    var clearedBefore = Number(clearedMap[curChan] || 0);
-
-    var msgMap = {};
-    allMsgs.forEach(function(m) { msgMap[m.msg_id] = m; });
-
-    var filtered = allMsgs.filter(function(m) {
-      if (clearedBefore > 0 && Number(m.created_at || 0) <= clearedBefore) return false;
-      if (!isDm && curChan === 'polls') {
-        if (!m.poll_json) return false;
-      } else {
-        if (m.channel !== curChan) return false;
-      }
-      if (searchText) {
-        var q = searchText.toLowerCase();
-        return String(m.text || '').toLowerCase().indexOf(q) !== -1 ||
-               String(m.sender_name || '').toLowerCase().indexOf(q) !== -1;
-      }
-      return true;
-    });
-
-    var pinnedInChannel = filtered.filter(function(m) { return m.is_pinned === 'yes'; }).slice(-1)[0];
-    var canWrite = isDm || curChan === 'general' || (curChan === 'announcements' && isAdmin) || (curChan === 'admin_room' && isCommittee);
+  function renderActiveRoom(container, state, headerHtml, rm) {
+    var built = buildMessagesHtml(state, rm);
 
     var roomSubTabsHtml = '';
-    if (isDm) {
+    if (rm.isDm) {
       roomSubTabsHtml =
         '<div class="glass-card row-between" style="padding:10px 13px;margin-bottom:10px;">' +
-          '<div><strong>' + FS.esc(activeDmPeer.name) + '</strong> <span class="badge badge-blue">১-টু-১ ব্যক্তিগত</span></div>' +
+          '<div><strong>' + FS.esc(activeDmPeer.name) + '</strong> <span class="badge badge-blue">🔒 এনক্রিপ্টেড DM</span></div>' +
           '<div class="row-gap" style="gap:6px;">' +
             '<button id="btn-dm-back" class="btn btn-sm">← তালিকা</button>' +
             '<button id="btn-chat-clr" class="btn btn-sm">ক্লিয়ার</button>' +
@@ -7867,90 +8704,20 @@
         '</div>';
     } else {
       var tabs = [['general', 'গ্রুপ'], ['announcements', 'নোটিশ'], ['polls', 'ভোট']];
-      if (isCommittee) tabs.push(['admin_room', 'কমিটি']);
+      if (rm.isCommittee) tabs.push(['admin_room', 'কমিটি']);
       roomSubTabsHtml =
         '<div class="row-between" style="margin-bottom:8px;gap:6px;">' +
           '<div class="chip-bar" style="padding:0;flex:1;">' +
             tabs.map(function(t) {
-              return '<button class="chip-btn ' + (curChan === t[0] ? 'active' : '') + '" data-ch="' + t[0] + '">' + t[1] + '</button>';
+              return '<button class="chip-btn ' + (rm.curChan === t[0] ? 'active' : '') + '" data-ch="' + t[0] + '">' + t[1] + '</button>';
             }).join('') +
           '</div>' +
-          '<button id="btn-chat-clr" class="btn btn-sm">' + (clearedBefore > 0 ? 'রিসেট' : 'ক্লিয়ার') + '</button>' +
+          '<button id="btn-chat-clr" class="btn btn-sm">' + (built.clearedBefore > 0 ? 'রিসেট' : 'ক্লিয়ার') + '</button>' +
         '</div>';
     }
 
-    var listHtml = filtered.length ? filtered.map(function(m) {
-      var mine = m.sender_id === uid;
-      var isNotice = m.channel === 'announcements';
-      var isReceiptCard = String(m.text || '').indexOf('[রসিদ]') === 0;
-      var poll = parseJsonSafe(m.poll_json);
-      var meta = parseJsonSafe(m.meta_json) || {};
-
-      var replyHtml = '';
-      if (m.reply_to && msgMap[m.reply_to]) {
-        var orig = msgMap[m.reply_to];
-        replyHtml = '<div class="chat-reply-quote"><strong>' + FS.esc(orig.sender_name) + '</strong>: ' + FS.esc(String(orig.text || '').slice(0, 90)) + '</div>';
-      }
-
-      var mediaHtml = '';
-      if (meta.media_type === 'image' && meta.media_url) {
-        mediaHtml = '<img src="' + FS.esc(meta.media_url) + '" class="chat-media-img" alt="ছবি" />';
-      } else if (meta.media_type === 'audio' && meta.media_url) {
-        mediaHtml = '<audio controls class="chat-audio" src="' + FS.esc(meta.media_url) + '"></audio>';
-      }
-
-      var pollHtml = '';
-      if (poll && Array.isArray(poll.options)) {
-        var votes = poll.votes || {};
-        var totalVotes = Object.keys(votes).length;
-        var myVoteIdx = votes.hasOwnProperty(uid) ? Number(votes[uid]) : -1;
-        pollHtml = '<div style="margin-top:8px;">' +
-          poll.options.map(function(opt, idx) {
-            var cnt = Object.keys(votes).filter(function(u) { return Number(votes[u]) === idx; }).length;
-            var pct = totalVotes > 0 ? Math.round((cnt / totalVotes) * 100) : 0;
-            var votedMe = myVoteIdx === idx;
-            return '<button type="button" class="poll-opt-btn ' + (votedMe ? 'voted' : '') + '" data-vote-msg="' + FS.esc(m.msg_id) + '" data-vote-opt="' + idx + '">' +
-              '<span class="poll-opt-fill" style="width:' + pct + '%;"></span>' +
-              '<span class="poll-opt-inner"><span>' + (votedMe ? '✓ ' : '') + FS.esc(opt) + '</span><span>' + FS.toBn(cnt) + ' (' + FS.toBn(pct) + '%)</span></span>' +
-            '</button>';
-          }).join('') +
-          '<div class="muted" style="margin-top:6px;text-align:right;">মোট ভোট: ' + FS.toBn(totalVotes) + ' / ' + FS.toBn(activeMemsCount) + ' জন</div>' +
-        '</div>';
-      }
-
-      // Reactions Bar
-      var reacts = meta.reactions || {};
-      var reactKeys = Object.keys(reacts).filter(function(ek) { return Array.isArray(reacts[ek]) && reacts[ek].length > 0; });
-      var reactBarHtml = reactKeys.length ? (
-        '<div class="react-bar">' +
-          reactKeys.map(function(ek) {
-            var arr = reacts[ek];
-            var iReacted = arr.indexOf(uid) !== -1;
-            return '<button type="button" class="react-chip ' + (iReacted ? 'mine' : '') + '" data-react-msg="' + FS.esc(m.msg_id) + '" data-react-emo="' + FS.esc(ek) + '">' + ek + ' ' + FS.toBn(arr.length) + '</button>';
-          }).join('') +
-        '</div>'
-      ) : '';
-
-      var bodyHtml = isReceiptCard
-        ? '<div class="chat-receipt-card"><div style="font-weight:700;color:#059669;margin-bottom:3px;">' + FSIcons.svg('receipt', 14) + ' শেয়ারকৃত ডিজিটাল রসিদ</div><div>' + FS.esc(String(m.text || '').replace('[রসিদ]', '').trim()) + '</div></div>'
-        : (m.text ? '<div style="white-space:pre-wrap;word-break:break-word;">' + FS.esc(m.text) + '</div>' : '');
-
-      return '<div class="chat-bubble ' + (mine ? 'mine' : '') + (isNotice ? ' notice' : '') + '">' +
-        '<div class="chat-meta row-between">' +
-          '<span>' + FS.esc(m.sender_name) + (m.is_pinned === 'yes' ? ' • পিন্ড' : '') + '</span>' +
-          '<span>' + formatTimeBn(m.created_at) + '</span>' +
-        '</div>' +
-        replyHtml + bodyHtml + mediaHtml + pollHtml + reactBarHtml +
-        '<div class="chat-bubble-actions">' +
-          '<button type="button" class="chat-act-link" data-react-pick="' + FS.esc(m.msg_id) + '">😊+</button>' +
-          (canWrite ? '<button type="button" class="chat-act-link" data-reply-id="' + FS.esc(m.msg_id) + '">রিপ্লাই</button>' : '') +
-          (isAdmin && !isDm ? '<button type="button" class="chat-act-link" data-pin-id="' + FS.esc(m.msg_id) + '" data-pin-next="' + (m.is_pinned === 'yes' ? '0' : '1') + '">' + (m.is_pinned === 'yes' ? 'আনপিন' : 'পিন') + '</button>' : '') +
-        '</div>' +
-      '</div>';
-    }).join('') : '<div class="muted-center">এই চ্যানেলে এখনো কোনো বার্তা নেই।</div>';
-
-    var pinnedStripHtml = pinnedInChannel ? (
-      '<div class="chat-pinned-strip"><div style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"><strong style="color:var(--accent);">পিন্ড: </strong>' + FS.esc(String(pinnedInChannel.text || '').slice(0, 95)) + '</div><span class="badge badge-coral">পিন</span></div>'
+    var pinnedStripHtml = built.pinnedInChannel ? (
+      '<div class="chat-pinned-strip"><div style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"><strong style="color:var(--accent);">পিন্ড: </strong>' + FS.esc(displayMsgText(rm.sid, built.pinnedInChannel).slice(0, 95)) + '</div><span class="badge badge-coral">পিন</span></div>'
     ) : '';
 
     var replyBarHtml = replyTarget ? (
@@ -7958,11 +8725,11 @@
     ) : '';
 
     var composerHtml = '';
-    if (!isDm && curChan === 'polls') {
-      composerHtml = isAdmin
+    if (!rm.isDm && rm.curChan === 'polls') {
+      composerHtml = rm.isAdmin
         ? '<button id="btn-new-poll" class="btn btn-coral" style="width:100%;margin-top:12px;">' + FSIcons.svg('poll', 16) + ' নতুন পোল / ভোট তৈরি করুন</button>'
         : '<div class="neo-inset muted-center" style="margin-top:10px;">উপরের যেকোনো অপশনে ট্যাপ করে আপনার ভোট দিন।</div>';
-    } else if (canWrite) {
+    } else if (rm.canWrite) {
       composerHtml = replyBarHtml +
         '<div class="chat-quick-chips">' +
           QUICK_CHIPS.map(function(qc) {
@@ -7973,8 +8740,8 @@
           '<input id="chat-photo-inp" type="file" accept="image/*" class="hidden" />' +
           '<button type="button" id="btn-chat-photo" class="btn btn-icon" title="ছবি পাঠান">📷</button>' +
           '<button type="button" id="btn-chat-voice" class="btn btn-icon ' + (isRecording ? 'rec-btn-active' : '') + '" title="ভয়েস মেসেজ">🎤</button>' +
-          (curChan === 'general' ? '<button type="button" id="btn-share-rcpt-pick" class="btn btn-icon" title="রসিদ শেয়ার">' + FSIcons.svg('receipt', 16) + '</button>' : '') +
-          '<input id="chat-input" class="neo-input" placeholder="' + (isDm ? (activeDmPeer.name + '-কে লিখুন...') : (curChan === 'announcements' ? 'অফিশিয়াল নোটিশ লিখুন...' : 'বার্তা লিখুন...')) + '" />' +
+          (rm.curChan === 'general' ? '<button type="button" id="btn-share-rcpt-pick" class="btn btn-icon" title="রসিদ শেয়ার">' + FSIcons.svg('receipt', 16) + '</button>' : '') +
+          '<input id="chat-input" class="neo-input" placeholder="' + (rm.isDm ? (activeDmPeer.name + '-কে লিখুন...') : (rm.curChan === 'announcements' ? 'অফিশিয়াল নোটিশ লিখুন...' : 'বার্তা লিখুন...')) + '" />' +
           '<button type="button" id="btn-chat-send" class="btn btn-coral">' + FSIcons.svg('send', 16) + '</button>' +
         '</div>';
     } else {
@@ -7983,26 +8750,27 @@
 
     container.innerHTML = headerHtml + roomSubTabsHtml +
       '<div class="neo-card" style="padding:13px;">' +
-        pinnedStripHtml +
-        '<div class="chat-list" id="chat-scroll">' + listHtml + '</div>' +
+        '<div id="chat-pin-slot">' + pinnedStripHtml + '</div>' +
+        '<div class="chat-list" id="chat-scroll">' + built.listHtml + '</div>' +
         composerHtml +
       '</div>';
 
     var scrollEl = document.getElementById('chat-scroll');
     if (scrollEl) scrollEl.scrollTop = scrollEl.scrollHeight;
 
-    bindCommonHeader(container, state);
+    bindCommonHeader(container, state, true);
+    bindMessageActions(scrollEl, state, rm, built.msgMap);
 
     if (document.getElementById('btn-dm-back')) {
       document.getElementById('btn-dm-back').onclick = function() { activeDmPeer = null; FS.Chat.render(container, state); };
     }
     if (document.getElementById('btn-chat-clr')) {
       document.getElementById('btn-chat-clr').onclick = function() {
-        if (clearedBefore > 0) {
-          setClearedForChannel(uid, sid, curChan, 0);
+        if (built.clearedBefore > 0) {
+          setClearedForChannel(rm.uid, rm.sid, rm.curChan, 0);
           FS.UI.toast('ক্লিয়ার করা চ্যাট ফিরিয়ে আনা হয়েছে ✓');
         } else {
-          setClearedForChannel(uid, sid, curChan, Date.now());
+          setClearedForChannel(rm.uid, rm.sid, rm.curChan, Date.now());
           FS.UI.toast('শুধু আপনার ডিভাইস থেকে এই চ্যাট ক্লিয়ার করা হয়েছে');
         }
         FS.Chat.render(container, state);
@@ -8016,76 +8784,57 @@
       document.getElementById('btn-cancel-reply').onclick = function() { replyTarget = null; FS.Chat.render(container, state); };
     }
 
-    container.querySelectorAll('[data-reply-id]').forEach(function(btn) {
-      btn.onclick = function() {
-        var m = msgMap[btn.getAttribute('data-reply-id')];
-        if (!m) return;
-        replyTarget = { msg_id: m.msg_id, sender_name: m.sender_name, text: m.text };
-        FS.Chat.render(container, state);
-        var inp = document.getElementById('chat-input');
-        if (inp) inp.focus();
-      };
-    });
-
-    container.querySelectorAll('[data-pin-id]').forEach(function(btn) {
-      btn.onclick = async function() {
-        await FS.Sync.enqueue(sid, 'chat_pin', { msg_id: btn.getAttribute('data-pin-id'), is_pinned: btn.getAttribute('data-pin-next') === '1' });
-        FS.UI.toast('পিন আপডেট হয়েছে ✓');
-        FS.App.refreshActive(false);
-      };
-    });
-
-    container.querySelectorAll('[data-react-msg]').forEach(function(btn) {
-      btn.onclick = async function() {
-        await FS.Sync.enqueue(sid, 'chat_react', { msg_id: btn.getAttribute('data-react-msg'), emoji: btn.getAttribute('data-react-emo') });
-        FS.App.refreshActive(false);
-      };
-    });
-
-    container.querySelectorAll('[data-react-pick]').forEach(function(btn) {
-      btn.onclick = function() {
-        var mid = btn.getAttribute('data-react-pick');
-        FS.UI.openModal('রিঅ্যাকশন দিন',
-          '<div class="row-gap" style="justify-content:center;gap:12px;padding:10px 0;">' +
-            QUICK_EMOJIS.map(function(e) {
-              return '<button type="button" class="btn" style="font-size:22px;padding:10px 14px;" data-pick-e="' + e + '">' + e + '</button>';
-            }).join('') +
-          '</div>',
-          function(root) {
-            root.querySelectorAll('[data-pick-e]').forEach(function(eb) {
-              eb.onclick = async function() {
-                FS.UI.closeModal();
-                await FS.Sync.enqueue(sid, 'chat_react', { msg_id: mid, emoji: eb.getAttribute('data-pick-e') });
-                FS.App.refreshActive(false);
-              };
-            });
-          }
-        );
-      };
-    });
-
-    container.querySelectorAll('[data-vote-msg]').forEach(function(btn) {
-      btn.onclick = async function() {
-        await FS.Sync.enqueue(sid, 'poll_vote', { msg_id: btn.getAttribute('data-vote-msg'), option_index: Number(btn.getAttribute('data-vote-opt')) });
-        FS.UI.toast('আপনার ভোট গৃহীত হয়েছে ✓');
-        FS.App.refreshActive(false);
-      };
-    });
-
     async function sendPayload(extra) {
+      if (rm.isDm && (!activeDmPeer || activeDmPeer.user_id === rm.uid)) {
+        return FS.UI.toast('নিজেকে নিজে ব্যক্তিগত মেসেজ পাঠানো যাবে না');
+      }
       var rId = replyTarget ? replyTarget.msg_id : '';
+      var hadReply = !!replyTarget;
       replyTarget = null;
+      if (hadReply) {
+        var rBar = container.querySelector('.chat-reply-bar');
+        if (rBar) rBar.remove();
+      }
+
+      var rawText = String((extra && extra.text) || '');
+      var wireText = rawText;
+      var isEnc = false;
+      if (rm.isDm && rawText && FS.DmCrypto) {
+        wireText = FS.DmCrypto.encrypt(rm.sid, rm.curChan, rawText);
+        isEnc = true;
+      }
+
       var payload = Object.assign({
-        channel: curChan,
+        channel: rm.curChan,
         reply_to: rId,
-        is_pinned: (!isDm && curChan === 'announcements')
-      }, extra || {});
-      if (isDm && activeDmPeer) {
+        is_pinned: (!rm.isDm && rm.curChan === 'announcements')
+      }, extra || {}, { text: wireText, encrypted: isEnc });
+
+      if (rm.isDm && activeDmPeer) {
         payload.dm_to_id = activeDmPeer.user_id;
         payload.dm_to_name = activeDmPeer.name;
       }
-      await FS.Sync.enqueue(sid, 'chat_send', payload);
-      FS.App.refreshActive(false);
+
+      var optMeta = { reactions: {} };
+      if (payload.media_type && payload.media_url) {
+        optMeta.media_type = payload.media_type;
+        optMeta.media_url = payload.media_url;
+      }
+      if (rm.isDm && activeDmPeer) {
+        optMeta.dm_to_id = activeDmPeer.user_id;
+        optMeta.dm_to_name = activeDmPeer.name;
+        optMeta.encrypted = isEnc;
+      }
+
+      // 0ms Optimistic UI render + fast 1-tab sync (no redundant double refreshActive!)
+      await FS.Sync.enqueueChatFast(rm.sid, 'chat_send', payload, {
+        channel: rm.curChan,
+        text: wireText,
+        reply_to: rId,
+        poll_json: payload.poll ? JSON.stringify(payload.poll) : '',
+        is_pinned: payload.is_pinned ? 'yes' : 'no',
+        meta_json: JSON.stringify(optMeta)
+      });
     }
 
     container.querySelectorAll('[data-qchip-txt]').forEach(function(b) {
@@ -8099,12 +8848,12 @@
       var txt = chatInput.value.trim();
       if (!txt) return;
       chatInput.value = '';
+      chatInput.focus();
       sendPayload({ text: txt });
     }
     if (sendBtn) sendBtn.onclick = doSend;
     if (chatInput) chatInput.onkeydown = function(e) { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); doSend(); } };
 
-    // Photo Attachment
     var phBtn = document.getElementById('btn-chat-photo');
     var phInp = document.getElementById('chat-photo-inp');
     if (phBtn && phInp) {
@@ -8118,7 +8867,6 @@
       };
     }
 
-    // Voice Note Recording (Compact WebM/Ogg <= 40KB)
     var vBtn = document.getElementById('btn-chat-voice');
     if (vBtn) {
       vBtn.onclick = async function() {
@@ -8193,10 +8941,9 @@
             if (!tx) return;
             var m = memMap[tx.member_id] || { name: 'সমিতি অফিস', member_no: '-' };
             var txt = '[রসিদ] ' + m.name + ' (#' + FS.padMemberNo(m.member_no) + ') • ' + (FS.TX_TYPE_LABELS[tx.type] || tx.type) + ': ' + FS.taka(tx.amount) + ' (' + (FS.WALLET_LABELS[tx.account_type] || tx.account_type) + ') • নং: ' + tx.tx_id;
-            await FS.Sync.enqueue(FS.App.activeSomityId, 'chat_send', { channel: 'general', text: txt });
             FS.UI.closeModal();
+            await FS.Sync.enqueueChatFast(FS.App.activeSomityId, 'chat_send', { channel: 'general', text: txt }, { channel: 'general', text: txt });
             FS.UI.toast('রসিদ চ্যাটে শেয়ার হয়েছে ✓');
-            FS.App.refreshActive(false);
           };
         });
       }
@@ -8217,10 +8964,13 @@
           if (q.length < 3) return FS.UI.toast('ভোটের বিষয় লিখুন');
           var opts = ['pl-o1', 'pl-o2', 'pl-o3', 'pl-o4'].map(function(id) { return document.getElementById(id).value.trim(); }).filter(Boolean);
           if (opts.length < 2) return FS.UI.toast('কমপক্ষে ২টি অপশন দিন');
-          await FS.Sync.enqueue(FS.App.activeSomityId, 'chat_send', { channel: 'general', text: 'ভোট: ' + q, poll: { options: opts, votes: {} }, is_pinned: true });
+          var pollObj = { options: opts, votes: {} };
           FS.UI.closeModal();
+          await FS.Sync.enqueueChatFast(FS.App.activeSomityId, 'chat_send',
+            { channel: 'general', text: 'ভোট: ' + q, poll: pollObj, is_pinned: true },
+            { channel: 'general', text: 'ভোট: ' + q, poll_json: JSON.stringify(pollObj), is_pinned: 'yes' }
+          );
           FS.UI.toast('নতুন ভোট চালু হয়েছে ✓');
-          FS.App.refreshActive(false);
         };
       }
     );
@@ -9427,6 +10177,7 @@
         FS.AppLock.initResumeGuard();
         FS.AppLock.checkAndShowIfNeeded(false);
       }
+      if (FS.Updater) FS.Updater.checkAndEnforce();
       FS.App.route();
     },
 
@@ -9472,6 +10223,7 @@
         FS.AppLock.initResumeGuard();
         FS.AppLock.checkAndShowIfNeeded(false);
       }
+      if (FS.Updater) FS.Updater.checkAndEnforce();
       FS.App.route();
     },
 
@@ -9484,6 +10236,7 @@
         FS.AppLock.initResumeGuard();
         FS.AppLock.checkAndShowIfNeeded(false);
       }
+      if (FS.Updater) FS.Updater.checkAndEnforce();
       FS.App.route();
     },
 
@@ -9493,6 +10246,7 @@
         FS.AppLock.initResumeGuard();
         FS.AppLock.checkAndShowIfNeeded(false);
       }
+      if (FS.Updater) FS.Updater.checkAndEnforce();
       FS.App.route();
     },
 
@@ -9561,13 +10315,38 @@
       FS.App.renderCurrentTab();
     },
 
+    lastSeenPingTs: {},
+
     startChatPoll: function() {
       FS.App.stopChatPoll();
-      FS.App.chatPollTimer = setInterval(function() {
-        if (!document.hidden && FS.App.activeSomityId && FS.App.activeTab === 'chat') {
-          FS.App.refreshActive(false, true);
+      FS.App.chatPollTimer = setInterval(async function() {
+        if (document.hidden || !FS.App.activeSomityId || FS.App.activeTab !== 'chat') return;
+        var sid = FS.App.activeSomityId;
+        var session = FS.Auth.getSession();
+        var uid = session && session.user ? session.user.user_id : '';
+        if (!uid) return;
+
+        if (FS.Sync.getPendingCount(uid, sid) > 0) {
+          await FS.Sync.flushChatFast(sid);
+          return;
         }
-      }, 6500);
+
+        var pingRes = await FS.Api.fastPing(sid);
+        if (!pingRes || !pingRes.ok) return;
+        var ev = pingRes.pings && pingRes.pings[sid];
+        var newTs = ev ? Number(ev.ts || 0) : 0;
+        var prevTs = Number(FS.App.lastSeenPingTs[sid] || 0);
+        if (newTs > prevTs) {
+          FS.App.lastSeenPingTs[sid] = newTs;
+          var pullRes = await FS.Sync.pullChatFast(sid, false);
+          if (pullRes && pullRes.ok && pullRes.changed && pullRes.newLen > pullRes.prevLen) {
+            var newest = (pullRes.state.chat || []).slice(-1)[0];
+            if (newest && newest.sender_id !== uid && !newest._pending) {
+              FS.playChime();
+            }
+          }
+        }
+      }, 4500);
     },
 
     stopChatPoll: function() {

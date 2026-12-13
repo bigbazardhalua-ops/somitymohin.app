@@ -4,7 +4,7 @@
  * Security: Zero hardcoded Sheet/Folder IDs or tokens. Run setupMasterDatabase() once.
  */
 
-var FS_VERSION_ = '1.5.1';
+var FS_VERSION_ = '1.7.0';
 var DEFAULT_SUPER_ADMIN_PHONE_ = '01820906716';
 var SESSION_TTL_MS_ = 30 * 86400000;
 var SESSION_REFRESH_THRESHOLD_MS_ = 7 * 86400000;
@@ -107,6 +107,7 @@ function doPost(e) {
     if (action === 'register') return jsonOut_(withLock_(function() { return handleRegister_(body); }));
     if (action === 'login') return jsonOut_(handleLogin_(body));
     if (action === 'reset_pin_confirm') return jsonOut_(withLock_(function() { return handleConfirmPinReset_(body); }));
+    if (action === 'ci_publish_apk') return jsonOut_(withLock_(function() { return handleCiPublishApk_(body); }));
 
     var auth = requireAuth_(body);
     if (!auth.ok) return jsonOut_(auth);
@@ -141,6 +142,8 @@ function doPost(e) {
         return jsonOut_(withLock_(function() { return handleIssuePinReset_(user, body); }));
       case 'sync_pull':
         return jsonOut_(handleSyncPull_(user, body));
+      case 'chat_pull':
+        return jsonOut_(handleChatFastPull_(user, body));
       case 'sync_push':
         return jsonOut_(withLock_(function() { return handleSyncPushQueue_(user, body); }));
       case 'backup_create':
@@ -231,11 +234,29 @@ function handleFastPing_(params) {
   var props = PropertiesService.getScriptProperties();
   var result = {};
 
+  // Privacy-hardened ping: NEVER leak raw chat text or private DM/committee message contents on unauthenticated ping!
   ids.forEach(function(id) {
     var k = 'ping_' + id;
     var val = cached[k] || props.getProperty(k);
     if (val) {
-      try { result[id] = JSON.parse(val); } catch (e) {}
+      try {
+        var parsed = JSON.parse(val);
+        var chT = String(parsed.ch_type || parsed.type || 'chat');
+        var safeLabel = chT === 'dm'
+          ? 'নতুন ব্যক্তিগত বার্তা এসেছে'
+          : (chT === 'admin_room'
+            ? 'কমিটি রুমে নতুন বার্তা এসেছে'
+            : (chT === 'notice' ? 'নতুন অফিশিয়াল নোটিশ বা আপডেট এসেছে' : 'সমিতি চ্যাটে নতুন বার্তা এসেছে'));
+        result[id] = {
+          ts: Number(parsed.ts || 0),
+          type: String(parsed.type || 'chat'),
+          ch_type: chT,
+          by_uid: String(parsed.by_uid || ''),
+          target_uid: String(parsed.target_uid || ''),
+          title: chT === 'dm' ? 'ব্যক্তিগত বার্তা' : (chT === 'admin_room' ? 'কমিটি রুম' : 'ফ্রেন্ডস সমবায় সমিতি'),
+          label: safeLabel
+        };
+      } catch (e) {}
       if (!cached[k]) {
         try { cache.put(k, val, 21600); } catch (e) {}
       }
@@ -244,12 +265,14 @@ function handleFastPing_(params) {
   return { ok: true, pings: result, server_ts: Date.now() };
 }
 
-function updatePingCache_(somityId, type, byName, summaryText) {
+function updatePingCache_(somityId, type, byName, summaryText, byUid, chType, targetUid) {
+  var resolvedChType = String(chType || type || 'chat');
   var payload = JSON.stringify({
     ts: Date.now(),
     type: String(type || 'chat'),
-    by: String(byName || 'সমিতি'),
-    msg: String(summaryText || '').slice(0, 90)
+    ch_type: resolvedChType,
+    by_uid: String(byUid || ''),
+    target_uid: String(targetUid || '')
   });
   var key = 'ping_' + somityId;
   try { CacheService.getScriptCache().put(key, payload, 21600); } catch (e) {}

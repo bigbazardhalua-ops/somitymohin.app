@@ -15,6 +15,7 @@ const JS_ORDER = [
   'core/ui-dialogs.js',
   'core/app-lock.js',
   'core/error-logger.js',
+  'core/app-updater.js',
   'modules/launcher/index.js',
   'modules/app-admin/index.js',
   'modules/admin-hub/index.js',

@@ -62,3 +62,20 @@
   letter-spacing: 10px;
   font-weight: 700;
 }
+
+.force-update-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 250;
+  background: var(--bg);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+}
+.force-update-card {
+  width: 100%;
+  max-width: 390px;
+  text-align: center;
+  padding: 22px 18px;
+}

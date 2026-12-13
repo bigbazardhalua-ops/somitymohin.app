@@ -60,12 +60,15 @@ function rebuildHumanSheets_(ss, somityId) {
   var allLedger = sheetToObjects_(ss.getSheetByName('Ledger'), 0).filter(function(t) { return String(t.is_voided) !== 'yes'; });
   var allLoans = sheetToObjects_(ss.getSheetByName('Loans'), 0);
 
-  // Determine earliest start month (defaults to current month)
-  var startPeriod = Utilities.formatDate(new Date(), 'Asia/Dhaka', 'yyyy-MM');
-  allLedger.forEach(function(t) {
-    var p = normalizePeriod_(t.period);
-    if (p && p.length === 7 && p < startPeriod) startPeriod = p;
-  });
+  // Use configured Somity start_month first, else earliest ledger period or current month
+  var initDepPerShare = Math.max(0, Number(settings.initial_deposit_per_share || 0));
+  var startPeriod = settings.start_month ? normalizePeriod_(settings.start_month) : Utilities.formatDate(new Date(), 'Asia/Dhaka', 'yyyy-MM');
+  if (!settings.start_month) {
+    allLedger.forEach(function(t) {
+      var p = normalizePeriod_(t.period);
+      if (p && p.length === 7 && p < startPeriod) startPeriod = p;
+    });
+  }
   var spParts = startPeriod.split('-');
   var startYear = Number(spParts[0]) || new Date().getFullYear();
   var startMonth = Number(spParts[1]) || (new Date().getMonth() + 1);
@@ -98,7 +101,7 @@ function rebuildHumanSheets_(ss, somityId) {
 
   // 1. Build 5 Visible Summary Sheets FIRST (so spreadsheet always has visible tabs)
   var shDash = buildDashboardSheet_(ss, somName, inviteCode, shareUnitVal, dueDay, activeMembers, memberTabMap, usePerMemberTabs, allLedger);
-  buildTrackerSheet_(ss, somName, instAmt, startYear, startMonth, activeMembers);
+  buildTrackerSheet_(ss, somName, instAmt, startYear, startMonth, activeMembers, initDepPerShare);
   buildInvestDividendSheet_(ss, somName, activeMembers);
   buildProfileNomineeSheet_(ss, somName, activeMembers);
   buildStatementCardSheet_(ss, somName, inviteCode, activeMembers);
@@ -259,7 +262,8 @@ function buildDashboardSheet_(ss, somName, inviteCode, instAmt, dueDay, members,
   return sh;
 }
 
-function buildTrackerSheet_(ss, somName, instAmt, startYear, startMonth, members) {
+function buildTrackerSheet_(ss, somName, instAmt, startYear, startMonth, members, initDepPerShare) {
+  var defInitPerShare = Math.max(0, Number(initDepPerShare || 0));
   var sh = getOrCreateCleanSheet_(ss, 'মাসিক কিস্তি ও বকেয়া');
   var monthsCount = 24;
   var totalCols = 11 + monthsCount;
@@ -285,12 +289,15 @@ function buildTrackerSheet_(ss, somName, instAmt, startYear, startMonth, members
     var r = 9 + idx;
     var dashRow = 11 + idx;
     var shPkg = Math.max(1, Number(m.shares || 1));
-    var mRate = shPkg * instAmt;
+    var mCfg = {};
+    try { mCfg = JSON.parse(String(m.config_json || '{}')); } catch (e) {}
+    var mInitDep = (mCfg.initial_onetime !== undefined && Number(mCfg.initial_onetime) > 0) ? Number(mCfg.initial_onetime) : (shPkg * defInitPerShare);
+    var mRate = (mCfg.monthly_rate && Number(mCfg.monthly_rate) > 0) ? Number(mCfg.monthly_rate) : (shPkg * instAmt);
     var row = [
       padMemberNo_(m.member_no || (idx + 1)),
       String(m.name || ''),
       shPkg,
-      0,
+      mInitDep,
       mRate,
       "=IF(E" + r + "=0, 0, MAX(0, INT(('এক নজরে'!H" + dashRow + "-D" + r + ")/E" + r + ")))",
       "=IF(C" + r + "=0, 0, MAX(0, $I$4-F" + r + "))",
@@ -783,7 +790,7 @@ function handleAdminHandoverReview_(user, body) {
   hSh.getRange(rowObj.rowIndex, 9, 1, 8).setValues([['approved', copyUrl, xlsxUrl, copyId, adminNote || 'অনুমোদিত', user.name, r[14], now]]);
 
   appendAudit_(ctx.ss, user, 'HANDOVER_APPROVED', reqId, { include_kyc: includeKyc });
-  updatePingCache_(somityId, 'notice', user.name, 'আপনার সমিতির স্ট্যান্ডঅ্যালোন শিট অনুমোদিত হয়েছে — এখন ডাউনলোড করতে পারবেন');
+  updatePingCache_(somityId, 'notice', user.name, '', user.user_id, 'notice', '');
 
   return {
     ok: true,

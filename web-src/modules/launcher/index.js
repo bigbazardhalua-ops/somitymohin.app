@@ -340,8 +340,10 @@
       });
       if (document.getElementById('btn-create-somity')) document.getElementById('btn-create-somity').onclick = FS.Launcher.openCreateWizard;
       if (document.getElementById('btn-open-sa')) document.getElementById('btn-open-sa').onclick = function() { FS.App.openAppAdmin(); };
+      if (FS.Updater) FS.Updater.checkAndEnforce(apk);
       if (document.getElementById('btn-apk-dl')) document.getElementById('btn-apk-dl').onclick = function() {
-        if (global.FriendsBridge && typeof global.FriendsBridge.openExternalUrl === 'function') global.FriendsBridge.openExternalUrl(apk.download_url);
+        if (FS.Updater) FS.Updater.openOptionalUpdateModal(apk);
+        else if (global.FriendsBridge && typeof global.FriendsBridge.openExternalUrl === 'function') global.FriendsBridge.openExternalUrl(apk.download_url);
         else window.open(apk.download_url, '_blank');
       };
       document.getElementById('btn-join-code').onclick = FS.Launcher.openJoinModal;
@@ -360,6 +362,8 @@
         name: '',
         somity_type: 'monthly_savings',
         icon_data_url: '',
+        start_month: FS.curPeriod(),
+        initial_deposit_per_share: 0,
         installment_amount: 500,
         due_day: 10,
         late_fine: 50,
@@ -422,6 +426,10 @@
           ];
           root.innerHTML = stepsBar +
             '<div class="grid-2">' +
+              '<div><label class="field-lbl">সমিতির শুরুর মাস-বছর *</label><input id="cw-start-mo" type="month" class="neo-input" value="' + FS.esc(draft.start_month) + '" /></div>' +
+              '<div><label class="field-lbl">প্রাথমিক জমা / শেয়ার (৳)</label><input id="cw-init-dep" type="number" class="neo-input" value="' + draft.initial_deposit_per_share + '" placeholder="না থাকলে ০" /></div>' +
+            '</div>' +
+            '<div class="grid-2">' +
               '<div><label class="field-lbl">প্রতি শেয়ার কিস্তি (৳)</label><input id="cw-amt" type="number" class="neo-input" value="' + draft.installment_amount + '" /></div>' +
               '<div><label class="field-lbl">শেষ তারিখ (১–২৮)</label><input id="cw-due" type="number" class="neo-input" value="' + draft.due_day + '" /></div>' +
             '</div>' +
@@ -452,6 +460,8 @@
           document.getElementById('cw-next-2').onclick = function() { saveStep2(); step = 3; renderWizardBody(root); };
 
           function saveStep2() {
+            draft.start_month = FS.normalizePeriod(document.getElementById('cw-start-mo').value || FS.curPeriod());
+            draft.initial_deposit_per_share = Math.max(0, Number(document.getElementById('cw-init-dep').value || 0));
             draft.installment_amount = Math.max(10, Number(document.getElementById('cw-amt').value || 500));
             draft.due_day = Math.max(1, Math.min(28, Number(document.getElementById('cw-due').value || 10)));
             draft.late_fine = Math.max(0, Number(document.getElementById('cw-fine').value || 50));
@@ -461,7 +471,7 @@
           root.innerHTML = stepsBar +
             '<div class="neo-inset" style="margin-bottom:10px;">' +
               '<strong>' + FS.esc(draft.name) + '</strong> • ' + FS.esc(FS.SOMITY_TYPE_LABELS[draft.somity_type] || '') +
-              '<div class="muted">কিস্তি: ' + FS.taka(draft.installment_amount) + ' • শেষ তারিখ: ' + FS.toBn(draft.due_day) + ' • জরিমানা: ' + FS.taka(draft.late_fine) + '</div>' +
+              '<div class="muted">শুরুর মাস: ' + FS.toBn(draft.start_month) + ' • প্রাথমিক জমা: ' + FS.taka(draft.initial_deposit_per_share) + ' • কিস্তি: ' + FS.taka(draft.installment_amount) + ' • শেষ তারিখ: ' + FS.toBn(draft.due_day) + '</div>' +
             '</div>' +
             '<label class="field-lbl">প্রাথমিক নীতিমালা (প্রতি লাইনে একটি ধারা — পরে এডিট করা যাবে)</label>' +
             '<textarea id="cw-clauses" class="neo-textarea" rows="6">' + FS.esc(draft.clauses_text) + '</textarea>' +
@@ -482,6 +492,8 @@
             var res = await FS.Api.call('somity_create', {
               name: draft.name,
               somity_type: draft.somity_type,
+              start_month: draft.start_month,
+              initial_deposit_per_share: draft.initial_deposit_per_share,
               installment_amount: draft.installment_amount,
               due_day: draft.due_day,
               late_fine: draft.late_fine,

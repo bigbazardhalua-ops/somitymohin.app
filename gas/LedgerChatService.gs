@@ -23,7 +23,8 @@ function handleSyncPull_(user, body) {
   var ledger = sheetToObjects_(ss.getSheetByName('Ledger'), since, 'updated_at');
   var loans = sheetToObjects_(ss.getSheetByName('Loans'), since, 'updated_at');
   var schemes = sheetToObjects_(ss.getSheetByName('Schemes_And_Tan'), since, 'updated_at');
-  var chat = sheetToObjects_(ss.getSheetByName('Chat_Messages'), since, 'updated_at');
+  var safeChatSince = since > 0 ? Math.max(0, since - 3000) : 0;
+  var chat = sheetToObjects_(ss.getSheetByName('Chat_Messages'), safeChatSince, 'updated_at');
   var audit = sheetToObjects_(ss.getSheetByName('Audit_Log'), since, 'created_at');
   var payChannels = sheetToObjects_(ss.getSheetByName('Payment_Channels'), 0);
   var payReqs = sheetToObjects_(ss.getSheetByName('Payment_Requests'), 0);
@@ -93,6 +94,42 @@ function handleSyncPull_(user, body) {
     assets: assets,
     governance: governance,
     join_requests: joinReqs,
+    is_delta: since > 0
+  };
+}
+
+function handleChatFastPull_(user, body) {
+  var somityId = String(body.somity_id || '');
+  var perm = requireRole_(user.user_id, somityId, null);
+  if (!perm.ok) return perm;
+
+  var since = Number(body.since_ts || 0);
+  var safeSince = since > 0 ? Math.max(0, since - 3000) : 0;
+  var ctx = openSomityById_(somityId);
+  if (!ctx) return { ok: false, error: 'সমিতি পাওয়া যায়নি' };
+  var ss = ctx.ss;
+
+  var myPerms = resolveMemberPerms_(ss, user.user_id, perm.role);
+  var isCommittee = ['owner', 'admin', 'cashier', 'auditor'].indexOf(perm.role) !== -1 || myPerms.can_view_audit;
+  var chat = sheetToObjects_(ss.getSheetByName('Chat_Messages'), safeSince, 'updated_at');
+
+  chat = chat.filter(function(m) {
+    var chName = String(m.channel || 'general');
+    if (chName === 'admin_room' && !isCommittee) return false;
+    if (chName.indexOf('dm::') === 0 || chName.indexOf('dm_') === 0) {
+      var parts = chName.indexOf('dm::') === 0 ? chName.split('::') : [];
+      var inPair = parts.length === 3
+        ? (parts[1] === user.user_id || parts[2] === user.user_id)
+        : (chName.indexOf(user.user_id) !== -1);
+      if (!inPair && String(m.sender_id) !== user.user_id) return false;
+    }
+    return true;
+  });
+
+  return {
+    ok: true,
+    server_ts: Date.now(),
+    chat: chat,
     is_delta: since > 0
   };
 }
@@ -211,6 +248,18 @@ function handleSyncPushQueue_(user, body) {
       var ch = String(p.channel || 'general');
       if (ch === 'announcements' && !myPerms.can_post_notice) continue;
       if (ch === 'admin_room' && ['owner', 'admin', 'cashier', 'auditor'].indexOf(perm.role) === -1 && !myPerms.can_view_audit) continue;
+
+      // Strict DM Spoofing & Self-DM Server Guard
+      var dmTargetUid = '';
+      if (ch.indexOf('dm::') === 0 || ch.indexOf('dm_') === 0) {
+        var dmParts = ch.indexOf('dm::') === 0 ? ch.split('::') : [];
+        if (dmParts.length !== 3 || !dmParts[1] || !dmParts[2]) { applied.push(uuid); continue; }
+        if (dmParts[1] === dmParts[2]) { applied.push(uuid); continue; } // Block self-DM!
+        if (dmParts[1] !== user.user_id && dmParts[2] !== user.user_id) { applied.push(uuid); continue; } // Block spoofing!
+        dmTargetUid = dmParts[1] === user.user_id ? dmParts[2] : dmParts[1];
+        if (p.dm_to_id && String(p.dm_to_id) === user.user_id) { applied.push(uuid); continue; }
+      }
+
       var cSh = ss.getSheetByName('Chat_Messages');
       if (cSh.getLastColumn() < 12 || String(cSh.getRange(1, 12).getValue()) !== 'meta_json') {
         cSh.getRange(1, 12).setValue('meta_json');
@@ -221,15 +270,19 @@ function handleSyncPushQueue_(user, body) {
         cMeta.media_type = String(p.media_type);
         cMeta.media_url = String(p.media_url).slice(0, 44000);
       }
-      if (p.dm_to_id) { cMeta.dm_to_id = String(p.dm_to_id); cMeta.dm_to_name = String(p.dm_to_name || ''); }
+      if (dmTargetUid) {
+        cMeta.dm_to_id = dmTargetUid;
+        cMeta.dm_to_name = String(p.dm_to_name || '');
+      }
+      if (p.encrypted) cMeta.encrypted = true;
       cMeta.reactions = {};
       cSh.appendRow([
         'MSG_' + now + '_' + i, uuid, ch, user.user_id, user.name,
-        String(p.text || '').slice(0, 1200), String(p.reply_to || ''),
+        String(p.text || '').slice(0, 2400), String(p.reply_to || ''),
         p.poll ? JSON.stringify(p.poll) : '', p.is_pinned ? 'yes' : 'no', now, now, JSON.stringify(cMeta)
       ]);
-      var pingPreview = String(p.text || (cMeta.media_type === 'audio' ? '🎤 ভয়েস মেসেজ' : (cMeta.media_type === 'image' ? '📷 ছবি পাঠিয়েছেন' : 'নতুন বার্তা')));
-      updatePingCache_(somityId, ch === 'announcements' ? 'notice' : 'chat', user.name, pingPreview);
+      var pChType = dmTargetUid ? 'dm' : (ch === 'admin_room' ? 'admin_room' : (ch === 'announcements' ? 'notice' : 'chat'));
+      updatePingCache_(somityId, pChType === 'notice' ? 'notice' : 'chat', user.name, '', user.user_id, pChType, dmTargetUid);
       applied.push(uuid);
 
     } else if (kind === 'chat_react') {
@@ -250,6 +303,7 @@ function handleSyncPushQueue_(user, body) {
         if (arr.length) rMeta.reactions[emo] = arr;
         else delete rMeta.reactions[emo];
         cShR.getRange(rRow.rowIndex, 11, 1, 2).setValues([[now, JSON.stringify(rMeta)]]);
+        updatePingCache_(somityId, 'chat', user.name, '', user.user_id, 'chat', '');
       }
       applied.push(uuid);
 

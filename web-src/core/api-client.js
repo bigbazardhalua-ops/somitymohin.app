@@ -380,6 +380,8 @@
         name: name,
         invite_code: code,
         somity_type: body.somity_type || 'monthly_savings',
+        start_month: FS.normalizePeriod(body.start_month || FS.curPeriod()),
+        initial_deposit_per_share: Math.max(0, Number(body.initial_deposit_per_share || 0)),
         installment_amount: Math.max(10, Number(body.installment_amount || 500)),
         due_day: Math.max(1, Math.min(28, Number(body.due_day || 10))),
         late_fine: Math.max(0, Number(body.late_fine || 50)),
@@ -442,7 +444,7 @@
     if (action === 'somity_update_settings') {
       if (!isAdmin) return { ok: false, error: 'সেটিংস বদলানোর অনুমতি শুধু Owner/Admin-এর' };
       var patch = body.settings || {};
-      ['name', 'somity_type', 'installment_amount', 'due_day', 'late_fine', 'max_loan_multiplier', 'auto_decimal_shares', 'share_unit_value', 'opening_cash', 'fine_policy', 'committee', 'locked_years', 'icon_data_url', 'seal_data_url', 'signature_data_url', 'modules'].forEach(function(k) {
+      ['name', 'somity_type', 'start_month', 'initial_deposit_per_share', 'installment_amount', 'due_day', 'late_fine', 'max_loan_multiplier', 'auto_decimal_shares', 'share_unit_value', 'opening_cash', 'fine_policy', 'committee', 'locked_years', 'icon_data_url', 'seal_data_url', 'signature_data_url', 'modules'].forEach(function(k) {
         if (patch[k] !== undefined) sObj.settings[k] = patch[k];
       });
       pushLocalAudit(sObj, curUser, 'SETTINGS_UPDATE', targetSomityId, { keys: Object.keys(patch) });
@@ -1120,6 +1122,24 @@
       return { ok: true, scanned_tx: lList.length, scanned_payreqs: prList.length, alerts: fAlerts, clean: fAlerts.length === 0, scanned_at: now };
     }
 
+    if (action === 'chat_pull') {
+      var sinceC = Number(body.since_ts || 0);
+      var safeSinceC = sinceC > 0 ? Math.max(0, sinceC - 3000) : 0;
+      var filteredChat = (sObj.chat || []).filter(function(cm) {
+        if (safeSinceC > 0 && Number(cm.updated_at || cm.created_at || 0) <= safeSinceC) return false;
+        var chN = String(cm.channel || 'general');
+        var isComm = ['owner', 'admin', 'cashier', 'auditor'].indexOf(myMem.role) !== -1 || resolveLocalPerms(myMem).can_view_audit;
+        if (chN === 'admin_room' && !isComm) return false;
+        if (chN.indexOf('dm::') === 0 || chN.indexOf('dm_') === 0) {
+          var pts = chN.indexOf('dm::') === 0 ? chN.split('::') : [];
+          var inP = pts.length === 3 ? (pts[1] === uid || pts[2] === uid) : (chN.indexOf(uid) !== -1);
+          if (!inP && cm.sender_id !== uid) return false;
+        }
+        return true;
+      });
+      return { ok: true, server_ts: now, chat: filteredChat, is_delta: sinceC > 0 };
+    }
+
     if (action === 'sync_pull') {
       var pReqs = db.join_requests.filter(function(r) { return r.somity_id === targetSomityId && r.status === 'pending'; });
       return {
@@ -1287,17 +1307,26 @@
           var ch = String(p.channel || 'general');
           if (ch === 'announcements' && !myP.can_post_notice) return;
           if (ch === 'admin_room' && !myP.can_view_audit && !isCashierPlus) return;
+          var dmTarget = '';
+          if (ch.indexOf('dm::') === 0 || ch.indexOf('dm_') === 0) {
+            var dp = ch.indexOf('dm::') === 0 ? ch.split('::') : [];
+            if (dp.length !== 3 || !dp[1] || !dp[2] || dp[1] === dp[2]) { applied.push(uuid); return; }
+            if (dp[1] !== uid && dp[2] !== uid) { applied.push(uuid); return; }
+            dmTarget = dp[1] === uid ? dp[2] : dp[1];
+            if (p.dm_to_id && p.dm_to_id === uid) { applied.push(uuid); return; }
+          }
           if (!sObj.chat.some(function(x) { return x.client_uuid === uuid; })) {
             var cMeta = { reactions: {} };
             if (p.media_type && p.media_url) { cMeta.media_type = p.media_type; cMeta.media_url = String(p.media_url).slice(0, 44000); }
-            if (p.dm_to_id) { cMeta.dm_to_id = p.dm_to_id; cMeta.dm_to_name = p.dm_to_name || ''; }
+            if (dmTarget) { cMeta.dm_to_id = dmTarget; cMeta.dm_to_name = p.dm_to_name || ''; }
+            if (p.encrypted) cMeta.encrypted = true;
             sObj.chat.push({
               msg_id: FS.uuid('MSG') + '_' + idx,
               client_uuid: uuid,
               channel: ch,
               sender_id: uid,
               sender_name: curUser.name,
-              text: String(p.text || '').slice(0, 1200),
+              text: String(p.text || '').slice(0, 2400),
               reply_to: String(p.reply_to || ''),
               poll_json: p.poll ? JSON.stringify(p.poll) : '',
               is_pinned: p.is_pinned ? 'yes' : 'no',
@@ -1436,6 +1465,33 @@
 
   FS.Api = {
     isCloudMode: function() { return !!FS.getApiUrl(); },
+    fastPing: async function(somityIdsCsv) {
+      var ids = String(somityIdsCsv || '').trim();
+      if (!ids) return { ok: true, pings: {}, server_ts: Date.now() };
+      var url = FS.getApiUrl();
+      if (!url) {
+        var db = getLocalDB();
+        var pings = {};
+        ids.split(',').forEach(function(id) {
+          var so = db.somities[id.trim()];
+          if (so) {
+            var maxTs = (so.chat || []).reduce(function(acc, m) {
+              return Math.max(acc, Number(m.updated_at || m.created_at || 0));
+            }, 0);
+            pings[id.trim()] = { ts: maxTs, type: 'chat', ch_type: 'chat', by_uid: '', target_uid: '', title: 'ফ্রেন্ডস সমবায় সমিতি', label: 'সমিতি চ্যাটে নতুন বার্তা এসেছে' };
+          }
+        });
+        return { ok: true, pings: pings, server_ts: Date.now() };
+      }
+      try {
+        var pingUrl = url + (url.indexOf('?') === -1 ? '?' : '&') + 'a=ping&ids=' + encodeURIComponent(ids);
+        var res = await fetch(pingUrl, { method: 'GET', redirect: 'follow' });
+        var txt = await res.text();
+        return JSON.parse(txt);
+      } catch (e) {
+        return { ok: false, offline: true };
+      }
+    },
     testCloudUrl: async function(testUrl) {
       var u = String(testUrl || '').trim();
       if (!u) return { ok: false, error: 'URL দিন' };

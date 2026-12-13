@@ -47,6 +47,7 @@ public class BootSyncWorker extends Worker {
             JSONObject pings = json.optJSONObject("pings");
             if (pings == null) return Result.success();
 
+            String myUserId = sp.getString("user_id", "");
             int newAlerts = 0;
             Iterator<String> keys = pings.keys();
             while (keys.hasNext()) {
@@ -57,13 +58,21 @@ public class BootSyncWorker extends Worker {
                 long lastSeen = sp.getLong("last_ping_" + somityId, 0);
                 if (ts > lastSeen) {
                     sp.edit().putLong("last_ping_" + somityId, ts).apply();
+                    // 1. Block self-notifications: NEVER notify user about their own message or action!
+                    String byUid = ev.optString("by_uid", "");
+                    if (!myUserId.isEmpty() && myUserId.equals(byUid)) {
+                        continue;
+                    }
+                    // 2. For private 1-to-1 DMs, ONLY notify the intended recipient!
+                    String targetUid = ev.optString("target_uid", "");
+                    if (!targetUid.isEmpty() && !targetUid.equals(myUserId)) {
+                        continue;
+                    }
                     if (lastSeen > 0) {
                         newAlerts++;
-                        showNotification(
-                                somityId,
-                                ev.optString("by", "ফ্রেন্ডস সমবায় সমিতি"),
-                                ev.optString("msg", "নতুন বার্তা বা নোটিশ এসেছে")
-                        );
+                        String safeTitle = ev.optString("title", "ফ্রেন্ডস সমবায় সমিতি");
+                        String safeBody = ev.optString("label", "নতুন বার্তা বা নোটিশ এসেছে");
+                        showNotification(somityId, safeTitle, safeBody);
                     }
                 }
             }

@@ -286,3 +286,85 @@ function handleAppAdminGlobalBackup_(user, body) {
 
   return { ok: true, file_id: file.getId(), file_name: fileName, message: 'মাস্টার ডাটাবেস ব্যাকআপ সেভ হয়েছে: ' + fileName };
 }
+
+function handleCiPublishApk_(body) {
+  // Strictly authenticated via private GAS Script ID (never exposed in client app or Web App URL)
+  var reqScriptId = String(body.script_id || '').trim();
+  var actualScriptId = '';
+  try { actualScriptId = ScriptApp.getScriptId(); } catch (e) {}
+  if (!actualScriptId || reqScriptId !== actualScriptId) {
+    return { ok: false, error: 'Unauthorized CI publish request', code: 'FORBIDDEN' };
+  }
+
+  var props = PropertiesService.getScriptProperties();
+  var extraSecret = props.getProperty('FS_CI_SECRET');
+  if (extraSecret && String(body.ci_secret || '') !== extraSecret) {
+    return { ok: false, error: 'Invalid CI publish secret', code: 'FORBIDDEN' };
+  }
+
+  var b64 = String(body.apk_base64 || '').replace(/\s+/g, '');
+  if (!b64 || b64.length < 1000) {
+    return { ok: false, error: 'Missing or invalid APK payload' };
+  }
+  var bytes = Utilities.base64Decode(b64);
+  if (!bytes || bytes.length < 50000 || bytes[0] !== 80 || bytes[1] !== 75) {
+    return { ok: false, error: 'Invalid APK signature (expected ZIP/PK header)' };
+  }
+
+  var rawVer = String(body.version || FS_VERSION_).replace(/^v/i, '').trim() || FS_VERSION_;
+  var updateMode = String(body.update_mode || 'optional') === 'mandatory' ? 'mandatory' : 'optional';
+  var changelog = String(body.changelog || '').trim().slice(0, 400);
+
+  var rootId = props.getProperty('FS_ROOT_FOLDER_ID');
+  var rootFolder = rootId ? DriveApp.getFolderById(rootId) : DriveApp.getRootFolder();
+  var relIter = rootFolder.getFoldersByName('APK_Releases');
+  var relFolder = relIter.hasNext() ? relIter.next() : rootFolder.createFolder('APK_Releases');
+
+  var fileName = 'Friends_Somity_v' + rawVer + '.apk';
+  var blob = Utilities.newBlob(bytes, 'application/vnd.android.package-archive', fileName);
+  var apkFile = relFolder.createFile(blob);
+  try {
+    apkFile.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
+  } catch (e) {}
+
+  // Storage-safe rotation: keep only the latest 3 APK releases in Drive
+  var apkFiles = [];
+  var fIt = relFolder.getFiles();
+  while (fIt.hasNext()) {
+    var f = fIt.next();
+    if (f.getName().indexOf('.apk') !== -1) apkFiles.push(f);
+  }
+  apkFiles.sort(function(a, b) { return b.getDateCreated().getTime() - a.getDateCreated().getTime(); });
+  for (var k = 3; k < apkFiles.length; k++) {
+    try { apkFiles[k].setTrashed(true); } catch (e) {}
+  }
+
+  var directUrl = 'https://drive.usercontent.google.com/download?id=' + apkFile.getId() + '&export=download&confirm=t';
+  var master = getMasterSS_();
+  var cur = ensureGlobalAppConfig_(master);
+  cur.apk_update = Object.assign(cur.apk_update || {}, {
+    latest_version: rawVer,
+    min_version: updateMode === 'mandatory' ? rawVer : (cur.apk_update && cur.apk_update.min_version ? cur.apk_update.min_version : '1.0.0'),
+    update_mode: updateMode,
+    download_url: directUrl,
+    changelog: changelog || ('নতুন ভার্সন v' + rawVer + ' — পারফরম্যান্স উন্নতি ও বাগ ফিক্স'),
+    size_bytes: bytes.length,
+    published_at: Date.now()
+  });
+
+  var sh = master.getSheetByName('App_Config');
+  var row = findRowByCol_(sh, 0, 'global_config');
+  var now = Date.now();
+  if (row) sh.getRange(row.rowIndex, 2, 1, 3).setValues([[JSON.stringify(cur), now, 'ci_release_bot']]);
+  else sh.appendRow(['global_config', JSON.stringify(cur), now, 'ci_release_bot']);
+
+  return {
+    ok: true,
+    version: rawVer,
+    update_mode: updateMode,
+    size_bytes: bytes.length,
+    download_url: directUrl,
+    file_name: fileName,
+    message: 'v' + rawVer + ' APK ড্রাইভে পাবলিশ ও ইন-অ্যাপ আপডেট সক্রিয় হয়েছে ✓'
+  };
+}

@@ -215,6 +215,7 @@
       '</div>' +
       '<div class="neo-card">' +
         '<h3 style="margin:0 0 8px;">ইন-অ্যাপ APK আপডেট কন্ট্রোল</h3>' +
+        '<div class="neo-inset muted" style="margin-bottom:8px;font-size:12px;">GitHub Actions থেকে <strong>public</strong> বিল্ড দিলেই নতুন APK অটো Drive-এ আপলোড হয়ে নিচের ভার্সন ও লিংক নিজে থেকেই আপডেট হয়ে যাবে। চাইলে এখান থেকেও Optional / Mandatory বদলাতে পারবেন।</div>' +
         '<div class="grid-2">' +
           '<div><label class="field-lbl">সর্বশেষ ভার্সন</label><input id="sa-apk-ver" class="neo-input" value="' + FS.esc(apk.latest_version || FS.APP_VERSION) + '" placeholder="1.1.0" /></div>' +
           '<div><label class="field-lbl">আপডেট ধরন</label><select id="sa-apk-mode" class="neo-select"><option value="optional" ' + (apk.update_mode !== 'mandatory' ? 'selected' : '') + '>Optional</option><option value="mandatory" ' + (apk.update_mode === 'mandatory' ? 'selected' : '') + '>Mandatory</option></select></div>' +

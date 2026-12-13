@@ -59,6 +59,8 @@ function handleCreateSomity_(user, body) {
     name: name,
     invite_code: inviteCode,
     somity_type: String(body.somity_type || 'monthly_savings'),
+    start_month: normalizePeriod_(body.start_month || Utilities.formatDate(new Date(), 'Asia/Dhaka', 'yyyy-MM')),
+    initial_deposit_per_share: Math.max(0, Number(body.initial_deposit_per_share || 0)),
     installment_amount: Math.max(10, Number(body.installment_amount || 500)),
     due_day: Math.max(1, Math.min(28, Number(body.due_day || 10))),
     late_fine: Math.max(0, Number(body.late_fine || 50)),
@@ -108,7 +110,7 @@ function handleCreateSomity_(user, body) {
   appendPlainTextRow_(master.getSheetByName('Memberships'), ['MAP_' + now, user.phone, user.user_id, somityId, 'owner', 'active', now], [1]);
 
   try { rebuildHumanSheets_(ss, somityId); } catch (e) {}
-  updatePingCache_(somityId, 'notice', user.name, name + ' চালু হয়েছে');
+  updatePingCache_(somityId, 'notice', user.name, '', user.user_id, 'notice', '');
 
   return { ok: true, somity: settings, somities: listUserSomities_(master, user.user_id) };
 }
@@ -124,7 +126,7 @@ function handleUpdateSomitySettings_(user, body) {
   var cur = loadSomitySettings_(ctx.ss);
   var patch = body.settings || {};
 
-  var allowedKeys = ['name', 'somity_type', 'installment_amount', 'due_day', 'late_fine', 'max_loan_multiplier', 'auto_decimal_shares', 'share_unit_value', 'opening_cash', 'fine_policy', 'committee', 'locked_years', 'icon_data_url', 'seal_data_url', 'signature_data_url', 'modules'];
+  var allowedKeys = ['name', 'somity_type', 'start_month', 'initial_deposit_per_share', 'installment_amount', 'due_day', 'late_fine', 'max_loan_multiplier', 'auto_decimal_shares', 'share_unit_value', 'opening_cash', 'fine_policy', 'committee', 'locked_years', 'icon_data_url', 'seal_data_url', 'signature_data_url', 'modules'];
   allowedKeys.forEach(function(k) {
     if (patch[k] !== undefined) {
       if (k.indexOf('_data_url') !== -1) cur[k] = String(patch[k]).slice(0, 45000);
@@ -214,7 +216,7 @@ function handleReviewJoinRequest_(user, body) {
     }
     try { rebuildHumanSheets_(ctx.ss, somityId); } catch (e) {}
     appendAudit_(ctx.ss, user, 'MEMBER_APPROVE', memId, { name: tName, phone: tPhone });
-    updatePingCache_(somityId, 'notice', user.name, tName + ' নতুন সদস্য হিসেবে যুক্ত হয়েছেন');
+    updatePingCache_(somityId, 'notice', user.name, '', user.user_id, 'notice', '');
   }
   return { ok: true };
 }
@@ -380,7 +382,7 @@ function handleUpdatePolicy_(user, body) {
     'নীতিমালা ভার্সন ' + nextVer + ' আপডেট করা হয়েছে। অনুগ্রহ করে পড়ে "আমি একমত" বাটনে ট্যাপ করুন।',
     '', '', 'yes', now, now
   ]);
-  updatePingCache_(somityId, 'policy', user.name, 'নতুন নীতিমালা (v' + nextVer + ') প্রকাশিত');
+  updatePingCache_(somityId, 'policy', user.name, '', user.user_id, 'notice', '');
   appendAudit_(ctx.ss, user, 'POLICY_UPDATE', 'v' + nextVer, {});
   return { ok: true, version: nextVer };
 }

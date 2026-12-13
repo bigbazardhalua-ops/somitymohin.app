@@ -699,6 +699,10 @@
         '<label class="field-lbl">সমিতির নাম</label>' +
         '<input id="st-name" class="neo-input" value="' + FS.esc(st.name || '') + '" />' +
         '<div class="grid-2">' +
+          '<div><label class="field-lbl">সমিতির শুরুর মাস-বছর</label><input id="st-start-mo" type="month" class="neo-input" value="' + FS.esc(st.start_month || FS.curPeriod()) + '" /></div>' +
+          '<div><label class="field-lbl">প্রাথমিক জমা / শেয়ার (৳)</label><input id="st-init-dep" type="number" class="neo-input" value="' + Number(st.initial_deposit_per_share || 0) + '" /></div>' +
+        '</div>' +
+        '<div class="grid-2">' +
           '<div><label class="field-lbl">প্রতি শেয়ার কিস্তি (৳)</label><input id="st-inst" type="number" class="neo-input" value="' + (st.installment_amount || 500) + '" /></div>' +
           '<div><label class="field-lbl">শেষ তারিখ (১-২৮)</label><input id="st-due" type="number" class="neo-input" value="' + (st.due_day || 10) + '" /></div>' +
         '</div>' +
@@ -762,6 +766,8 @@
 
     document.getElementById('btn-st-save').onclick = async function() {
       patch.name = document.getElementById('st-name').value.trim() || st.name;
+      patch.start_month = FS.normalizePeriod(document.getElementById('st-start-mo').value || FS.curPeriod());
+      patch.initial_deposit_per_share = Math.max(0, Number(document.getElementById('st-init-dep').value || 0));
       patch.installment_amount = Math.max(10, Number(document.getElementById('st-inst').value || 500));
       patch.due_day = Math.max(1, Math.min(28, Number(document.getElementById('st-due').value || 10)));
       patch.late_fine = Math.max(0, Number(document.getElementById('st-fine').value || 0));

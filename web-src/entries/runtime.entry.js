@@ -56,6 +56,7 @@
         FS.AppLock.initResumeGuard();
         FS.AppLock.checkAndShowIfNeeded(false);
       }
+      if (FS.Updater) FS.Updater.checkAndEnforce();
       FS.App.route();
     },
 
@@ -101,6 +102,7 @@
         FS.AppLock.initResumeGuard();
         FS.AppLock.checkAndShowIfNeeded(false);
       }
+      if (FS.Updater) FS.Updater.checkAndEnforce();
       FS.App.route();
     },
 
@@ -113,6 +115,7 @@
         FS.AppLock.initResumeGuard();
         FS.AppLock.checkAndShowIfNeeded(false);
       }
+      if (FS.Updater) FS.Updater.checkAndEnforce();
       FS.App.route();
     },
 
@@ -122,6 +125,7 @@
         FS.AppLock.initResumeGuard();
         FS.AppLock.checkAndShowIfNeeded(false);
       }
+      if (FS.Updater) FS.Updater.checkAndEnforce();
       FS.App.route();
     },
 
@@ -190,13 +194,38 @@
       FS.App.renderCurrentTab();
     },
 
+    lastSeenPingTs: {},
+
     startChatPoll: function() {
       FS.App.stopChatPoll();
-      FS.App.chatPollTimer = setInterval(function() {
-        if (!document.hidden && FS.App.activeSomityId && FS.App.activeTab === 'chat') {
-          FS.App.refreshActive(false, true);
+      FS.App.chatPollTimer = setInterval(async function() {
+        if (document.hidden || !FS.App.activeSomityId || FS.App.activeTab !== 'chat') return;
+        var sid = FS.App.activeSomityId;
+        var session = FS.Auth.getSession();
+        var uid = session && session.user ? session.user.user_id : '';
+        if (!uid) return;
+
+        if (FS.Sync.getPendingCount(uid, sid) > 0) {
+          await FS.Sync.flushChatFast(sid);
+          return;
         }
-      }, 6500);
+
+        var pingRes = await FS.Api.fastPing(sid);
+        if (!pingRes || !pingRes.ok) return;
+        var ev = pingRes.pings && pingRes.pings[sid];
+        var newTs = ev ? Number(ev.ts || 0) : 0;
+        var prevTs = Number(FS.App.lastSeenPingTs[sid] || 0);
+        if (newTs > prevTs) {
+          FS.App.lastSeenPingTs[sid] = newTs;
+          var pullRes = await FS.Sync.pullChatFast(sid, false);
+          if (pullRes && pullRes.ok && pullRes.changed && pullRes.newLen > pullRes.prevLen) {
+            var newest = (pullRes.state.chat || []).slice(-1)[0];
+            if (newest && newest.sender_id !== uid && !newest._pending) {
+              FS.playChime();
+            }
+          }
+        }
+      }, 4500);
     },
 
     stopChatPoll: function() {

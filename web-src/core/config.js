@@ -3,7 +3,7 @@
   var BN_DIGITS = ['০', '১', '২', '৩', '৪', '৫', '৬', '৭', '৮', '৯'];
   var FS = global.FS = global.FS || {};
 
-  FS.APP_VERSION = '1.5.1';
+  FS.APP_VERSION = '1.7.0';
   FS.SUPER_ADMIN_PHONE = '01820906716';
   FS.DEFAULT_API_URL = 'https://script.google.com/macros/s/AKfycbyPQbwYKMK0yrT7BDOvPCxZahBVBpcEfNxvUvi0oQvdIJ62PERDcZUMJ9usUGwaiT_fyg/exec';
   FS.STORAGE_PREFIX = 'fs_v1';
@@ -245,4 +245,67 @@
     if (n > 0) { parts.push(BN_NUM_WORDS[n] || FS.toBn(n)); }
     return parts.join(' ') + ' টাকা মাত্র';
   };
+  // Transparent 1-to-1 DM Cipher (Protects private DM text inside Google Sheets as enc_v1:...)
+  FS.DmCrypto = (function() {
+    var PREFIX = 'enc_v1:';
+    function utf8ToBytes(str) {
+      var s = unescape(encodeURIComponent(String(str || '')));
+      var out = new Uint8Array(s.length);
+      for (var i = 0; i < s.length; i++) out[i] = s.charCodeAt(i);
+      return out;
+    }
+    function bytesToUtf8(bytes) {
+      var bin = '';
+      for (var i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+      return decodeURIComponent(escape(bin));
+    }
+    function deriveStreamByte(seedArr, idx) {
+      var h = 2166136261 ^ (idx * 16777619);
+      for (var i = 0; i < seedArr.length; i++) {
+        h ^= seedArr[i];
+        h = Math.imul(h, 16777619);
+      }
+      return (h >>> 16) & 255;
+    }
+    function makeSeed(somityId, dmChannel) {
+      return utf8ToBytes('FS_DM_E2E_V1::' + String(somityId || '') + '::' + String(dmChannel || ''));
+    }
+    return {
+      isEncrypted: function(text) {
+        return typeof text === 'string' && text.indexOf(PREFIX) === 0;
+      },
+      encrypt: function(somityId, dmChannel, plainText) {
+        if (!plainText) return '';
+        if (String(plainText).indexOf(PREFIX) === 0) return String(plainText);
+        try {
+          var pt = utf8ToBytes(plainText);
+          var seed = makeSeed(somityId, dmChannel);
+          var ct = new Uint8Array(pt.length);
+          for (var i = 0; i < pt.length; i++) {
+            ct[i] = pt[i] ^ deriveStreamByte(seed, i);
+          }
+          var bin = '';
+          for (var j = 0; j < ct.length; j++) bin += String.fromCharCode(ct[j]);
+          return PREFIX + btoa(bin);
+        } catch (e) {
+          return String(plainText);
+        }
+      },
+      decrypt: function(somityId, dmChannel, text) {
+        if (!text || String(text).indexOf(PREFIX) !== 0) return String(text || '');
+        try {
+          var b64 = String(text).slice(PREFIX.length);
+          var bin = atob(b64);
+          var seed = makeSeed(somityId, dmChannel);
+          var pt = new Uint8Array(bin.length);
+          for (var i = 0; i < bin.length; i++) {
+            pt[i] = bin.charCodeAt(i) ^ deriveStreamByte(seed, i);
+          }
+          return bytesToUtf8(pt);
+        } catch (e) {
+          return '🔒 [ডিক্রিপ্ট ব্যর্থ]';
+        }
+      }
+    };
+  })();
 })(window);

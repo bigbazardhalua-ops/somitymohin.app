@@ -89,7 +89,7 @@ async function run() {
     removeItem: k => memStore.delete(k)
   };
   const sandbox = {
-    console, Date, Math, JSON, Array, Object, String, Number, Boolean, RegExp, Promise, setTimeout, clearTimeout, setInterval, clearInterval,
+    console, Date, Math, JSON, Array, Object, String, Number, Boolean, RegExp, Promise, Uint8Array, btoa, atob, encodeURIComponent, decodeURIComponent, escape, unescape, setTimeout, clearTimeout, setInterval, clearInterval,
     localStorage: mockLocalStorage,
     navigator: { onLine: true },
     location: { protocol: 'file:' },
@@ -376,7 +376,77 @@ async function run() {
   assert(FS.ErrorLog.list().length === 0, 'Blackbox error logger clears cleanly');
   assert(mainJava.includes('saveWidgetStyle'), 'MainActivity exposes saveWidgetStyle for Glass Widget Customizer');
 
-  console.log(`✅ ALL ${passed}/${passed} v1.5.0 FINAL RELEASE TESTS PASSED (All 5 Steps Verified End-to-End).`);
+  // === SECTION 10: v1.6.0 Chat Speed, Self-Notif OFF, 4 Chat Security Fixes, Start Month & Initial Deposit, Home Recent Entries ===
+  // 10.1 DM Crypto round-trip (Bangla UTF-8 -> enc_v1: ciphertext -> original Bangla)
+  const sampleDmCh = 'dm::U_AAA::U_BBB';
+  const encTxt = FS.DmCrypto.encrypt(sidA, sampleDmCh, 'গোপন ব্যক্তিগত বার্তা ১০০%');
+  assert(FS.DmCrypto.isEncrypted(encTxt) && !encTxt.includes('গোপন'), '1-to-1 DM ciphertext hides plain text in Google Sheets');
+  assert(FS.DmCrypto.decrypt(sidA, sampleDmCh, encTxt) === 'গোপন ব্যক্তিগত বার্তা ১০০%', '1-to-1 DM decrypts exact Bangla text');
+
+  // 10.2 Server-side Self-DM Block & DM Channel Spoofing Block
+  const selfDmCh = 'dm::' + logA.user.user_id + '::' + logA.user.user_id;
+  await FS.Api.call('sync_push', {
+    somity_id: sidA,
+    ops: [
+      { client_uuid: 'SELF_DM_1', kind: 'chat_send', payload: { channel: selfDmCh, text: 'self test', dm_to_id: logA.user.user_id } },
+      { client_uuid: 'SPOOF_DM_1', kind: 'chat_send', payload: { channel: 'dm::U_OTHER1::U_OTHER2', text: 'spoof test' } }
+    ]
+  });
+  const cpRes = await FS.Api.call('chat_pull', { somity_id: sidA, since_ts: 0 });
+  assert(cpRes.ok && Array.isArray(cpRes.chat), 'Fast 1-tab chat_pull succeeds');
+  assert(!cpRes.chat.some(m => m.client_uuid === 'SELF_DM_1'), 'Self-DM strictly blocked by backend');
+  assert(!cpRes.chat.some(m => m.client_uuid === 'SPOOF_DM_1'), 'DM channel spoofing strictly blocked by backend');
+
+  // 10.3 Fast Optimistic Chat Queue (enqueueChatFast) & Ping-Gated fastPing
+  const optRes = await FS.Sync.enqueueChatFast(sidA, 'chat_send', { channel: 'general', text: 'তাৎক্ষণিক মেসেজ টেস্ট' }, { channel: 'general', text: 'তাৎক্ষণিক মেসেজ টেস্ট' });
+  assert(optRes.ok && optRes.state.chat.some(m => m.text === 'তাৎক্ষণিক মেসেজ টেস্ট' && !m._pending), 'Optimistic chat message flushed & confirmed cleanly');
+  const fpRes = await FS.Api.fastPing(sidA);
+  assert(fpRes.ok && fpRes.pings && fpRes.pings[sidA], 'Fast ~50ms ping returns sanitized object');
+
+  // 10.4 Android Native Checks: BootSyncWorker self-notif by_uid guard, RECORD_AUDIO & WebView onPermissionRequest
+  const bswJava = fs.readFileSync(`${javaDir}/BootSyncWorker.java`, 'utf8');
+  assert(bswJava.includes('by_uid') && bswJava.includes('myUserId.equals(byUid)'), 'BootSyncWorker blocks self-notifications via by_uid');
+  assert(bswJava.includes('target_uid'), 'BootSyncWorker filters private DM recipient via target_uid');
+  assert(manifestTxt.includes('RECORD_AUDIO'), 'AndroidManifest declares RECORD_AUDIO for voice messages');
+  assert(mainJava.includes('onPermissionRequest') && mainJava.includes('RESOURCE_AUDIO_CAPTURE'), 'MainActivity grants WebView audio capture for appassets origin');
+
+  // 10.5 Start Month & Initial Deposit Engine (Somity Creation + SmartPay Shortfall & Paid-Through Range)
+  const somC = await FS.Api.call('somity_create', {
+    name: 'টেস্ট প্রাথমিক সমিতি', start_month: '2026-10', initial_deposit_per_share: 5000, installment_amount: 1000
+  });
+  assert(somC.ok && somC.somity.start_month === '2026-10' && somC.somity.initial_deposit_per_share === 5000, 'Somity created with start_month & initial_deposit_per_share');
+  const pullC = await FS.Api.call('sync_pull', { somity_id: somC.somity.somity_id, since_ts: 0 });
+  const ownerC = pullC.members[0];
+  const stBefore = FS.SmartPay.computeMemberStatus(pullC, ownerC, '2026-12');
+  assert(stBefore.initialDepositRequired === 5000 && stBefore.initialShortfall === 5000 && stBefore.monthsElapsed === 3, 'Initial deposit shortfall & elapsed months exact');
+  const simC = FS.SmartPay.simulatePayment(pullC, ownerC, 6500);
+  assert(simC.includes('প্রাথমিক জমায় যুক্ত') && simC.includes('অক্টো ২০২৬'), 'SmartPay reconciles initial deposit first then allocates exact month + partial');
+
+  // 10.6 Home Page Recent Transactions & Expense Entry Button Verification
+  const homeSrc = fs.readFileSync('web-src/modules/somity-home/index.js', 'utf8');
+  assert(homeSrc.includes('সাম্প্রতিক লেনদেন ও খরচের বিবরণী') && homeSrc.includes('qa-expense'), 'Home page includes recent entries feed and quick expense button');
+
+  // === SECTION 11: v1.7.0 Mandatory Force-Update Lock, In-App Direct APK Downloader & Private-Repo Auto-Release ===
+  // 11.1 Version comparison & Optional vs Mandatory Updater logic
+  assert(!FS.Updater.isUpdateAvailable({ latest_version: FS.APP_VERSION }), 'Same version does not trigger update');
+  assert(FS.Updater.isUpdateAvailable({ latest_version: '1.8.0' }), 'Newer version triggers update availability');
+  assert(!FS.Updater.isMandatory({ latest_version: '1.8.0', update_mode: 'optional', download_url: 'https://example.com/a.apk' }), 'Optional update does not force-lock');
+  assert(!FS.Updater.isMandatory({ latest_version: '1.8.0', update_mode: 'mandatory', download_url: '' }), 'Mandatory lock safely skipped without valid HTTPS download_url');
+  assert(FS.Updater.isMandatory({ latest_version: '1.8.0', update_mode: 'mandatory', download_url: 'https://drive.usercontent.google.com/download?id=abc&export=download&confirm=t' }), 'Mandatory update activates force-lock when valid HTTPS URL exists');
+  assert(FS.Updater.isMandatory({ latest_version: '1.8.0', min_version: '1.7.5', update_mode: 'optional', download_url: 'https://example.com/a.apk' }), 'Version below min_version triggers mandatory lock');
+
+  // 11.2 Android Native Direct Installer & Manifest Checks
+  assert(manifestTxt.includes('REQUEST_INSTALL_PACKAGES'), 'AndroidManifest declares REQUEST_INSTALL_PACKAGES');
+  const fpXml = fs.readFileSync('app/src/main/res/xml/file_paths.xml', 'utf8');
+  assert(fpXml.includes('updates/'), 'file_paths.xml exposes cache/updates/ for APK installer FileProvider');
+  assert(mainJava.includes('downloadAndInstallApk') && mainJava.includes('canRequestPackageInstalls'), 'MainActivity implements in-app APK downloader & unknown-sources permission flow');
+  assert(mainJava.includes('header[0] != 0x50 || header[1] != 0x4B'), 'MainActivity verifies ZIP/PK magic bytes before opening installer');
+
+  // 11.3 GAS Private-Repo Auto-Publish endpoint check
+  const saGas = fs.readFileSync('gas/SuperAdminService.gs', 'utf8');
+  assert(saGas.includes('handleCiPublishApk_') && saGas.includes('ScriptApp.getScriptId()'), 'GAS ci_publish_apk strictly verifies private ScriptApp.getScriptId()');
+
+  console.log(`✅ ALL ${passed}/${passed} v1.7.0 TESTS PASSED (In-App APK Downloader + Mandatory Force-Update + Private-Repo 1-Click Auto-Release).`);
 }
 
 run().catch(err => {

@@ -386,19 +386,34 @@
       }
       if (isHubUser) {
         html +=
-          '<div class="grid-2" style="margin-bottom:14px;">' +
+          '<div class="grid-2" style="margin-bottom:10px;">' +
             (isStaff
               ? '<button id="qa-collect" class="btn btn-coral">' + FSIcons.svg('plus', 16) + ' কিস্তি / জমা এন্ট্রি</button>'
               : '<button id="qa-ledger" class="btn btn-blue">' + FSIcons.svg('ledger', 16) + ' হিসাব ও অডিট</button>') +
-            '<button id="qa-hub" class="btn btn-gold">' + FSIcons.svg('settings', 16) + (state.role === 'owner' ? ' অ্যাডমিন হাব' : ' আমার দায়িত্ব') + '</button>' +
-          '</div>';
+            (isStaff
+              ? '<button id="qa-expense" class="btn btn-blue">− খরচ / ব্যয় এন্ট্রি</button>'
+              : '<button id="qa-hub" class="btn btn-gold">' + FSIcons.svg('settings', 16) + ' আমার দায়িত্ব</button>') +
+          '</div>' +
+          (isStaff
+            ? '<button id="qa-hub" class="btn btn-gold" style="width:100%;margin-bottom:14px;">' + FSIcons.svg('settings', 16) + (state.role === 'owner' ? ' সমিতি অ্যাডমিন কমান্ড হাব' : ' আমার বরাদ্দকৃত দায়িত্ব হাব') + '</button>'
+            : '');
       } else {
         html +=
           '<div class="neo-card" style="padding:13px;">' +
-            '<div class="row-between" style="margin-bottom:10px;">' +
+            '<div class="row-between" style="margin-bottom:8px;">' +
               '<div><strong>আমার সদস্য পোর্টাল</strong><div class="muted">কিস্তি পাঠান, ID কার্ড, KYC ও পাসবই</div></div>' +
               '<span class="badge badge-blue">স্তর ৪</span>' +
             '</div>' +
+            (myMem && FS.SmartPay ? (function() {
+              var ms = FS.SmartPay.computeMemberStatus(state, myMem);
+              return '<div class="neo-inset" style="margin-bottom:9px;font-size:12px;">' +
+                '<div class="row-between"><span>পরিশোধিত মাস:</span><strong>' + FS.esc(ms.paidThroughLabel) + '</strong></div>' +
+                (ms.initialDepositRequired > 0 ? '<div class="row-between" style="margin-top:3px;"><span>প্রাথমিক জমা:</span><strong>' + FS.taka(ms.initialDepositPaid) + ' / ' + FS.taka(ms.initialDepositRequired) + '</strong></div>' : '') +
+                '<div class="row-between" style="margin-top:3px;"><span>অবস্থা:</span><strong style="color:' + (ms.dueAmount > 0 ? 'var(--accent)' : 'var(--accent-green)') + ';">' +
+                  (ms.dueAmount > 0 ? ('বকেয়া ' + FS.taka(ms.dueAmount) + ' (' + FS.toBn(ms.dueMonths) + ' মাস)') : (ms.advanceAmount > 0 ? ('অগ্রিম ' + FS.taka(ms.advanceAmount) + ' (' + FS.toBn(ms.advanceMonths) + ' মাস)') : 'হালনাগাদ ✓')) +
+                '</strong></div>' +
+              '</div>';
+            })() : '') +
             '<button id="qa-self-pay" class="btn btn-coral" style="width:100%;margin-bottom:8px;">' + FSIcons.svg('plus', 15) + ' আমি কিস্তি পাঠিয়েছি (পেমেন্ট রিকোয়েস্ট)</button>' +
             '<div class="grid-2">' +
               '<button id="qa-my-idcard" class="btn btn-sm btn-gold">আমার ID কার্ড</button>' +
@@ -456,6 +471,44 @@
           ) +
         '</div>';
 
+      // 7. Recent Transactions & Expenses Feed (Latest 6 Entries directly on Home Page!)
+      var memNameMap = {};
+      (state.members || []).forEach(function(m) { memNameMap[m.member_id] = m.name; });
+      var recentTxs = (state.ledger || []).filter(function(t) { return String(t.is_voided) !== 'yes'; })
+        .sort(function(a, b) { return Number(b.created_at || 0) - Number(a.created_at || 0); })
+        .slice(0, 6);
+
+      html +=
+        '<div class="neo-card">' +
+          '<div class="row-between" style="margin-bottom:10px;">' +
+            '<div>' +
+              '<div style="font-weight:700;">সাম্প্রতিক লেনদেন ও খরচের বিবরণী</div>' +
+              '<div class="muted">সর্বশেষ ' + FS.toBn(recentTxs.length) + 'টি এন্ট্রি (কিস্তি, আয়, ব্যয় ও ঋণ)</div>' +
+            '</div>' +
+            '<button id="hm-all-ledger" class="btn btn-sm btn-gold">সব দেখুন →</button>' +
+          '</div>' +
+          (recentTxs.length === 0
+            ? '<div class="neo-inset muted-center">এখনো কোনো লেনদেন বা খরচ এন্ট্রি হয়নি।</div>'
+            : recentTxs.map(function(tx) {
+                var isOut = ['withdraw', 'office_expense', 'loan_disburse', 'loan_taken_repay', 'transfer_out', 'asset_invest', 'invest_loss'].indexOf(tx.type) !== -1;
+                var actorName = tx.member_id ? (memNameMap[tx.member_id] || tx.member_id) : 'সমিতি অফিস';
+                return '<div class="matrix-row">' +
+                  '<div style="flex:1;min-width:0;">' +
+                    '<div style="font-weight:700;font-size:13px;">' + FS.esc(actorName) + ' <span class="badge ' + (isOut ? 'badge-coral' : 'badge-blue') + '">' + FS.esc(FS.TX_TYPE_LABELS[tx.type] || tx.type) + '</span></div>' +
+                    '<div class="muted" style="margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">' +
+                      FS.formatDateBn(tx.created_at) + ' • ' + FS.esc(FS.WALLET_LABELS[tx.account_type] || tx.account_type) +
+                      (tx.note ? ' • ' + FS.esc(tx.note) : '') +
+                    '</div>' +
+                  '</div>' +
+                  '<div style="text-align:right;margin-left:8px;">' +
+                    '<div style="font-weight:700;font-size:13.5px;color:' + (isOut ? 'var(--accent)' : 'var(--accent-green)') + ';">' + (isOut ? '- ' : '+ ') + FS.taka(tx.amount) + '</div>' +
+                    '<button class="btn btn-sm" style="padding:3px 8px;margin-top:3px;font-size:10.5px;" data-hm-rcpt="' + FS.esc(tx.tx_id) + '">রসিদ</button>' +
+                  '</div>' +
+                '</div>';
+              }).join('')
+          ) +
+        '</div>';
+
       container.innerHTML = html;
 
       if (document.getElementById('hm-dash-month')) {
@@ -489,6 +542,18 @@
       if (document.getElementById('qa-collect')) {
         document.getElementById('qa-collect').onclick = function() { FS.Ledger.openAddTxModal(state); };
       }
+      if (document.getElementById('qa-expense')) {
+        document.getElementById('qa-expense').onclick = function() { FS.Ledger.openAddTxModal(state, '', 0, 'office_expense'); };
+      }
+      if (document.getElementById('hm-all-ledger')) {
+        document.getElementById('hm-all-ledger').onclick = function() { FS.Ledger.setSubTab('tx'); FS.App.switchTab('ledger'); };
+      }
+      container.querySelectorAll('[data-hm-rcpt]').forEach(function(b) {
+        b.onclick = function() {
+          var tx = (state.ledger || []).find(function(x) { return x.tx_id === b.getAttribute('data-hm-rcpt'); });
+          if (tx && FS.Reports) FS.Reports.openReceiptModal(state, tx);
+        };
+      });
       if (document.getElementById('qa-ledger')) {
         document.getElementById('qa-ledger').onclick = function() { FS.App.switchTab('ledger'); };
       }

@@ -2,6 +2,8 @@
   'use strict';
   var FS = global.FS = global.FS || {};
 
+  var BN_MO_NAMES = ['জানু', 'ফেব্রু', 'মার্চ', 'এপ্রিল', 'মে', 'জুন', 'জুলাই', 'আগস্ট', 'সেপ্টে', 'অক্টো', 'নভে', 'ডিসে'];
+
   function ymToIdx(ym) {
     var p = FS.normalizePeriod(ym || FS.curPeriod()).split('-');
     return (Number(p[0]) || 2026) * 12 + ((Number(p[1]) || 1) - 1);
@@ -11,6 +13,22 @@
     var y = Math.floor(idx / 12);
     var m = (idx % 12) + 1;
     return y + '-' + String(m).padStart(2, '0');
+  }
+
+  function prettyYmBn(ym) {
+    var p = FS.normalizePeriod(ym || '').split('-');
+    var y = Number(p[0] || 0), m = Number(p[1] || 0);
+    if (!y || m < 1 || m > 12) return FS.toBn(ym || '');
+    return BN_MO_NAMES[m - 1] + ' ' + FS.toBn(y);
+  }
+
+  function formatMonthRangeBn(startIdx, endIdx) {
+    if (startIdx > endIdx) return prettyYmBn(idxToYm(startIdx));
+    if (startIdx === endIdx) return prettyYmBn(idxToYm(startIdx));
+    var sy = Math.floor(startIdx / 12), sm = (startIdx % 12);
+    var ey = Math.floor(endIdx / 12), em = (endIdx % 12);
+    if (sy === ey) return BN_MO_NAMES[sm] + '–' + BN_MO_NAMES[em] + ' ' + FS.toBn(sy);
+    return BN_MO_NAMES[sm] + ' ' + FS.toBn(sy) + ' – ' + BN_MO_NAMES[em] + ' ' + FS.toBn(ey);
   }
 
   function parseMemberConfig(member) {
@@ -46,12 +64,30 @@
       return Math.max(1, Number((member && member.shares) || 1)) * defInst;
     },
 
+    prettyYmBn: prettyYmBn,
+
     computeMemberStatus: function(state, member, upToYm) {
-      if (!member) return { currentRate: 0, totalPrincipal: 0, legacyDeposit: 0, onetimeCapital: 0, dueMonths: 0, dueAmount: 0, advanceMonths: 0, advanceAmount: 0, effectiveShares: 1 };
+      if (!member) {
+        return {
+          startMonth: FS.curPeriod(), monthsElapsed: 0, currentRate: 0,
+          initialDepositRequired: 0, initialDepositPaid: 0, initialShortfall: 0,
+          totalPrincipal: 0, legacyDeposit: 0, onetimeCapital: 0, netInstallmentPaid: 0,
+          dueMonths: 0, dueAmount: 0, advanceMonths: 0, advanceAmount: 0,
+          partialBalanceAmount: 0, remainingToCompletePartial: 0,
+          completedMonthsCount: 0, nextUnpaidIdx: ymToIdx(FS.curPeriod()),
+          paidThroughLabel: 'এখনো পরিশোধ হয়নি', effectiveShares: 1
+        };
+      }
       var cfg = parseMemberConfig(member);
+      var st = state.settings || {};
       var targetYm = FS.normalizePeriod(upToYm || FS.curPeriod());
       var targetIdx = ymToIdx(targetYm);
       var currentRate = FS.SmartPay.getRateForMonth(state, member, targetYm);
+      var shares = Math.max(1, Number(member.shares || 1));
+
+      // Initial Deposit requirement: member override OR (shares * somity initial_deposit_per_share)
+      var somInitPerShare = Math.max(0, Number(st.initial_deposit_per_share || 0));
+      var initialDepositRequired = cfg.initial_onetime > 0 ? cfg.initial_onetime : (shares * somInitPerShare);
 
       var ledger = (state.ledger || []).filter(function(t) {
         return t.member_id === member.member_id && String(t.is_voided) !== 'yes';
@@ -75,70 +111,151 @@
         }
       });
 
-      var startYm = cfg.start_month || earliestTxYm || targetYm;
+      // Start Month precedence: Member override -> Somity start_month -> earliest ledger tx -> current month
+      var startYm = cfg.start_month || (st.start_month ? FS.normalizePeriod(st.start_month) : '') || earliestTxYm || targetYm;
       var startIdx = ymToIdx(startYm);
       if (startIdx > targetIdx) startIdx = targetIdx;
 
-      // Sum expected dues month-by-month using each month's historical effective rate!
+      // Sum expected monthly installments across rate history from startMonth..targetMonth
       var expectedTotal = 0;
       var monthsElapsed = (targetIdx - startIdx) + 1;
       for (var i = startIdx; i <= targetIdx; i++) {
         expectedTotal += FS.SmartPay.getRateForMonth(state, member, idxToYm(i));
       }
 
-      var diff = monthlyPoolPaid - expectedTotal;
-      var dueAmount = diff < 0 ? Math.abs(diff) : 0;
-      var advanceAmount = diff > 0 ? diff : 0;
-      var dueMonths = currentRate > 0 ? Math.ceil(dueAmount / currentRate) : 0;
+      // Gross deposit pool reconciles Initial Deposit FIRST (supports paying initial deposit upfront OR later!)
+      var grossDeposit = Math.max(0, cfg.legacy_deposit + monthlyPoolPaid + onetimeCapital - withdrawn);
+      var initialDepositPaid = Math.min(grossDeposit, initialDepositRequired);
+      var initialShortfall = Math.max(0, initialDepositRequired - grossDeposit);
+      var netInstallmentPaid = Math.max(0, grossDeposit - initialDepositRequired);
+
+      var diff = netInstallmentPaid - expectedTotal;
+      var dueAmount = 0;
+      var advanceAmount = 0;
+      if (initialShortfall > 0) {
+        dueAmount = initialShortfall + expectedTotal;
+      } else if (diff < 0) {
+        dueAmount = Math.abs(diff);
+      } else if (diff > 0) {
+        advanceAmount = diff;
+      }
+
+      // Walk month-by-month across rate history to find EXACT paid-through month + partial remainder!
+      var rem = netInstallmentPaid;
+      var scanIdx = startIdx;
+      var completedMonthsCount = 0;
+      var guard = 0;
+      while (rem > 0 && guard < 360) {
+        var mr = FS.SmartPay.getRateForMonth(state, member, idxToYm(scanIdx));
+        if (mr <= 0) break;
+        if (rem >= mr) {
+          rem -= mr;
+          scanIdx++;
+          completedMonthsCount++;
+        } else {
+          break;
+        }
+        guard++;
+      }
+
+      var nextUnpaidIdx = scanIdx;
+      var partialBalanceAmount = Math.round(rem);
+      var nextRate = FS.SmartPay.getRateForMonth(state, member, idxToYm(nextUnpaidIdx)) || currentRate;
+      var remainingToCompletePartial = partialBalanceAmount > 0 ? Math.max(0, Math.round(nextRate - partialBalanceAmount)) : 0;
+
+      var paidThroughLabel = completedMonthsCount > 0
+        ? formatMonthRangeBn(startIdx, startIdx + completedMonthsCount - 1)
+        : (initialDepositPaid > 0 && initialShortfall === 0 ? 'প্রাথমিক জমা পরিশোধিত' : 'এখনো মাস পূর্ণ হয়নি');
+
+      var dueMonths = currentRate > 0 ? Math.round((dueAmount / currentRate) * 10) / 10 : 0;
       var advanceMonths = currentRate > 0 ? Math.floor(advanceAmount / currentRate) : 0;
 
-      var totalPrincipal = Math.max(0, cfg.legacy_deposit + monthlyPoolPaid + onetimeCapital - withdrawn);
-      var st = state.settings || {};
-      var effectiveShares = Math.max(1, Number(member.shares || 1));
+      var effectiveShares = shares;
       if (st.auto_decimal_shares) {
         var unitVal = Math.max(10, Number(st.share_unit_value || st.installment_amount || 100000));
-        effectiveShares = Number((totalPrincipal / unitVal).toFixed(4));
+        effectiveShares = Number((grossDeposit / unitVal).toFixed(4));
       }
 
       return {
         startMonth: startYm,
         monthsElapsed: monthsElapsed,
         currentRate: currentRate,
+        initialDepositRequired: Math.round(initialDepositRequired),
+        initialDepositPaid: Math.round(initialDepositPaid),
+        initialShortfall: Math.round(initialShortfall),
         legacyDeposit: cfg.legacy_deposit,
         onetimeCapital: onetimeCapital,
         monthlyPoolPaid: monthlyPoolPaid,
-        totalPrincipal: totalPrincipal,
-        expectedTotal: expectedTotal,
+        netInstallmentPaid: Math.round(netInstallmentPaid),
+        totalPrincipal: Math.round(grossDeposit),
+        expectedTotal: Math.round(expectedTotal),
         dueAmount: Math.round(dueAmount),
         dueMonths: dueMonths,
         advanceAmount: Math.round(advanceAmount),
         advanceMonths: advanceMonths,
+        partialBalanceAmount: partialBalanceAmount,
+        remainingToCompletePartial: remainingToCompletePartial,
+        completedMonthsCount: completedMonthsCount,
+        nextUnpaidIdx: nextUnpaidIdx,
+        paidThroughLabel: paidThroughLabel,
         effectiveShares: effectiveShares
       };
     },
 
     simulatePayment: function(state, member, amount) {
-      var amt = Math.max(0, Number(amount || 0));
+      var amt = Math.max(0, Math.round(Number(amount || 0)));
       var st = FS.SmartPay.computeMemberStatus(state, member);
       var rate = Math.max(1, st.currentRate || 500);
-      if (amt <= 0) return 'টাকার অঙ্ক লিখলে বকেয়া ও অগ্রিমের প্রিভিউ দেখাবে।';
-
-      var clearsDue = Math.min(amt, st.dueAmount);
-      var remDue = Math.max(0, st.dueAmount - amt);
-      var extraAdv = Math.max(0, amt - st.dueAmount);
-      var advMos = Math.floor(extraAdv / rate);
+      if (amt <= 0) return 'টাকার অঙ্ক লিখলে কোন মাসের কিস্তি, বকেয়া ও অগ্রিমের পূর্ণ হিসাব দেখাবে।';
 
       var parts = [];
-      if (st.dueAmount > 0) {
-        parts.push('বকেয়া শোধ হবে: ' + FS.taka(clearsDue));
-        if (remDue > 0) parts.push('অবশিষ্ট বকেয়া: ' + FS.taka(remDue));
-        else parts.push('সব বকেয়া পরিশোধ হবে ✓');
+      // 1. Reconcile initial deposit shortfall FIRST
+      var initCov = Math.min(amt, st.initialShortfall);
+      var remInit = Math.max(0, st.initialShortfall - initCov);
+      var amtForInst = Math.max(0, amt - initCov);
+      if (initCov > 0) {
+        parts.push('প্রাথমিক জমায় যুক্ত: ' + FS.taka(initCov) + (remInit > 0 ? (' (আরও বাকি ' + FS.taka(remInit) + ')') : ' (সম্পূর্ণ ✓)'));
       }
-      if (extraAdv > 0) {
-        parts.push('অগ্রিম জমা হবে: ' + FS.taka(extraAdv) + (advMos > 0 ? (' (~' + FS.toBn(advMos) + ' মাস)') : ''));
+
+      // 2. Walk rate history from nextUnpaidIdx combining previous partial credit + incoming installment money
+      var prevPartial = st.partialBalanceAmount || 0;
+      var pool = prevPartial + amtForInst;
+      var scanIdx = st.nextUnpaidIdx;
+      var completed = 0;
+      var guard = 0;
+      while (pool > 0 && guard < 360) {
+        var stepR = FS.SmartPay.getRateForMonth(state, member, idxToYm(scanIdx)) || rate;
+        if (stepR <= 0) break;
+        if (pool >= stepR) {
+          pool -= stepR;
+          scanIdx++;
+          completed++;
+        } else {
+          break;
+        }
+        guard++;
       }
-      if (!parts.length) {
-        parts.push('চলতি মাসের কিস্তি হালনাগাদ থাকবে ✓');
+      var newPartial = Math.round(pool);
+      var nextStepRate = FS.SmartPay.getRateForMonth(state, member, idxToYm(scanIdx)) || rate;
+      var needForNext = newPartial > 0 ? Math.max(0, Math.round(nextStepRate - newPartial)) : 0;
+
+      if (completed > 0) {
+        var rangeTxt = formatMonthRangeBn(st.nextUnpaidIdx, st.nextUnpaidIdx + completed - 1);
+        parts.push('পরিশোধিত মাস: ' + rangeTxt + ' (' + FS.toBn(completed) + ' মাস)');
+      }
+      if (newPartial > 0) {
+        parts.push(prettyYmBn(idxToYm(scanIdx)) + '-এ আংশিক ' + FS.taka(newPartial) + ' (মাস পূরণে বাকি ' + FS.taka(needForNext) + ')');
+      }
+
+      var remDue = Math.max(0, st.dueAmount - amt);
+      var advAdded = Math.max(0, amt - st.dueAmount);
+      if (remDue > 0) {
+        parts.push('মোট বকেয়া থাকবে: ' + FS.taka(remDue));
+      } else if (advAdded > 0) {
+        var advM = Math.floor(advAdded / rate);
+        parts.push('মোট অগ্রিম: ' + FS.taka(advAdded) + (advM > 0 ? (' (' + FS.toBn(advM) + ' মাস)') : ''));
+      } else {
+        parts.push('হিসাব সম্পূর্ণ হালনাগাদ ✓');
       }
       return parts.join(' • ');
     },
@@ -191,9 +308,16 @@
       var defAmt = myStatus.dueAmount > 0 ? Math.min(myStatus.dueAmount, myStatus.currentRate) : myStatus.currentRate;
 
       FS.UI.openModal('সেল্ফ পেমেন্ট রিকোয়েস্ট পাঠান',
-        '<div class="neo-inset" style="margin-bottom:10px;">' +
-          '<div class="row-between"><span>আপনার মাসিক হার:</span><strong>' + FS.taka(myStatus.currentRate) + '</strong></div>' +
-          '<div class="row-between" style="margin-top:3px;"><span>বর্তমান বকেয়া:</span><strong style="color:' + (myStatus.dueAmount > 0 ? 'var(--accent)' : 'var(--accent-green)') + ';">' + FS.taka(myStatus.dueAmount) + (myStatus.dueMonths > 0 ? (' (' + FS.toBn(myStatus.dueMonths) + ' মাস)') : ' (হালনাগাদ ✓)') + '</strong></div>' +
+        '<div class="neo-inset" style="margin-bottom:10px;font-size:12.5px;">' +
+          '<div class="row-between"><span>শুরুর মাস ও হার:</span><strong>' + FS.esc(prettyYmBn(myStatus.startMonth)) + ' • ' + FS.taka(myStatus.currentRate) + '/মাস</strong></div>' +
+          (myStatus.initialDepositRequired > 0
+            ? '<div class="row-between" style="margin-top:3px;"><span>প্রাথমিক জমা:</span><strong>' + FS.taka(myStatus.initialDepositPaid) + ' / ' + FS.taka(myStatus.initialDepositRequired) + (myStatus.initialShortfall > 0 ? (' (বাকি ' + FS.taka(myStatus.initialShortfall) + ')') : ' ✓') + '</strong></div>'
+            : '') +
+          '<div class="row-between" style="margin-top:3px;"><span>পরিশোধিত মাস:</span><strong>' + FS.esc(myStatus.paidThroughLabel) + '</strong></div>' +
+          '<div class="row-between" style="margin-top:3px;"><span>বকেয়া / অগ্রিম:</span><strong style="color:' + (myStatus.dueAmount > 0 ? 'var(--accent)' : 'var(--accent-green)') + ';">' +
+            (myStatus.dueAmount > 0 ? ('বকেয়া ' + FS.taka(myStatus.dueAmount) + ' (' + FS.toBn(myStatus.dueMonths) + ' মাস)') : (myStatus.advanceAmount > 0 ? ('অগ্রিম ' + FS.taka(myStatus.advanceAmount) + ' (' + FS.toBn(myStatus.advanceMonths) + ' মাস)') : 'হালনাগাদ ✓')) +
+          '</strong></div>' +
+          (myStatus.partialBalanceAmount > 0 ? '<div class="muted" style="margin-top:3px;">আংশিক জমা: ' + FS.taka(myStatus.partialBalanceAmount) + ' (মাস পূরণে আরও ' + FS.taka(myStatus.remainingToCompletePartial) + ' বাকি)</div>' : '') +
         '</div>' +
         '<div class="row-between"><label class="field-lbl" style="margin:0;">সমিতির পেমেন্ট নম্বরসমূহ</label><button type="button" id="btn-same-bank-open" class="btn btn-sm">+ সেম-ব্যাংক চান?</button></div>' +
         '<div style="margin-top:6px;">' + channelsHtml + '</div>' +
