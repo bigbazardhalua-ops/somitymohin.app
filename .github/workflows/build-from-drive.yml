@@ -64,7 +64,7 @@ jobs:
           curl -fSL "https://drive.usercontent.google.com/download?id=${FILE_ID}&export=download&confirm=t" -o project.zip
           unzip -t project.zip >/dev/null || { echo "❌ Invalid ZIP! Check Drive sharing (Anyone with the link)."; exit 1; }
 
-          rm -rf app gas web-src scripts assets-raw build.gradle settings.gradle gradle.properties package.json README_SETUP.md RELEASE_AUDIT_REPORT.md
+          rm -rf app gas web-src scripts assets-raw build.gradle settings.gradle gradle.properties package.json README_SETUP.md RELEASE_AUDIT_REPORT.md AI_HANDOFF.md PROJECT_MANIFEST.json
           unzip -o project.zip -x ".github/*"
           rm -f *.zip
 
@@ -177,27 +177,47 @@ jobs:
         with:
           gradle-version: '8.7'
 
-      - name: Decode Release Keystore from GitHub Secrets
+      - name: Decode Release Keystore & Extract SHA-256 Signature Pin
         env:
           KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
           KEYSTORE_PASS: ${{ secrets.KEYSTORE_PASS }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
         run: |
           if [ -n "$KEYSTORE_B64" ] && [ -n "$KEYSTORE_PASS" ]; then
             printf '%s' "$KEYSTORE_B64" | tr -d '[:space:]' | base64 -d > "$RUNNER_TEMP/friends-somity-release.jks"
             echo "KEYSTORE_FILE=$RUNNER_TEMP/friends-somity-release.jks" >> "$GITHUB_ENV"
-            echo "✅ Decoded Friends Somity release keystore."
+            CERT_SHA256=""
+            if [ -n "$KEY_ALIAS" ]; then
+              CERT_SHA256=$(keytool -list -v -keystore "$RUNNER_TEMP/friends-somity-release.jks" -storepass "$KEYSTORE_PASS" -alias "$KEY_ALIAS" 2>/dev/null | grep -i "SHA256:" | head -n 1 | sed -E 's/.*SHA256:[[:space:]]*//I' | tr -d ':' | tr -d '[:space:]' | tr '[:lower:]' '[:upper:]' || true)
+            fi
+            if [ -z "$CERT_SHA256" ]; then
+              CERT_SHA256=$(keytool -list -v -keystore "$RUNNER_TEMP/friends-somity-release.jks" -storepass "$KEYSTORE_PASS" 2>/dev/null | grep -i "SHA256:" | head -n 1 | sed -E 's/.*SHA256:[[:space:]]*//I' | tr -d ':' | tr -d '[:space:]' | tr '[:lower:]' '[:upper:]' || true)
+            fi
+            if [ -n "$CERT_SHA256" ]; then
+              echo "EXPECTED_CERT_SHA256=$CERT_SHA256" >> "$GITHUB_ENV"
+              echo "✅ Decoded keystore & pinned Release SHA-256 certificate lock."
+            else
+              echo "::warning::Could not extract SHA-256 fingerprint via keytool; proceeding without cert pin."
+            fi
           else
             echo "::warning::KEYSTORE_B64 / KEYSTORE_PASS not set — building unsigned Debug APK."
           fi
 
-      - name: Assemble APK
+      - name: Harden Production JS Bundle (Build-Time Obfuscation & URL Encoding)
+        if: env.KEYSTORE_FILE != ''
+        env:
+          GAS_DEPLOYMENT_ID: ${{ secrets.GAS_DEPLOYMENT_ID }}
+        run: node scripts/harden-prod-bundle.mjs
+
+      - name: Assemble Locked APK
         env:
           KEYSTORE_PASS: ${{ secrets.KEYSTORE_PASS }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASS: ${{ secrets.KEY_PASS }}
+          GAS_DEPLOYMENT_ID: ${{ secrets.GAS_DEPLOYMENT_ID }}
         run: |
           if [ -n "$KEYSTORE_FILE" ]; then
-            gradle assembleRelease --no-daemon
+            gradle assembleRelease --no-daemon -PEXPECTED_CERT_SHA256="$EXPECTED_CERT_SHA256" -PGAS_DEPLOYMENT_ID="$GAS_DEPLOYMENT_ID"
           else
             gradle assembleDebug --no-daemon
           fi
