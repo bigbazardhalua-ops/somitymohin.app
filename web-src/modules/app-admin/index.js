@@ -25,6 +25,8 @@
           '<button class="seg-tab ' + (activeTab === 'overview' ? 'active' : '') + '" data-sat="overview">ফ্ল্যাগ</button>' +
           '<button class="seg-tab ' + (activeTab === 'branches' ? 'active' : '') + '" data-sat="branches">সমিতি</button>' +
           '<button class="seg-tab ' + (activeTab === 'handovers' ? 'active' : '') + '" data-sat="handovers" id="sa-tab-ho">হ্যান্ডওভার</button>' +
+          '<button class="seg-tab ' + (activeTab === 'restores' ? 'active' : '') + '" data-sat="restores" id="sa-tab-rst">রিস্টোর</button>' +
+          '<button class="seg-tab ' + (activeTab === 'quotas' ? 'active' : '') + '" data-sat="quotas" id="sa-tab-qta">কোটা</button>' +
           '<button class="seg-tab ' + (activeTab === 'broadcast' ? 'active' : '') + '" data-sat="broadcast">নোটিশ/APK</button>' +
           '<button class="seg-tab ' + (activeTab === 'system' ? 'active' : '') + '" data-sat="system">সার্ভার</button>' +
         '</div>' +
@@ -50,11 +52,19 @@
       var pHo = (res.stats && res.stats.pending_handovers) || 0;
       var hoTabEl = document.getElementById('sa-tab-ho');
       if (hoTabEl && pHo > 0) hoTabEl.textContent = 'হ্যান্ডওভার (' + FS.toBn(pHo) + ')';
+      var pRst = (res.stats && res.stats.pending_restores) || 0;
+      var rstTabEl = document.getElementById('sa-tab-rst');
+      if (rstTabEl && pRst > 0) rstTabEl.textContent = 'রিস্টোর (' + FS.toBn(pRst) + ')';
+      var pQta = (res.stats && res.stats.pending_quotas) || 0;
+      var qtaTabEl = document.getElementById('sa-tab-qta');
+      if (qtaTabEl && pQta > 0) qtaTabEl.textContent = 'কোটা (' + FS.toBn(pQta) + ')';
 
       var slot = document.getElementById('sa-slot');
       if (activeTab === 'overview') renderOverviewFlags(slot, res);
       else if (activeTab === 'branches') renderBranches(slot, res);
       else if (activeTab === 'handovers') renderHandoversTab(slot, res);
+      else if (activeTab === 'restores') renderRestoresTab(slot, res);
+      else if (activeTab === 'quotas') renderQuotasTab(slot, res);
       else if (activeTab === 'broadcast') renderBroadcastApk(slot, res);
       else renderSystemTools(slot, res);
     }
@@ -358,6 +368,97 @@
         btn.disabled = true;
         if (dec === 'approve') FS.UI.toast('স্ট্যান্ডঅ্যালোন শিট তৈরি ও অনুমোদন হচ্ছে...');
         var res = await FS.Api.call('admin_handover_review', { req_id: id, decision: dec });
+        FS.UI.toast(res.ok ? res.message : (res.error || 'ব্যর্থ'));
+        if (res.ok) FS.AppAdmin.render(document.getElementById('view-app-admin'));
+        else btn.disabled = false;
+      };
+    });
+  }
+  function renderRestoresTab(slot, data) {
+    var list = data.restore_requests || [];
+    if (!list.length) {
+      slot.innerHTML = '<div class="neo-card muted-center">এখনো কোনো সমিতি থেকে ব্যাকআপ রিস্টোরের আবেদন আসেনি।</div>';
+      return;
+    }
+    slot.innerHTML =
+      '<div class="neo-card" style="padding:12px 14px;">' +
+        '<strong>ব্যাকআপ রিস্টোর অনুমোদন কিউ (' + FS.toBn(list.length) + ')</strong>' +
+        '<div class="muted">আপনি অনুমোদন চাপলেই বর্তমান ডেটার সেফটি কপি রেখে নির্বাচিত ব্যাকআপ রিস্টোর হবে।</div>' +
+      '</div>' +
+      list.map(function(r) {
+        var bCls = r.status === 'pending' ? 'badge-coral' : (r.status === 'approved' ? 'badge-green' : '');
+        var bTxt = r.status === 'pending' ? 'পেন্ডিং' : (r.status === 'approved' ? 'রিস্টোর সম্পন্ন ✓' : 'বাতিল');
+        return '<div class="neo-card">' +
+          '<div class="row-between" style="align-items:flex-start;">' +
+            '<div>' +
+              '<div style="font-weight:700;font-size:15px;">' + FS.esc(r.somity_name) + '</div>' +
+              '<div class="muted">আবেদনকারী: ' + FS.esc(r.requester_name) + ' (' + FS.toBn(r.requester_phone) + ')</div>' +
+              '<div class="muted">ফাইল: <strong>' + FS.esc(r.file_name) + '</strong> • ' + FS.formatDateBn(r.created_at) + '</div>' +
+              (r.reason ? '<div class="muted" style="margin-top:3px;">কারণ: ' + FS.esc(r.reason) + '</div>' : '') +
+            '</div>' +
+            '<span class="badge ' + bCls + '">' + bTxt + '</span>' +
+          '</div>' +
+          (r.status === 'pending'
+            ? '<div class="row-gap" style="margin-top:10px;justify-content:flex-end;">' +
+                '<button class="btn btn-sm btn-green" data-rst-dec="approve" data-rst-id="' + FS.esc(r.req_id) + '">অনুমোদন ও রিস্টোর</button>' +
+                '<button class="btn btn-sm btn-danger" data-rst-dec="reject" data-rst-id="' + FS.esc(r.req_id) + '">বাতিল</button>' +
+              '</div>'
+            : '') +
+        '</div>';
+      }).join('');
+
+    slot.querySelectorAll('[data-rst-dec]').forEach(function(btn) {
+      btn.onclick = async function() {
+        var dec = btn.getAttribute('data-rst-dec');
+        var id = btn.getAttribute('data-rst-id');
+        btn.disabled = true;
+        if (dec === 'approve') FS.UI.toast('সেফটি কপি সংরক্ষণ ও ব্যাকআপ রিস্টোর হচ্ছে...');
+        var res = await FS.Api.call('admin_restore_review', { req_id: id, decision: dec });
+        FS.UI.toast(res.ok ? res.message : (res.error || 'ব্যর্থ'));
+        if (res.ok) FS.AppAdmin.render(document.getElementById('view-app-admin'));
+        else btn.disabled = false;
+      };
+    });
+  }
+  function renderQuotasTab(slot, data) {
+    var list = data.quota_requests || [];
+    if (!list.length) {
+      slot.innerHTML = '<div class="neo-card muted-center">নতুন সমিতি খোলার কোনো কোটা আবেদন এখনো আসেনি।</div>';
+      return;
+    }
+    slot.innerHTML =
+      '<div class="neo-card" style="padding:12px 14px;">' +
+        '<strong>নতুন সমিতি খোলার অনুমতি আবেদন (' + FS.toBn(list.length) + ')</strong>' +
+        '<div class="muted">অনুমোদন দিলে ওই ইউজারের জন্য +১ নতুন সমিতি খোলার বাটন ওপেন হবে। বাতিল করলে তিনি আবার আবেদন করতে পারবেন।</div>' +
+      '</div>' +
+      list.map(function(q) {
+        var bCls = q.status === 'pending' ? 'badge-coral' : (q.status === 'approved' ? 'badge-green' : '');
+        var bTxt = q.status === 'pending' ? 'পেন্ডিং' : (q.status === 'approved' ? 'অনুমোদিত (+১) ✓' : 'বাতিল');
+        return '<div class="neo-card">' +
+          '<div class="row-between" style="align-items:flex-start;">' +
+            '<div>' +
+              '<div style="font-weight:700;font-size:15px;">' + FS.esc(q.name) + '</div>' +
+              '<div class="muted">' + FS.toBn(q.phone) + ' • বর্তমান সমিতি: ' + FS.toBn(q.owned_count) + 'টি • ' + FS.formatDateBn(q.created_at) + '</div>' +
+              '<div class="muted" style="margin-top:4px;">কারণ: ' + FS.esc(q.reason || '-') + '</div>' +
+              (q.admin_note ? '<div class="muted" style="margin-top:3px;">নোট: ' + FS.esc(q.admin_note) + '</div>' : '') +
+            '</div>' +
+            '<span class="badge ' + bCls + '">' + bTxt + '</span>' +
+          '</div>' +
+          (q.status === 'pending'
+            ? '<div class="row-gap" style="margin-top:10px;justify-content:flex-end;">' +
+                '<button class="btn btn-sm btn-green" data-qta-dec="approve" data-qta-id="' + FS.esc(q.req_id) + '">অনুমোদন (+১ স্লট)</button>' +
+                '<button class="btn btn-sm btn-danger" data-qta-dec="reject" data-qta-id="' + FS.esc(q.req_id) + '">বাতিল</button>' +
+              '</div>'
+            : '') +
+        '</div>';
+      }).join('');
+
+    slot.querySelectorAll('[data-qta-dec]').forEach(function(btn) {
+      btn.onclick = async function() {
+        var dec = btn.getAttribute('data-qta-dec');
+        var id = btn.getAttribute('data-qta-id');
+        btn.disabled = true;
+        var res = await FS.Api.call('admin_quota_review', { req_id: id, decision: dec });
         FS.UI.toast(res.ok ? res.message : (res.error || 'ব্যর্থ'));
         if (res.ok) FS.AppAdmin.render(document.getElementById('view-app-admin'));
         else btn.disabled = false;

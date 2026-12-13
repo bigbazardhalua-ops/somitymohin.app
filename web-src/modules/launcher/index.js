@@ -27,7 +27,7 @@
       var el = document.getElementById('view-auth');
       el.innerHTML =
         '<div style="text-align:center;margin:22px 0 18px;">' +
-          '<img src="./icon-192.png" width="78" height="78" style="border-radius:22px;box-shadow:var(--shadow-out);" alt="লোগো" />' +
+          '<img id="auth-logo-tap" src="./icon-192.png" width="78" height="78" style="border-radius:22px;box-shadow:var(--shadow-out);cursor:pointer;user-select:none;" alt="লোগো" />' +
           '<h1 style="margin:12px 0 3px;font-size:22px;">ফ্রেন্ডস সমবায় সমিতি</h1>' +
           '<div class="muted">নিরাপদ সমবায় সমিতি হিসাব, নীতিমালা ও চ্যাট</div>' +
         '</div>' +
@@ -71,19 +71,30 @@
             '<input id="rg-pin" class="neo-input" type="password" placeholder="****" />' +
             '<label class="field-lbl">রিকভারি উত্তর (PIN হারালে রিসেট করতে লাগবে — যেমন: জন্মস্থান)</label>' +
             '<input id="rg-rec" class="neo-input" placeholder="যেমন: কুমিল্লা" />' +
+            '<label class="field-lbl">সমিতির ইনভাইট কোড (থাকলে দিন — ঐচ্ছিক)</label>' +
+            '<input id="rg-invite" class="neo-input" placeholder="যেমন: FS-3680 (না থাকলে খালি রাখুন)" />' +
             '<button id="btn-do-reg" class="btn btn-gold" style="width:100%;margin-top:16px;">নতুন অ্যাকাউন্ট খুলুন</button>';
           document.getElementById('btn-do-reg').onclick = async function() {
             var btn = document.getElementById('btn-do-reg');
             btn.disabled = true; btn.textContent = 'তৈরি হচ্ছে...';
+            var invVal = document.getElementById('rg-invite').value.trim().toUpperCase();
             var res = await FS.Auth.register(
               document.getElementById('rg-name').value,
               document.getElementById('rg-phone').value,
               document.getElementById('rg-pin').value,
-              document.getElementById('rg-rec').value
+              document.getElementById('rg-rec').value,
+              invVal
             );
             btn.disabled = false; btn.textContent = 'নতুন অ্যাকাউন্ট খুলুন';
             if (!res.ok) return FS.UI.toast(res.error || 'রেজিস্ট্রেশন ব্যর্থ');
             var extra = res.linked_somities ? ' (' + FS.toBn(res.linked_somities) + 'টি সমিতি অটো যুক্ত!)' : '';
+            if (res.invite_join) {
+              if (res.invite_join.ok) {
+                extra += ' • "' + (res.invite_join.somity_name || 'সমিতি') + '"-এ আবেদন পাঠানো হয়েছে ✓';
+              } else {
+                extra += ' • কোড মেলেনি (লঞ্চার থেকে পরে দিতে পারবেন)';
+              }
+            }
             FS.UI.toast('অ্যাকাউন্ট সফলভাবে তৈরি হয়েছে!' + extra);
             FS.App.afterAuth();
           };
@@ -119,7 +130,45 @@
       el.querySelectorAll('[data-auth-tab]').forEach(function(b) {
         b.onclick = function() { showTab(b.getAttribute('data-auth-tab')); };
       });
+
+      // Hidden 5-Tap Logo Shortcut (Zero visible Admin icon on public login page!)
+      var logoTapCount = 0;
+      var logoTapTimer = null;
+      var logoEl = document.getElementById('auth-logo-tap');
+      if (logoEl) {
+        logoEl.onclick = function() {
+          logoTapCount++;
+          clearTimeout(logoTapTimer);
+          logoTapTimer = setTimeout(function() { logoTapCount = 0; }, 2200);
+          if (logoTapCount >= 5) {
+            logoTapCount = 0;
+            FS.Launcher.openHiddenAdminShortcutModal();
+          }
+        };
+      }
       showTab('login');
+    },
+
+    openHiddenAdminShortcutModal: function() {
+      FS.UI.openModal('গোপন অ্যাডমিন শর্টকাট',
+        '<div class="neo-inset muted" style="margin-bottom:12px;font-size:12.5px;">' +
+          'অ্যাপ অ্যাডমিন অ্যাকাউন্ট দিয়ে লগইন করলে সরাসরি <strong>অ্যাপ কন্ট্রোল সেন্টার</strong> চালু হবে। এখান থেকে ক্লাউড সার্ভার সেটিংসও পরিবর্তন করতে পারবেন।' +
+        '</div>' +
+        '<button id="btn-hid-admin-login" class="btn btn-coral" style="width:100%;margin-bottom:8px;">অ্যাপ অ্যাডমিন লগইনে যান</button>' +
+        '<button id="btn-hid-srv-cfg" class="btn btn-blue" style="width:100%;">ক্লাউড সার্ভার কনফিগ (GAS URL)</button>',
+        function() {
+          document.getElementById('btn-hid-admin-login').onclick = function() {
+            FS.UI.closeModal();
+            var ph = document.getElementById('au-phone');
+            if (ph) ph.focus();
+            FS.UI.toast('আপনার অ্যাডমিন নম্বর ও PIN দিয়ে লগইন করুন');
+          };
+          document.getElementById('btn-hid-srv-cfg').onclick = function() {
+            FS.UI.closeModal();
+            FS.Launcher.openServerConfigModal();
+          };
+        }
+      );
     },
 
     openServerConfigModal: function() {
@@ -242,25 +291,46 @@
       );
     },
 
-    renderLauncher: async function() {
+    renderLauncher: function(skipBgRefresh) {
       var session = FS.Auth.getSession();
       if (!session || !session.user) return FS.App.route();
       var el = document.getElementById('view-launcher');
 
-      // Silently refresh membership list, Super Admin status & global app config
-      var meRes = await FS.Api.call('me', {});
-      if (meRes.ok && Array.isArray(meRes.somities)) {
-        session.somities = meRes.somities;
-        if (meRes.is_app_admin !== undefined) session.is_app_admin = !!meRes.is_app_admin;
-        if (meRes.app_config) session.app_config = meRes.app_config;
-        FS.Auth.saveSession(session);
+      if (!skipBgRefresh) {
+        var prevSig = JSON.stringify({ s: session.somities || [], a: !!session.is_app_admin, c: session.app_config || {}, q: session.somity_quota || null });
+        FS.Api.call('me', {}).then(function(meRes) {
+          var latestS = FS.Auth.getSession();
+          if (!latestS || !latestS.user || !meRes || !meRes.ok || !Array.isArray(meRes.somities)) return;
+          latestS.somities = meRes.somities;
+          if (meRes.is_app_admin !== undefined) latestS.is_app_admin = !!meRes.is_app_admin;
+          if (meRes.app_config) latestS.app_config = meRes.app_config;
+          if (meRes.somity_quota) latestS.somity_quota = meRes.somity_quota;
+          FS.Auth.saveSession(latestS);
+          var nextSig = JSON.stringify({ s: latestS.somities || [], a: !!latestS.is_app_admin, c: latestS.app_config || {}, q: latestS.somity_quota || null });
+          if (nextSig !== prevSig && !FS.App.activeSomityId && !FS.App.inAppAdmin) {
+            FS.Launcher.renderLauncher(true);
+          } else if (FS.Updater && latestS.app_config && latestS.app_config.apk_update) {
+            FS.Updater.checkAndEnforce(latestS.app_config.apk_update);
+          }
+        });
       }
 
       var isSuperAdmin = FS.Auth.isAppAdmin();
       var appCfg = FS.Auth.getAppConfig();
       var fFlags = appCfg.feature_flags || {};
-      var canCreateSomity = isSuperAdmin || fFlags.allow_somity_create !== false;
       var list = session.somities || [];
+      var ownedLocal = list.filter(function(x) { return x.role === 'owner'; }).length;
+      var quota = session.somity_quota || {
+        owned: ownedLocal,
+        allowed: isSuperAdmin ? 9999 : 1,
+        remaining: isSuperAdmin ? 9999 : Math.max(0, 1 - ownedLocal),
+        can_create: isSuperAdmin || ownedLocal < 1,
+        pending_request: null,
+        last_rejected: null
+      };
+      var flagAllowsCreate = isSuperAdmin || fFlags.allow_somity_create !== false;
+      var canCreateDirect = flagAllowsCreate && (isSuperAdmin || quota.can_create);
+      var needsQuotaReq = flagAllowsCreate && !isSuperAdmin && !quota.can_create;
 
       var broadcastHtml = appCfg.broadcast_notice
         ? ('<div class="broadcast-strip"><strong>সিস্টেম নোটিশ: </strong>' + FS.esc(appCfg.broadcast_notice) + '</div>')
@@ -326,8 +396,14 @@
         apkHtml +
         superAdminBanner +
         '<div class="grid-2" style="margin-bottom:16px;">' +
-          (canCreateSomity ? '<button id="btn-create-somity" class="btn btn-coral">' + FSIcons.svg('plus', 18) + ' নতুন সমিতি খুলুন</button>' : '') +
-          '<button id="btn-join-code" class="btn btn-gold" ' + (canCreateSomity ? '' : 'style="grid-column:span 2;"') + '>' + FSIcons.svg('key', 18) + ' কোড দিয়ে যোগ দিন</button>' +
+          (canCreateDirect
+            ? '<button id="btn-create-somity" class="btn btn-coral">' + FSIcons.svg('plus', 18) + (!isSuperAdmin && quota.owned >= 1 ? ' নতুন সমিতি (অনুমোদিত)' : ' নতুন সমিতি খুলুন') + '</button>'
+            : (needsQuotaReq
+              ? (quota.pending_request
+                ? '<button id="btn-req-quota" class="btn btn-blue">আবেদন পেন্ডিং...</button>'
+                : '<button id="btn-req-quota" class="btn btn-blue">' + FSIcons.svg('plus', 16) + ' নতুন সমিতির অনুমতি</button>')
+              : '')) +
+          '<button id="btn-join-code" class="btn btn-gold" ' + (flagAllowsCreate ? '' : 'style="grid-column:span 2;"') + '>' + FSIcons.svg('key', 18) + ' কোড দিয়ে যোগ দিন</button>' +
         '</div>' +
         '<div class="row-between" style="margin:8px 0 10px;">' +
           '<span style="font-weight:700;color:var(--text-sub);">আমার সমিতিসমূহ (' + FS.toBn(list.length) + ')</span>' +
@@ -339,6 +415,7 @@
         c.onclick = function() { FS.App.openSomity(c.getAttribute('data-open-somity')); };
       });
       if (document.getElementById('btn-create-somity')) document.getElementById('btn-create-somity').onclick = FS.Launcher.openCreateWizard;
+      if (document.getElementById('btn-req-quota')) document.getElementById('btn-req-quota').onclick = function() { FS.Launcher.openQuotaRequestModal(quota); };
       if (document.getElementById('btn-open-sa')) document.getElementById('btn-open-sa').onclick = function() { FS.App.openAppAdmin(); };
       if (FS.Updater) FS.Updater.checkAndEnforce(apk);
       if (document.getElementById('btn-apk-dl')) document.getElementById('btn-apk-dl').onclick = function() {
@@ -364,6 +441,7 @@
         icon_data_url: '',
         start_month: FS.curPeriod(),
         initial_deposit_per_share: 0,
+        owner_shares: 1,
         installment_amount: 500,
         due_day: 10,
         late_fine: 50,
@@ -437,6 +515,11 @@
               '<div><label class="field-lbl">বিলম্ব জরিমানা (৳)</label><input id="cw-fine" type="number" class="neo-input" value="' + draft.late_fine + '" /></div>' +
               '<div><label class="field-lbl">সর্বোচ্চ ঋণ (সঞ্চয়ের কত গুণ)</label><input id="cw-loanx" type="number" class="neo-input" value="' + draft.max_loan_multiplier + '" /></div>' +
             '</div>' +
+            '<label class="field-lbl">অ্যাডমিন হিসেবে আপনার ভূমিকা</label>' +
+            '<select id="cw-owner-sh" class="neo-select">' +
+              '<option value="1" ' + (Number(draft.owner_shares) > 0 ? 'selected' : '') + '>আমি শেয়ারহোল্ডার সদস্য (১ শেয়ার — নিয়মিত কিস্তি দেব)</option>' +
+              '<option value="0" ' + (Number(draft.owner_shares) === 0 ? 'selected' : '') + '>শুধু ম্যানেজার / অ্যাডমিন (০ শেয়ার — কিস্তিমুক্ত)</option>' +
+            '</select>' +
             '<label class="field-lbl">ঐচ্ছিক মডিউল (সমিতির ধরন অনুযায়ী অন/অফ)</label>' +
             '<div class="neo-inset" style="display:flex;flex-direction:column;gap:10px;">' +
               modList.map(function(m) {
@@ -466,6 +549,7 @@
             draft.due_day = Math.max(1, Math.min(28, Number(document.getElementById('cw-due').value || 10)));
             draft.late_fine = Math.max(0, Number(document.getElementById('cw-fine').value || 50));
             draft.max_loan_multiplier = Math.max(1, Number(document.getElementById('cw-loanx').value || 3));
+            draft.owner_shares = Number(document.getElementById('cw-owner-sh').value) === 0 ? 0 : 1;
           }
         } else {
           root.innerHTML = stepsBar +
@@ -495,6 +579,7 @@
               start_month: draft.start_month,
               initial_deposit_per_share: draft.initial_deposit_per_share,
               installment_amount: draft.installment_amount,
+              owner_shares: draft.owner_shares,
               due_day: draft.due_day,
               late_fine: draft.late_fine,
               max_loan_multiplier: draft.max_loan_multiplier,
@@ -506,6 +591,7 @@
             if (!res.ok) return FS.UI.toast(res.error || 'সমিতি তৈরি করতে ব্যর্থ');
             var s = FS.Auth.getSession();
             s.somities = res.somities || s.somities;
+            if (res.somity_quota) s.somity_quota = res.somity_quota;
             FS.Auth.saveSession(s);
             FS.UI.closeModal();
             FS.UI.toast('সমিতি চালু হয়েছে! ইনভাইট কোড: ' + res.somity.invite_code);
@@ -517,6 +603,55 @@
       FS.UI.openModal('নতুন সমিতি তৈরি করুন', '<div id="cw-wizard-root"></div>', function() {
         renderWizardBody(document.getElementById('cw-wizard-root'));
       });
+    },
+
+    openQuotaRequestModal: function(quota) {
+      var q = quota || {};
+      if (q.pending_request) {
+        FS.UI.openModal('সমিতি খোলার আবেদন (পেন্ডিং)',
+          '<div class="neo-inset" style="margin-bottom:10px;">' +
+            '<div class="row-between"><strong>স্ট্যাটাস</strong><span class="badge badge-blue">অ্যাপ অ্যাডমিন অনুমোদনের অপেক্ষায়</span></div>' +
+            '<div class="muted" style="margin-top:6px;">আপনার কারণ: ' + FS.esc(q.pending_request.reason || '-') + '</div>' +
+            '<div class="muted" style="margin-top:4px;">আবেদনের তারিখ: ' + FS.formatDateBn(q.pending_request.created_at) + '</div>' +
+          '</div>' +
+          '<div class="muted">অ্যাপ অ্যাডমিন অনুমোদন দিলেই আপনার লঞ্চারে নতুন সমিতি খোলার বাটন স্বয়ংক্রিয়ভাবে চালু হয়ে যাবে।</div>'
+        );
+        return;
+      }
+
+      var rejHtml = q.last_rejected
+        ? ('<div class="neo-inset" style="margin-bottom:10px;border-left:4px solid var(--accent);font-size:12px;">' +
+            '<strong>আগের আবেদন বাতিল হয়েছে</strong>' +
+            '<div class="muted" style="margin-top:3px;">অ্যাডমিন নোট: ' + FS.esc(q.last_rejected.admin_note || 'বাতিল করা হয়েছিল') + '</div>' +
+            '<div class="muted">আপনি চাইলে নিচে সঠিক কারণ লিখে পুনরায় আবেদন করতে পারবেন।</div>' +
+          '</div>')
+        : '';
+
+      FS.UI.openModal('নতুন সমিতি খোলার অনুমতি আবেদন',
+        '<div class="neo-inset muted" style="margin-bottom:10px;font-size:12.5px;">' +
+          'প্রতিটি সাধারণ অ্যাকাউন্ট থেকে বিনা অনুমতিতে ১টি সমিতি খোলা যায়। আপনি ইতিমধ্যেই <strong>' + FS.toBn(q.owned || 1) + 'টি</strong> সমিতি পরিচালনা করছেন। আরেকটি নতুন সমিতি খুলতে অ্যাপ অ্যাডমিনের অনুমতি নিন।' +
+        '</div>' +
+        rejHtml +
+        '<label class="field-lbl">কেন নতুন আরেকটি সমিতি খুলতে চান? *</label>' +
+        '<textarea id="qta-reason" class="neo-textarea" rows="3" placeholder="যেমন: আমাদের নতুন শাখা / বাজার কমিটির জন্য আলাদা সমিতি খুলব"></textarea>' +
+        '<button id="btn-qta-send" class="btn btn-coral" style="width:100%;margin-top:14px;">অ্যাপ অ্যাডমিনের কাছে আবেদন পাঠান</button>',
+        function() {
+          document.getElementById('btn-qta-send').onclick = async function() {
+            var reason = document.getElementById('qta-reason').value.trim();
+            if (reason.length < 4) return FS.UI.toast('কমপক্ষে ৪ অক্ষরে সংক্ষিপ্ত কারণ লিখুন');
+            var b = document.getElementById('btn-qta-send');
+            b.disabled = true; b.textContent = 'পাঠানো হচ্ছে...';
+            var res = await FS.Api.call('somity_quota_request', { reason: reason });
+            b.disabled = false; b.textContent = 'অ্যাপ অ্যাডমিনের কাছে আবেদন পাঠান';
+            if (!res.ok) return FS.UI.toast(res.error || 'আবেদন পাঠাতে ব্যর্থ');
+            var s = FS.Auth.getSession();
+            if (s && res.somity_quota) { s.somity_quota = res.somity_quota; FS.Auth.saveSession(s); }
+            FS.UI.closeModal();
+            FS.UI.toast(res.message || 'আবেদন পাঠানো হয়েছে ✓');
+            FS.Launcher.renderLauncher(true);
+          };
+        }
+      );
     },
 
     openJoinModal: function() {

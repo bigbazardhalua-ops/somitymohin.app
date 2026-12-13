@@ -24,7 +24,7 @@
     },
     isAppAdmin: function() {
       var s = FS.Auth.getSession();
-      return !!(s && s.user && s.is_app_admin === true && FS.normalizePhone(s.user.phone) === FS.SUPER_ADMIN_PHONE);
+      return !!(s && s.user && s.is_app_admin === true);
     },
     getAppConfig: function() {
       var s = FS.Auth.getSession();
@@ -43,7 +43,7 @@
         global.FriendsBridge.saveUserSession('', '');
       }
     },
-    register: async function(name, phone, pin, recovery) {
+    register: async function(name, phone, pin, recovery, inviteCode) {
       var ph = FS.normalizePhone(phone);
       var pinHash = await FS.Auth.hashPin(ph, pin);
       var res = await FS.Api.call('register', {
@@ -51,13 +51,15 @@
         phone: ph,
         pin: String(pin || '').trim(),
         pin_hash: pinHash,
-        recovery_answer: String(recovery || '').trim()
+        recovery_answer: String(recovery || '').trim(),
+        invite_code: String(inviteCode || '').trim().toUpperCase()
       });
       if (res.ok) {
         FS.Auth.saveSession({
           user: res.user,
           is_app_admin: !!res.is_app_admin,
           app_config: res.app_config || {},
+          somity_quota: res.somity_quota || null,
           session_token: res.session_token,
           offline_pin_hash: pinHash,
           somities: res.somities || [],
@@ -75,6 +77,7 @@
           user: res.user,
           is_app_admin: !!res.is_app_admin,
           app_config: res.app_config || {},
+          somity_quota: res.somity_quota || null,
           session_token: res.session_token,
           offline_pin_hash: pinHash,
           somities: res.somities || [],

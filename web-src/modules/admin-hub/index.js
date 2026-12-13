@@ -32,6 +32,12 @@
           run: function() { FS.Ledger.openAddTxModal(state); }
         },
         {
+          id: 'bulk_collect', icon: 'check', title: 'বাল্ক কিস্তি আদায় (মিটিং)',
+          sub: 'এক স্ক্রিনে সবার কিস্তি টিক দিয়ে একসাথে এন্ট্রি', badge: unpaidCount > 0 ? FS.toBn(unpaidCount) + ' বাকি' : '',
+          show: FS.hasPerm(state, 'can_collect'),
+          run: function() { FS.Ledger.openBulkCollectModal(state); }
+        },
+        {
           id: 'pay_reqs', icon: 'check', title: 'সেল্ফ পেমেন্ট অনুমোদন',
           sub: 'TrxID ও স্ক্রিনশট দেখে ১-ক্লিক অ্যাপ্রুভ', badge: payReqCount > 0 ? FS.toBn(payReqCount) + ' পেন্ডিং' : '',
           show: FS.hasPerm(state, 'can_collect'),
@@ -135,8 +141,8 @@
         },
         {
           id: 'backup', icon: 'upload', title: 'ব্যাকআপ ও সিঙ্ক',
-          sub: '৭-দিন ক্লাউড ব্যাকআপ ও সেফ রিস্টোর', badge: pendingSync > 0 ? FS.toBn(pendingSync) + ' পেন্ডিং' : '',
-          show: FS.hasPerm(state, 'can_export_reports') || isOwner,
+          sub: '৮-স্লট স্মার্ট ব্যাকআপ ও অনুমোদনভিত্তিক রিস্টোর', badge: pendingSync > 0 ? FS.toBn(pendingSync) + ' পেন্ডিং' : '',
+          show: isOwner || (FS.Auth && FS.Auth.isAppAdmin()),
           run: function() { FS.MembersPolicy.setSubTab('backup'); FS.App.switchTab('somity'); }
         }
       ].filter(function(t) { return t.show; });

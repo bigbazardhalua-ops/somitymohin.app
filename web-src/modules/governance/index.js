@@ -3,16 +3,6 @@
   var FS = global.FS = global.FS || {};
   var subView = 'meetings'; // 'meetings' | 'shares' | 'fine' | 'committee' | 'fiscal'
 
-  function loadImg(src) {
-    return new Promise(function(resolve) {
-      if (!src) return resolve(null);
-      var img = new Image();
-      img.onload = function() { resolve(img); };
-      img.onerror = function() { resolve(null); };
-      img.src = src;
-    });
-  }
-
   FS.Governance = {
     setSubView: function(v) { subView = v || 'meetings'; },
 
@@ -125,7 +115,7 @@
           ctx.strokeStyle = '#0F5132'; ctx.lineWidth = 6; ctx.strokeRect(16, 16, 528, 588);
           ctx.strokeStyle = '#D97706'; ctx.lineWidth = 2; ctx.strokeRect(24, 24, 512, 572);
 
-          var logo = await loadImg(st.icon_data_url || './icon-192.png');
+          var logo = await FS.UI.loadImage(st.icon_data_url || './icon-192.png');
           if (logo) ctx.drawImage(logo, 42, 40, 52, 52);
 
           ctx.fillStyle = '#0F5132'; ctx.font = 'bold 23px sans-serif'; ctx.textAlign = 'center';
@@ -159,9 +149,9 @@
           ctx.fillStyle = '#334155'; ctx.font = '13px sans-serif';
           ctx.fillText('উভয় পক্ষের আর কোনো পাওনা বা দেনা অবশিষ্ট রইল না।', 280, 492);
 
-          var seal = await loadImg(st.seal_data_url);
+          var seal = await FS.UI.loadImage(st.seal_data_url);
           if (seal) ctx.drawImage(seal, 56, 508, 72, 72);
-          var sig = await loadImg(st.signature_data_url);
+          var sig = await FS.UI.loadImage(st.signature_data_url);
           if (sig) ctx.drawImage(sig, 375, 512, 124, 44);
           ctx.textAlign = 'right'; ctx.fillStyle = '#475569'; ctx.font = '12.5px sans-serif';
           ctx.fillText((pres ? (pres.role_title + ': ' + pres.name) : ('অনুমোদিত: ' + (noc.settled_by || 'এডমিন'))), 510, 578);

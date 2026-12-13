@@ -22,16 +22,6 @@
     };
   }
 
-  function loadImg(src) {
-    return new Promise(function(resolve) {
-      if (!src) return resolve(null);
-      var img = new Image();
-      img.onload = function() { resolve(img); };
-      img.onerror = function() { resolve(null); };
-      img.src = src;
-    });
-  }
-
   FS.KycIdCard = {
     parseKyc: parseKyc,
 
@@ -179,7 +169,7 @@
           ctx.strokeRect(20, 26, 580, 344);
 
           // Somity Logo + Header
-          var logo = await loadImg(st.icon_data_url || './icon-192.png');
+          var logo = await FS.UI.loadImage(st.icon_data_url || './icon-192.png');
           if (logo) ctx.drawImage(logo, 38, 40, 56, 56);
 
           ctx.fillStyle = '#FFFFFF';
@@ -193,7 +183,7 @@
           // Member Photo Box
           ctx.fillStyle = '#E2E8F0';
           ctx.fillRect(40, 118, 128, 148);
-          var photo = await loadImg(m.photo_url);
+          var photo = await FS.UI.loadImage(m.photo_url);
           if (photo) {
             ctx.drawImage(photo, 40, 118, 128, 148);
           } else {
@@ -228,9 +218,9 @@
           });
 
           // Official Seal & Signature Footer
-          var seal = await loadImg(st.seal_data_url);
+          var seal = await FS.UI.loadImage(st.seal_data_url);
           if (seal) ctx.drawImage(seal, 44, 286, 68, 68);
-          var sig = await loadImg(st.signature_data_url);
+          var sig = await FS.UI.loadImage(st.signature_data_url);
           if (sig) ctx.drawImage(sig, 430, 290, 130, 46);
 
           ctx.fillStyle = '#D1FAE5';

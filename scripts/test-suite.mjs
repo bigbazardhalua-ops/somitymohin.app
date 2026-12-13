@@ -91,6 +91,7 @@ async function run() {
   const sandbox = {
     console, Date, Math, JSON, Array, Object, String, Number, Boolean, RegExp, Promise, Uint8Array, btoa, atob, encodeURIComponent, decodeURIComponent, escape, unescape, setTimeout, clearTimeout, setInterval, clearInterval,
     localStorage: mockLocalStorage,
+    __FS_TEST_SA_PHONE__: '01820906716',
     navigator: { onLine: true },
     location: { protocol: 'file:' },
     addEventListener: () => {},
@@ -151,13 +152,15 @@ async function run() {
   assert(calcA.doubleEntryOk && calcA.doubleEntryDiff === 0, 'Auto Double-Entry balances to exact 0 diff');
   assert(calcA.wallets.bkash === 1000 && calcA.wallets.cash === -200, '4-Wallet math exact');
 
-  // 4.4 Backup & Safe Pre-Restore Snapshot Test
+  // 4.4 v1.8.0 8-Slot Smart Backup & Approval-Gated Restore Security Check
   const bk1 = await FS.Api.call('backup_create', { somity_id: sidA });
-  assert(bk1.ok && bk1.file_id, 'Backup created');
-  const rst1 = await FS.Api.call('backup_restore', { somity_id: sidA, file_id: bk1.file_id });
-  assert(rst1.ok, 'Owner safe restore succeeded');
-  const bkList = await FS.Api.call('backup_list', { somity_id: sidA });
-  assert(bkList.backups.some(b => b.name.startsWith('pre_restore_safety_')), 'Pre-restore safety copy persisted');
+  assert(bk1.ok && bk1.file_id && bk1.file_name.startsWith('bk_h'), 'Smart 8-slot backup created');
+  const badDirectRst = await FS.Api.call('backup_restore', { somity_id: sidA, file_id: bk1.file_id });
+  assert(!badDirectRst.ok && badDirectRst.code === 'FORBIDDEN', 'Owner blocked from direct overwrite restore (must request App Admin)');
+  const rstReq1 = await FS.Api.call('backup_restore_request', { somity_id: sidA, file_id: bk1.file_id, reason: 'টেস্ট রিস্টোর আবেদন' });
+  assert(rstReq1.ok && rstReq1.status === 'pending', 'Owner restore request queued as pending');
+  const rstSt1 = await FS.Api.call('backup_restore_status', { somity_id: sidA });
+  assert(rstSt1.ok && rstSt1.restore_request && rstSt1.restore_request.status === 'pending', 'Owner sees pending restore status');
 
   // 4.5 Register User B -> Shadow Auto-Link + RBAC + Cross-Tenant Isolation Test
   await FS.Auth.logout();
@@ -411,6 +414,8 @@ async function run() {
   assert(mainJava.includes('onPermissionRequest') && mainJava.includes('RESOURCE_AUDIO_CAPTURE'), 'MainActivity grants WebView audio capture for appassets origin');
 
   // 10.5 Start Month & Initial Deposit Engine (Somity Creation + SmartPay Shortfall & Paid-Through Range)
+  await FS.Auth.logout();
+  await FS.Auth.register('ইউজার সি', '01711000003', '1234', 'সিলেট');
   const somC = await FS.Api.call('somity_create', {
     name: 'টেস্ট প্রাথমিক সমিতি', start_month: '2026-10', initial_deposit_per_share: 5000, installment_amount: 1000
   });
@@ -429,11 +434,11 @@ async function run() {
   // === SECTION 11: v1.7.0 Mandatory Force-Update Lock, In-App Direct APK Downloader & Private-Repo Auto-Release ===
   // 11.1 Version comparison & Optional vs Mandatory Updater logic
   assert(!FS.Updater.isUpdateAvailable({ latest_version: FS.APP_VERSION }), 'Same version does not trigger update');
-  assert(FS.Updater.isUpdateAvailable({ latest_version: '1.8.0' }), 'Newer version triggers update availability');
-  assert(!FS.Updater.isMandatory({ latest_version: '1.8.0', update_mode: 'optional', download_url: 'https://example.com/a.apk' }), 'Optional update does not force-lock');
-  assert(!FS.Updater.isMandatory({ latest_version: '1.8.0', update_mode: 'mandatory', download_url: '' }), 'Mandatory lock safely skipped without valid HTTPS download_url');
-  assert(FS.Updater.isMandatory({ latest_version: '1.8.0', update_mode: 'mandatory', download_url: 'https://drive.usercontent.google.com/download?id=abc&export=download&confirm=t' }), 'Mandatory update activates force-lock when valid HTTPS URL exists');
-  assert(FS.Updater.isMandatory({ latest_version: '1.8.0', min_version: '1.7.5', update_mode: 'optional', download_url: 'https://example.com/a.apk' }), 'Version below min_version triggers mandatory lock');
+  assert(FS.Updater.isUpdateAvailable({ latest_version: '99.0.0' }), 'Newer version triggers update availability');
+  assert(!FS.Updater.isMandatory({ latest_version: '99.0.0', update_mode: 'optional', download_url: 'https://example.com/a.apk' }), 'Optional update does not force-lock');
+  assert(!FS.Updater.isMandatory({ latest_version: '99.0.0', update_mode: 'mandatory', download_url: '' }), 'Mandatory lock safely skipped without valid HTTPS download_url');
+  assert(FS.Updater.isMandatory({ latest_version: '99.0.0', update_mode: 'mandatory', download_url: 'https://drive.usercontent.google.com/download?id=abc&export=download&confirm=t' }), 'Mandatory update activates force-lock when valid HTTPS URL exists');
+  assert(FS.Updater.isMandatory({ latest_version: '99.0.0', min_version: '98.0.0', update_mode: 'optional', download_url: 'https://example.com/a.apk' }), 'Version below min_version triggers mandatory lock');
 
   // 11.2 Android Native Direct Installer & Manifest Checks
   assert(manifestTxt.includes('REQUEST_INSTALL_PACKAGES'), 'AndroidManifest declares REQUEST_INSTALL_PACKAGES');
@@ -446,7 +451,228 @@ async function run() {
   const saGas = fs.readFileSync('gas/SuperAdminService.gs', 'utf8');
   assert(saGas.includes('handleCiPublishApk_') && saGas.includes('ScriptApp.getScriptId()'), 'GAS ci_publish_apk strictly verifies private ScriptApp.getScriptId()');
 
-  console.log(`✅ ALL ${passed}/${passed} v1.7.0 TESTS PASSED (In-App APK Downloader + Mandatory Force-Update + Private-Repo 1-Click Auto-Release).`);
+  // === SECTION 12: v1.8.0 Speed, IndexedDB Storage, 8-Slot Backup/Approval Restore, Role Privacy & Drive HTML Bypass ===
+  // 12.1 App Super Admin approves Owner A's pending restore request -> Pre-restore safety copy created!
+  await FS.Auth.logout();
+  await FS.Auth.login('01820906716', '9999');
+  const saOvV8 = await FS.Api.call('admin_overview', {});
+  assert(saOvV8.ok && saOvV8.stats.pending_restores >= 1, 'Super Admin sees pending restore request in Control Center');
+  const okRstRev = await FS.Api.call('admin_restore_review', { req_id: rstReq1.req_id, decision: 'approve', admin_note: 'যাচাইকৃত ও অনুমোদিত' });
+  assert(okRstRev.ok && okRstRev.status === 'approved', 'Super Admin approved & executed somity restore');
+  const bkListSa = await FS.Api.call('backup_list', { somity_id: sidA });
+  assert(bkListSa.ok && bkListSa.backups.some(b => b.name.startsWith('pre_restore_safety_')), 'Pre-restore safety copy persisted on approved restore');
+
+  // 12.2 Member Privacy & RBAC Filtering (Regular Member B CANNOT see others' KYC, audit, bank txns, or backups!)
+  await FS.Auth.logout();
+  await FS.Auth.login('01711000002', '5678'); // Member B in Somity A
+  const pullMemB = await FS.Api.call('sync_pull', { somity_id: sidA, since_ts: 0 });
+  assert(pullMemB.ok && pullMemB.audit.length === 0, 'Regular member receives empty audit log');
+  assert(pullMemB.bank_accounts.length === 0 && pullMemB.bank_txns.length === 0, 'Regular member cannot read internal bank accounts/txns');
+  const ownerRowFromB = pullMemB.members.find(m => m.role === 'owner');
+  assert(ownerRowFromB && ownerRowFromB.kyc_json === '{}' && ownerRowFromB.nominee_json === '{}', 'Other members KYC & nominee stripped for regular member');
+  const badBkB = await FS.Api.call('backup_list', { somity_id: sidA });
+  assert(!badBkB.ok, 'Regular member blocked from backup_list');
+
+  // 12.3 Storage, Cleanup & Drive HTML Bypass Static Verification
+  const storeSrc = fs.readFileSync('web-src/core/tenant-store.js', 'utf8');
+  assert(storeSrc.includes('hydrateFromIDB') && storeSrc.includes('safeLsSet'), 'TenantStore uses IndexedDB hydration + quota-safe localStorage guard');
+  const appLockSrc = fs.readFileSync('web-src/core/app-lock.js', 'utf8');
+  assert(appLockSrc.includes('if (guardBound) return;'), 'AppLock prevents duplicate visibilitychange listeners');
+  const mpSrcV8 = fs.readFileSync('web-src/modules/members-policy/index.js', 'utf8');
+  assert(!mpSrcV8.includes('function renderBackupPreview') && mpSrcV8.includes('canBackup'), 'Dead backup preview removed & Backup tab hidden from regular members');
+  assert(mainJava.includes('parseDriveConfirmUrl') && mainJava.includes('pending_apk_path'), 'MainActivity implements Google Drive HTML confirm auto-bypass & permission-restart resume');
+  const saBkGas = fs.readFileSync('gas/BackupService.gs', 'utf8');
+  assert(saBkGas.includes('Payment_Channels') && saBkGas.includes('Governance_Records') && saBkGas.includes('pruneSmartBackupSlots_'), 'BackupService restores all 17 tabs & enforces 8-slot smart pruning');
+
+  // === SECTION 13: v1.9.0 User-Friendly UI, Dual-Role Admin-Member, 0-Share Manager Mode, Bulk Collect & Self Profile ===
+  // 13.1 Regular Member B updates own profile (area) via member_self_profile_save (still logged in as Member B!)
+  const selfProfRes = await FS.Api.call('member_self_profile_save', { somity_id: sidA, area: 'নতুন বাজার এলাকা' });
+  assert(selfProfRes.ok && selfProfRes.area === 'নতুন বাজার এলাকা', 'Regular member updated own area via member_self_profile_save');
+  const pullAfterProf = await FS.Api.call('sync_pull', { somity_id: sidA, since_ts: 0 });
+  const memBAfter = pullAfterProf.members.find(m => m.user_id === regB.user.user_id);
+  assert(memBAfter && memBAfter.area === 'নতুন বাজার এলাকা' && memBAfter.role === 'member', 'Self profile updates area without escalating role or altering locked fields');
+
+  // 13.2 0-Share Manager Mode (Non-Shareholder Admin NEVER marked as defaulter!)
+  await FS.Auth.logout();
+  await FS.Auth.register('ম্যানেজার ডি', '01711000004', '1234', 'খুলনা');
+  const somMgr = await FS.Api.call('somity_create', { name: 'ম্যানেজার টেস্ট সমিতি', installment_amount: 1000, owner_shares: 0 });
+  assert(somMgr.ok, '0-Share Manager Somity created');
+  const pullMgr = await FS.Api.call('sync_pull', { somity_id: somMgr.somity.somity_id, since_ts: 0 });
+  const mgrOwner = pullMgr.members[0];
+  assert(Number(mgrOwner.shares) === 0, 'Manager Owner has 0 shares');
+  const mgrCalc = FS.LedgerCalc.compute(pullMgr);
+  assert(mgrCalc.expectedMonthly === 0 && mgrCalc.defaulters.length === 0, '0-share manager excluded from expected monthly & defaulters');
+  const mgrSp = FS.SmartPay.computeMemberStatus(pullMgr, mgrOwner);
+  assert(mgrSp.isManagerOnly === true && mgrSp.dueAmount === 0, 'SmartPay marks 0-share admin as manager-only with 0 due');
+
+  // 13.3 Bulk Meeting Collection via FS.Sync.enqueueBatch (atomic multi-member installment push)
+  const shMem1 = await FS.Api.call('member_add_shadow', { somity_id: somMgr.somity.somity_id, name: 'সদস্য ১', phone: '01722000001', shares: 1 });
+  const shMem2 = await FS.Api.call('member_add_shadow', { somity_id: somMgr.somity.somity_id, name: 'সদস্য ২', phone: '01722000002', shares: 2 });
+  assert(shMem1.ok && shMem2.ok, 'Added 2 shareholder members for bulk test');
+  const bulkRes = await FS.Sync.enqueueBatch(somMgr.somity.somity_id, [
+    { kind: 'ledger_add', payload: { type: 'installment', member_id: shMem1.member_id, amount: 1000, account_type: 'cash', period: FS.curPeriod() } },
+    { kind: 'ledger_add', payload: { type: 'installment', member_id: shMem2.member_id, amount: 2000, account_type: 'cash', period: FS.curPeriod() } }
+  ]);
+  assert(bulkRes.ok && bulkRes.state.ledger.length === 2, 'Bulk Meeting Collection saved 2 installments atomically');
+  const bulkCalc = FS.LedgerCalc.compute(bulkRes.state);
+  assert(bulkCalc.collectionPct === 100 && bulkCalc.defaulters.length === 0 && bulkCalc.doubleEntryOk, 'Bulk collection hits 100% with exact double-entry');
+
+  // 13.4 Static verification of Dual-Role Home Card, Clean 2-Tab Member Ledger, Passbook PDF/WA & Safety Confirmations
+  const homeV9 = fs.readFileSync('web-src/modules/somity-home/index.js', 'utf8');
+  assert(homeV9.includes('আমার সদস্য পোর্টাল') && homeV9.includes('qa-bulk-collect'), 'Home shows Dual-Role Member Status card + Bulk Collect button');
+  const lgV9 = fs.readFileSync('web-src/modules/ledger/index.js', 'utf8');
+  assert(lgV9.includes('renderMemberOwnPassbook') && lgV9.includes('openBulkCollectModal') && lgV9.includes('FS.UI.confirmModal'), 'Ledger provides 2-tab member view, bulk modal & safety confirmations');
+  const mpV9 = fs.readFileSync('web-src/modules/members-policy/index.js', 'utf8');
+  assert(mpV9.includes('openSelfProfileModal') && mpV9.includes('pb-pdf') && mpV9.includes('FS.UI.confirmModal'), 'Members module includes Self Profile edit, Passbook PDF/WA & confirmations');
+
+  // === SECTION 14: v2.0.0 Zero-PII Client, Production Strip Architecture, Bloat Cleaner & AI Handoff ===
+  // 14.1 Zero-PII verification in web-src/core/config.js & auth-session.js
+  const cfgSrcV20 = fs.readFileSync('web-src/core/config.js', 'utf8');
+  assert(!cfgSrcV20.includes('01820906716') && !cfgSrcV20.includes('SUPER_ADMIN_PHONE'), 'Zero-PII: config.js contains no personal Super Admin phone');
+  const authSrcV20 = fs.readFileSync('web-src/core/auth-session.js', 'utf8');
+  assert(!authSrcV20.includes('SUPER_ADMIN_PHONE'), 'Zero-PII: auth-session.js relies strictly on server is_app_admin flag');
+
+  // 14.2 Lean api-client.js separated from dev-only local-simulator.js
+  const apiClientV20 = fs.readFileSync('web-src/core/api-client.js', 'utf8');
+  assert(apiClientV20.length < 4000 && !apiClientV20.includes('local_cloud_db'), 'Production api-client.js is lean (<4KB) with zero embedded test mock');
+  assert(fs.existsSync('web-src/core/local-simulator.js'), 'Offline E2E simulator cleanly isolated in core/local-simulator.js');
+
+  // 14.3 Unused 285KB icon-512.png removed from APK assets + Handoff files exist
+  assert(!fs.existsSync('app/src/main/assets/icon-512.png'), 'Unused 285KB icon-512.png removed from APK assets');
+  assert(fs.existsSync('scripts/gen-handoff.mjs') && fs.existsSync('AI_HANDOFF.md') && fs.existsSync('PROJECT_MANIFEST.json'), 'AI_HANDOFF.md, PROJECT_MANIFEST.json & auto-generator present');
+  const handoffTxt = fs.readFileSync('AI_HANDOFF.md', 'utf8');
+  assert(!handoffTxt.includes('01820906716') && handoffTxt.includes('com.somitymohin.app'), 'AI_HANDOFF.md is Zero-PII and complete');
+
+  // === SECTION 15: v2.0.1 APK Anti-Clone Signature Lock, Debug Lock, R8 & Build-Time Obfuscation ===
+  const gradleV21 = fs.readFileSync('app/build.gradle', 'utf8');
+  assert(gradleV21.includes('buildConfig true') && gradleV21.includes('EXPECTED_CERT_SHA256') && gradleV21.includes('DEFAULT_API_URL'), 'Gradle injects EXPECTED_CERT_SHA256 & DEFAULT_API_URL via BuildConfig');
+  assert(mainJava.includes('verifyAppIntegrity') && mainJava.includes('BuildConfig.EXPECTED_CERT_SHA256') && mainJava.includes('GET_SIGNING_CERTIFICATES'), 'MainActivity enforces Release SHA-256 signature & package lock');
+  assert(mainJava.includes('setWebContentsDebuggingEnabled(BuildConfig.DEBUG)'), 'MainActivity disables WebView debugging in Release APK');
+  const bswV21 = fs.readFileSync(`${javaDir}/BootSyncWorker.java`, 'utf8');
+  assert(bswV21.includes('BuildConfig.DEFAULT_API_URL') && bswV21.includes('com.somitymohin.app'), 'BootSyncWorker uses BuildConfig.DEFAULT_API_URL & package verification');
+  const pgV21 = fs.readFileSync('app/proguard-rules.pro', 'utf8');
+  assert(pgV21.includes('-assumenosideeffects class android.util.Log') && pgV21.includes('-repackageclasses'), 'ProGuard/R8 strips release logs & enables repackaging');
+  assert(fs.existsSync('scripts/harden-prod-bundle.mjs'), 'Build-time JS obfuscation & URL encoding script present');
+  const wfDriveV21 = fs.readFileSync('.github/workflows/build-from-drive.yml', 'utf8');
+  assert(wfDriveV21.includes('keytool -list -v') && wfDriveV21.includes('harden-prod-bundle.mjs') && wfDriveV21.includes('-PEXPECTED_CERT_SHA256'), 'CI workflow extracts keystore SHA-256 pin & obfuscates prod bundle after clean repo sync');
+
+  // === SECTION 16: v2.0.2 Registration Invite Code, 1-Somity Quota Approval (Re-Apply on Reject) & Smart Back Button ===
+  // 16.1 Optional Invite Code during Registration (auto-sends join request without blocking registration)
+  const inviteCodeA = createA.somity.invite_code;
+  await FS.Auth.logout();
+  const regInvValid = await FS.Auth.register('নতুন সদস্য ই', '01711000005', '1234', 'রাজশাহী', inviteCodeA);
+  assert(regInvValid.ok && regInvValid.invite_join && regInvValid.invite_join.ok, 'Registration with valid invite code auto-submits join request');
+  await FS.Auth.logout();
+  const regInvBad = await FS.Auth.register('নতুন সদস্য এফ', '01711000006', '1234', 'বরিশাল', 'FS-0000');
+  assert(regInvBad.ok && regInvBad.invite_join && !regInvBad.invite_join.ok, 'Registration with wrong invite code still creates account gracefully');
+
+  // 16.2 Verify Owner A sees the auto-submitted join request from Registration Invite Code
+  await FS.Auth.logout();
+  const logA16 = await FS.Auth.login('01711000001', '1234');
+  assert(logA16.ok && logA16.somity_quota && logA16.somity_quota.owned === 1 && logA16.somity_quota.can_create === false, 'Owner A has 1 somity and quota blocks direct 2nd creation');
+  const pullA16 = await FS.Api.call('sync_pull', { somity_id: sidA, since_ts: 0 });
+  assert(pullA16.join_requests.some(jr => jr.phone === '01711000005'), 'Join request from signup invite code appears in Owner A pending queue');
+
+  // 16.3 Server blocks 2nd somity creation -> Quota Request -> Reject -> Re-Apply -> Approve -> 2nd Somity Created -> Re-Locked!
+  const blockedSom = await FS.Api.call('somity_create', { name: 'অবৈধ ২য় সমিতি', installment_amount: 500 });
+  assert(!blockedSom.ok && blockedSom.code === 'QUOTA_LIMIT', 'Server strictly blocks 2nd somity without App Admin quota approval');
+
+  const qReq1 = await FS.Api.call('somity_quota_request', { reason: 'নতুন বাজার শাখার জন্য ২য় সমিতি' });
+  assert(qReq1.ok && qReq1.status === 'pending' && qReq1.somity_quota.pending_request, 'Owner A submitted quota request');
+  const dupQReq = await FS.Api.call('somity_quota_request', { reason: 'ডুপ্লিকেট আবেদন' });
+  assert(!dupQReq.ok, 'Duplicate pending quota request blocked');
+
+  // Super Admin rejects 1st quota request -> User MUST be allowed to re-apply!
+  await FS.Auth.logout();
+  await FS.Auth.login('01820906716', '9999');
+  const saOvQ = await FS.Api.call('admin_overview', {});
+  assert(saOvQ.ok && saOvQ.stats.pending_quotas >= 1, 'Super Admin sees pending quota request');
+  const rejQ = await FS.Api.call('admin_quota_review', { req_id: qReq1.req_id, decision: 'reject', admin_note: 'বিস্তারিত কারণ দিন' });
+  assert(rejQ.ok && rejQ.status === 'rejected', 'Super Admin rejected 1st quota request');
+
+  // Owner A re-applies after rejection -> succeeds!
+  await FS.Auth.logout();
+  const logARe = await FS.Auth.login('01711000001', '1234');
+  assert(logARe.somity_quota.last_rejected && !logARe.somity_quota.pending_request, 'Rejected status visible and re-apply unlocked');
+  const qReq2 = await FS.Api.call('somity_quota_request', { reason: 'উত্তরপাড়া শাখার ৫০ জন সদস্যের জন্য আলাদা সমিতি' });
+  assert(qReq2.ok && qReq2.status === 'pending', 'User can re-apply cleanly after rejection');
+
+  // Super Admin approves 2nd quota request -> Owner A creates 2nd somity -> then locks again!
+  await FS.Auth.logout();
+  await FS.Auth.login('01820906716', '9999');
+  const appQ = await FS.Api.call('admin_quota_review', { req_id: qReq2.req_id, decision: 'approve' });
+  assert(appQ.ok && appQ.status === 'approved', 'Super Admin approved +1 somity quota slot');
+
+  await FS.Auth.logout();
+  await FS.Auth.login('01711000001', '1234');
+  const somA2 = await FS.Api.call('somity_create', { name: 'অনুমোদিত ২য় সমিতি', installment_amount: 500 });
+  assert(somA2.ok && somA2.somity_quota && somA2.somity_quota.owned === 2 && somA2.somity_quota.can_create === false, '2nd somity created after approval and 3rd creation automatically re-locks');
+  const blockedSom3 = await FS.Api.call('somity_create', { name: 'অবৈধ ৩য় সমিতি', installment_amount: 500 });
+  assert(!blockedSom3.ok && blockedSom3.code === 'QUOTA_LIMIT', '3rd somity blocked again until next approval');
+
+  // 16.4 Smart Back Button Navigation Verification (Native OnBackPressedCallback + exitApp + JS State Machine)
+  assert(mainJava.includes('OnBackPressedCallback') && mainJava.includes('window.onAndroidBackPress') && mainJava.includes('public void exitApp()'), 'MainActivity delegates hardware back via OnBackPressedCallback & exposes exitApp()');
+  const rtSrcV22 = fs.readFileSync('web-src/entries/runtime.entry.js', 'utf8');
+  assert(rtSrcV22.includes('FS.App.handleBackPress') && rtSrcV22.includes('আবার ব্যাক চাপলে অ্যাপ বন্ধ হবে'), 'Runtime implements smart back navigation & double-back exit guard');
+  FS.App.inAppAdmin = false;
+  FS.App.activeSomityId = sidA;
+  FS.App.activeTab = 'ledger';
+  assert(FS.App.handleBackPress() === 'to_home_tab' && FS.App.activeTab === 'home', 'Back from non-home tab switches to Home tab');
+  assert(FS.App.handleBackPress() === 'to_launcher' && FS.App.activeSomityId === null, 'Back from Somity Home returns to Launcher');
+  assert(FS.App.handleBackPress() === 'warn_exit', 'First back on Launcher warns user instead of exiting immediately');
+  assert(FS.App.handleBackPress() === 'exit_app', 'Second back within 2.5s exits app cleanly');
+
+  // === SECTION 17: v2.0.3 Hybrid Panel, 5-Tap Logo Shortcut, Auto-Routing, Admin/Member View Switch & Privacy-Transparency ===
+  // 17.1 Workspace View Toggle State (Admin Panel <-> My Member View)
+  assert(typeof FS.getWorkspaceView === 'function' && typeof FS.setWorkspaceView === 'function' && typeof FS.isMemberViewActive === 'function', 'Workspace view helpers exposed on FS');
+  FS.setWorkspaceView('admin');
+  assert(FS.isMemberViewActive({ role: 'owner' }) === false && FS.isMemberViewActive({ role: 'member' }) === true, 'Owner defaults to Admin Panel while Member is always in Member View');
+  FS.setWorkspaceView('member');
+  assert(FS.isMemberViewActive({ role: 'owner' }) === true, 'Owner switching to member view activates Member View cleanly');
+  FS.setWorkspaceView('admin');
+
+  // 17.2 Server-Side Privacy + Transparency Totals for Regular Member B
+  // Ensure Owner A (M_001) has a personal installment in sidA so Member B receives a genuine __OTHER_MEMBER__ row!
+  await FS.Api.call('sync_push', {
+    somity_id: sidA,
+    ops: [{ client_uuid: 'OP_OWNER_INST_V23', kind: 'ledger_add', payload: { member_id: 'M_001', type: 'installment', amount: 1000, account_type: 'cash', period: FS.curPeriod(), note: 'ওনার কিস্তি গোপন নোট' } }]
+  });
+  await FS.Auth.logout();
+  await FS.Auth.login('01711000002', '5678'); // Member B in Somity A
+  const pullPrivB = await FS.Api.call('sync_pull', { somity_id: sidA, since_ts: 0 });
+  assert(pullPrivB.ok && pullPrivB.loan_summary && typeof pullPrivB.loan_summary.total_receivable === 'number', 'Regular member receives aggregate somity loan_summary');
+  assert(pullPrivB.public_period_stats && typeof pullPrivB.public_period_stats.paid_count === 'number', 'Regular member receives aggregate public_period_stats');
+  const otherPersonalTx = (pullPrivB.ledger || []).filter(t => t.type === 'installment' && t.member_id !== '__OTHER_MEMBER__' && t.member_id !== pullPrivB.members.find(m => m.user_id === regB.user.user_id).member_id);
+  assert(otherPersonalTx.length === 0, 'Other members personal installment member_ids strictly anonymized on server');
+  const hasAnonRow = (pullPrivB.ledger || []).some(t => t.member_id === '__OTHER_MEMBER__' && t.note === '');
+  assert(hasAnonRow, 'Anonymized other-member rows preserve aggregate totals with zero PII/notes');
+  const calcPrivB = FS.LedgerCalc.compute(pullPrivB);
+  assert(calcPrivB.doubleEntryOk && calcPrivB.totalSavings > 0 && calcPrivB.totalFund > 0, 'Double-entry, totalSavings & totalFund remain 100% accurate under anonymized member ledger');
+
+  // 17.3 Hybrid Smart Auto-Routing & backToLauncher verification
+  assert(typeof FS.App.backToLauncher === 'function' && typeof FS.App._autoRouteIfEligible === 'function', 'backToLauncher & smart auto-router defined on FS.App');
+  await FS.Auth.logout();
+  await FS.Auth.login('01820906716', '9999'); // App Super Admin
+  FS.App.inAppAdmin = false;
+  FS.App.activeSomityId = null;
+  assert(FS.App._autoRouteIfEligible() === true && FS.App.inAppAdmin === true, 'App Super Admin auto-routes directly to App Control Center');
+  FS.App.exitAppAdmin();
+  assert(FS.App.inAppAdmin === false, 'exitAppAdmin returns cleanly to Launcher');
+
+  // 17.4 Static verification of Hidden 5-Tap Logo Shortcut & Hybrid Switch UI
+  const lnV23 = fs.readFileSync('web-src/modules/launcher/index.js', 'utf8');
+  assert(lnV23.includes('auth-logo-tap') && lnV23.includes('openHiddenAdminShortcutModal'), 'Login page includes hidden 5-tap logo shortcut with zero visible Admin icon');
+  const shV23 = fs.readFileSync('web-src/modules/somity-home/index.js', 'utf8');
+  assert(shV23.includes('data-ws-view="admin"') && shV23.includes('data-ws-view="member"') && shV23.includes('আমার লেনদেন ও সমিতির আয়-ব্যয়'), 'Somity Home renders Admin/Member toggle & privacy-filtered feed');
+  const lgV23 = fs.readFileSync('web-src/modules/ledger/index.js', 'utf8');
+  assert(lgV23.includes('FS.isMemberViewActive(state)') && lgV23.includes('btn-lg-back-admin'), 'Ledger respects hybrid member view with 1-tap return to Admin Panel');
+  assert(shV23.includes("showAdminFeatures && FS.hasPerm(state, 'can_export_reports')") && shV23.includes('!c.hasAnonLedger ||'), 'Report Center hidden in Member View & past-month paid counts guarded');
+  const chV23 = fs.readFileSync('web-src/modules/chat/index.js', 'utf8');
+  assert(chV23.includes('FS.isMemberViewActive'), 'Chat respects hybrid member view toggle');
+  const mpV23 = fs.readFileSync('web-src/modules/members-policy/index.js', 'utf8');
+  assert(mpV23.includes('FS.isMemberViewActive(state)') && mpV23.includes('btn-mp-back-admin'), 'Members-Policy respects hybrid member view with 1-tap return to Admin Panel');
+
+  console.log(`✅ ALL ${passed}/${passed} v2.0.3 TESTS PASSED (Hybrid Panel + 5-Tap Logo Shortcut + Smart Auto-Routing + Admin/Member Toggle + Privacy-Transparency Filter).`);
 }
 
 run().catch(err => {

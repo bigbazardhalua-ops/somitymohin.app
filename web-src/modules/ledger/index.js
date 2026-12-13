@@ -11,6 +11,40 @@
     setSubTab: function(sub) { activeSub = sub || 'tx'; },
 
     render: function(container, state) {
+      // Clean 2-Tab Personal View for Regular Members OR Admins in 'আমার সদস্য ভিউ'
+      if (FS.isMemberViewActive(state)) {
+        if (activeSub !== 'my_passbook' && activeSub !== 'my_loans') activeSub = 'my_passbook';
+        var returnAdminBar = state.role !== 'member'
+          ? '<div class="glass-card row-between" style="padding:9px 12px;margin-bottom:10px;border-left:4px solid var(--accent-blue);">' +
+              '<span style="font-size:12.5px;font-weight:700;">আমার সদস্য ভিউ চালু আছে</span>' +
+              '<button id="btn-lg-back-admin" class="btn btn-sm btn-coral">অ্যাডমিন প্যানেল</button>' +
+            '</div>'
+          : '';
+        container.innerHTML =
+          returnAdminBar +
+          '<div class="seg-tabs">' +
+            '<button class="seg-tab ' + (activeSub === 'my_passbook' ? 'active' : '') + '" data-lt="my_passbook">আমার পাসবই</button>' +
+            '<button class="seg-tab ' + (activeSub === 'my_loans' ? 'active' : '') + '" data-lt="my_loans">আমার ঋণ</button>' +
+          '</div>' +
+          '<div id="ledger-slot"></div>';
+        if (document.getElementById('btn-lg-back-admin')) {
+          document.getElementById('btn-lg-back-admin').onclick = function() {
+            FS.setWorkspaceView('admin');
+            FS.Ledger.render(container, state);
+          };
+        }
+        container.querySelectorAll('[data-lt]').forEach(function(b) {
+          b.onclick = function() {
+            activeSub = b.getAttribute('data-lt');
+            FS.Ledger.render(container, state);
+          };
+        });
+        var mSlot = document.getElementById('ledger-slot');
+        if (activeSub === 'my_loans') renderMemberOwnLoans(mSlot, state);
+        else renderMemberOwnPassbook(mSlot, state);
+        return;
+      }
+
       var mods = (state.settings && state.settings.modules) || {};
       var isStaff = FS.hasPerm(state, 'can_collect');
       var isCashierPlus = FS.hasPerm(state, 'can_manage_loans');
@@ -60,6 +94,119 @@
       else if (activeSub === 'dpsfdr') renderDpsFdr(slot, state, isStaff);
       else if (activeSub === 'officer') renderOfficerHandover(slot, state, isStaff);
       else renderDividendAndAudit(slot, state, isAdmin);
+    },
+
+    openBulkCollectModal: function(state, prePeriod) {
+      var per = FS.normalizePeriod(prePeriod || FS.curPeriod());
+      var lockedYrs = (state.settings && Array.isArray(state.settings.locked_years)) ? state.settings.locked_years : [];
+      if (lockedYrs.indexOf(per.slice(0, 4)) !== -1) {
+        return FS.UI.toast('অর্থবছর ' + FS.toBn(per.slice(0, 4)) + ' লক করা আছে!');
+      }
+
+      FS.UI.openModal('বাল্ক কিস্তি আদায় (মিটিং কালেকশন)',
+        '<div class="grid-2">' +
+          '<div><label class="field-lbl">আদায়ের মাস</label><input id="bkc-per" type="month" class="neo-input" value="' + FS.esc(per) + '" /></div>' +
+          '<div><label class="field-lbl">ওয়ালেট মাধ্যম</label><select id="bkc-acc" class="neo-select"><option value="cash">নগদ (Cash)</option><option value="bkash">বিকাশ</option><option value="nagad">নগদ অ্যাপ</option><option value="bank">ব্যাংক</option></select></div>' +
+        '</div>' +
+        '<div class="row-between" style="margin:10px 0 6px;">' +
+          '<label class="row-gap" style="cursor:pointer;font-weight:700;font-size:12.5px;"><input type="checkbox" id="bkc-all" checked /> <span>বকেয়া সবাইকে সিলেক্ট করুন</span></label>' +
+          '<span id="bkc-sum-badge" class="badge badge-green">৳ ০</span>' +
+        '</div>' +
+        '<div id="bkc-list" style="max-height:44vh;overflow-y:auto;"></div>' +
+        '<label class="field-lbl">সাধারণ নোট (ঐচ্ছিক)</label><input id="bkc-note" class="neo-input" value="মাসিক মিটিং কিস্তি আদায়" />' +
+        '<button id="btn-bkc-save" class="btn btn-coral" style="width:100%;margin-top:12px;">নির্বাচিত কিস্তি একসাথে সেভ করুন</button>',
+        function() {
+          var currentRows = [];
+
+          function recalcSummary() {
+            var cnt = 0, sum = 0;
+            currentRows.forEach(function(item) {
+              var cb = document.getElementById('bkc-cb-' + item.mid);
+              var inp = document.getElementById('bkc-amt-' + item.mid);
+              if (cb && cb.checked && inp) {
+                var v = Math.max(0, Number(inp.value || 0));
+                if (v > 0) { cnt++; sum += v; }
+              }
+            });
+            document.getElementById('bkc-sum-badge').textContent = FS.toBn(cnt) + ' জন • ' + FS.taka(sum);
+            var btn = document.getElementById('btn-bkc-save');
+            if (btn) btn.textContent = cnt > 0 ? ('নির্বাচিত ' + FS.toBn(cnt) + ' জনের কিস্তি সেভ করুন (' + FS.taka(sum) + ')') : 'অন্তত ১ জন সদস্য নির্বাচন করুন';
+          }
+
+          function drawRows() {
+            var pVal = FS.normalizePeriod(document.getElementById('bkc-per').value || per);
+            var calc = FS.LedgerCalc.compute(state, pVal);
+            var box = document.getElementById('bkc-list');
+            currentRows = calc.defaulters.map(function(d) {
+              return { mid: d.member.member_id, name: d.member.name, no: FS.padMemberNo(d.member.member_no), due: d.due };
+            });
+
+            if (!currentRows.length) {
+              box.innerHTML = '<div class="neo-inset muted-center" style="color:var(--accent-green);font-weight:700;">' + FS.toBn(pVal) + ' মাসের সকল সদস্যের কিস্তি ইতিমধ্যেই পরিশোধ হয়েছে ✓</div>';
+              recalcSummary();
+              return;
+            }
+            box.innerHTML = currentRows.map(function(r) {
+              return '<div class="neo-inset row-between" style="margin-bottom:7px;padding:8px 10px;gap:8px;">' +
+                '<label class="row-gap" style="flex:1;cursor:pointer;min-width:0;">' +
+                  '<input type="checkbox" id="bkc-cb-' + FS.esc(r.mid) + '" checked />' +
+                  '<div style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"><strong>' + FS.esc(r.name) + '</strong> <span class="muted">#' + FS.esc(r.no) + '</span></div>' +
+                '</label>' +
+                '<input id="bkc-amt-' + FS.esc(r.mid) + '" type="number" class="neo-input" value="' + r.due + '" style="width:94px;padding:6px 8px;font-size:13px;" />' +
+              '</div>';
+            }).join('');
+
+            currentRows.forEach(function(r) {
+              document.getElementById('bkc-cb-' + r.mid).onchange = recalcSummary;
+              document.getElementById('bkc-amt-' + r.mid).oninput = recalcSummary;
+            });
+            recalcSummary();
+          }
+
+          document.getElementById('bkc-per').onchange = drawRows;
+          document.getElementById('bkc-all').onchange = function(e) {
+            var chk = !!e.target.checked;
+            currentRows.forEach(function(r) {
+              var cb = document.getElementById('bkc-cb-' + r.mid);
+              if (cb) cb.checked = chk;
+            });
+            recalcSummary();
+          };
+          drawRows();
+
+          document.getElementById('btn-bkc-save').onclick = async function() {
+            var pVal = FS.normalizePeriod(document.getElementById('bkc-per').value || per);
+            if (lockedYrs.indexOf(pVal.slice(0, 4)) !== -1) {
+              return FS.UI.toast('অর্থবছর ' + FS.toBn(pVal.slice(0, 4)) + ' লক করা আছে!');
+            }
+            var acc = document.getElementById('bkc-acc').value;
+            var note = document.getElementById('bkc-note').value.trim();
+            var session = FS.Auth.getSession();
+            var collector = (session && session.user) ? session.user.name : 'এডমিন';
+            var ops = [];
+            currentRows.forEach(function(r) {
+              var cb = document.getElementById('bkc-cb-' + r.mid);
+              var inp = document.getElementById('bkc-amt-' + r.mid);
+              if (cb && cb.checked && inp) {
+                var amt = Math.max(0, Number(inp.value || 0));
+                if (amt > 0) {
+                  ops.push({
+                    kind: 'ledger_add',
+                    payload: { type: 'installment', member_id: r.mid, amount: amt, account_type: acc, period: pVal, is_advance: false, note: note, collected_by: collector }
+                  });
+                }
+              }
+            });
+            if (!ops.length) return FS.UI.toast('কমপক্ষে ১ জন সদস্য নির্বাচন করুন');
+            var btn = document.getElementById('btn-bkc-save');
+            btn.disabled = true; btn.textContent = 'সেভ হচ্ছে...';
+            var res = await FS.Sync.enqueueBatch(FS.App.activeSomityId, ops);
+            FS.UI.closeModal();
+            FS.UI.toast(res.ok ? (FS.toBn(ops.length) + ' জনের কিস্তি একসাথে সেভ ও সিঙ্ক হয়েছে ✓') : (FS.toBn(ops.length) + 'টি কিস্তি অফলাইন কিউতে সংরক্ষিত হয়েছে'));
+            await FS.App.refreshActive(false);
+          };
+        }
+      );
     },
 
     openAddTxModal: function(state, preMemberId, preAmt, preType) {
@@ -188,7 +335,7 @@
           '<button class="chip-btn ' + (txViewMode === 'history' ? 'active' : '') + '" data-txm="history">লেনদেন ইতিহাস</button>' +
           '<button class="chip-btn ' + (txViewMode === 'matrix' ? 'active' : '') + '" data-txm="matrix">মাসিক ম্যাট্রিক্স</button>' +
         '</div>' +
-        (isStaff ? '<button id="btn-new-tx" class="btn btn-sm btn-coral">' + FSIcons.svg('plus', 15) + ' এন্ট্রি</button>' : '') +
+        (isStaff ? '<div class="row-gap" style="gap:6px;"><button id="btn-bulk-tx" class="btn btn-sm btn-green">বাল্ক</button><button id="btn-new-tx" class="btn btn-sm btn-coral">' + FSIcons.svg('plus', 15) + ' এন্ট্রি</button></div>' : '') +
       '</div>';
 
     if (txViewMode === 'matrix') {
@@ -269,6 +416,9 @@
         renderTransactionsAndMatrix(slot, state, isStaff, isAdmin);
       };
     }
+    if (document.getElementById('btn-bulk-tx')) {
+      document.getElementById('btn-bulk-tx').onclick = function() { FS.Ledger.openBulkCollectModal(state, selectedPeriod); };
+    }
     if (document.getElementById('btn-new-tx')) {
       document.getElementById('btn-new-tx').onclick = function() { FS.Ledger.openAddTxModal(state); };
     }
@@ -282,11 +432,17 @@
       };
     });
     slot.querySelectorAll('[data-void]').forEach(function(b) {
-      b.onclick = async function() {
+      b.onclick = function() {
         var txId = b.getAttribute('data-void');
-        await FS.Sync.enqueue(FS.App.activeSomityId, 'ledger_void', { tx_id: txId, reason: 'এডমিন কর্তৃক বাতিল (Audit Undo)' });
-        FS.UI.toast('লেনদেন বাতিল (Void) ও অডিট লগে সংরক্ষিত হয়েছে');
-        FS.App.refreshActive(false);
+        FS.UI.confirmModal('লেনদেন বাতিল (Undo) নিশ্চিত করুন',
+          'আপনি কি নিশ্চিতভাবে রসিদ নং ' + txId + ' বাতিল (Void) করতে চান? এটি অডিট লগে স্থায়ীভাবে রেকর্ড থাকবে।',
+          'হ্যাঁ, বাতিল করুন',
+          async function() {
+            await FS.Sync.enqueue(FS.App.activeSomityId, 'ledger_void', { tx_id: txId, reason: 'এডমিন কর্তৃক বাতিল (Audit Undo)' });
+            FS.UI.toast('লেনদেন বাতিল (Void) ও অডিট লগে সংরক্ষিত হয়েছে');
+            FS.App.refreshActive(false);
+          }, true
+        );
       };
     });
   }
@@ -816,12 +972,18 @@
       '</div>';
 
     if (document.getElementById('btn-div-run')) {
-      document.getElementById('btn-div-run').onclick = async function() {
+      document.getElementById('btn-div-run').onclick = function() {
         var ps = Number(document.getElementById('div-per-share').value || 0);
         if (ps <= 0) return FS.UI.toast('প্রতি শেয়ারের লভ্যাংশ ০-এর বেশি দিন');
-        await FS.Sync.enqueue(FS.App.activeSomityId, 'dividend_distribute', { per_share_amount: ps, period: FS.curPeriod() });
-        FS.UI.toast('লভ্যাংশ আলাদা লেজারে সকল সক্রিয় সদস্যের অ্যাকাউন্টে যোগ হয়েছে ✓');
-        FS.App.refreshActive(false);
+        FS.UI.confirmModal('লভ্যাংশ বণ্টন নিশ্চিত করুন',
+          'প্রতি শেয়ারে ' + FS.taka(ps) + ' হারে সকল সক্রিয় সদস্যের অ্যাকাউন্টে লভ্যাংশ যুক্ত করা হবে। আপনি কি নিশ্চিত?',
+          'হ্যাঁ, বণ্টন করুন',
+          async function() {
+            await FS.Sync.enqueue(FS.App.activeSomityId, 'dividend_distribute', { per_share_amount: ps, period: FS.curPeriod() });
+            FS.UI.toast('লভ্যাংশ আলাদা লেজারে সকল সক্রিয় সদস্যের অ্যাকাউন্টে যোগ হয়েছে ✓');
+            FS.App.refreshActive(false);
+          }, false
+        );
       };
     }
     if (document.getElementById('btn-aud-tools')) document.getElementById('btn-aud-tools').onclick = function() { FS.ProTools.openSecurityAuditToolsModal(state); };
@@ -834,5 +996,97 @@
         if (r.ok) FS.App.refreshActive(true);
       };
     }
+  }
+  /* ==================== CLEAN 2-TAB MEMBER VIEWS (আমার পাসবই & আমার ঋণ) ==================== */
+  function renderMemberOwnPassbook(slot, state) {
+    var session = FS.Auth.getSession();
+    var uid = session && session.user ? session.user.user_id : '';
+    var myMem = (state.members || []).find(function(m) { return m.user_id === uid; });
+    if (!myMem) {
+      slot.innerHTML = '<div class="neo-card muted-center">আপনার সদস্য প্রোফাইল পাওয়া যায়নি।</div>';
+      return;
+    }
+    var ms = FS.SmartPay ? FS.SmartPay.computeMemberStatus(state, myMem) : null;
+    var myTxs = (state.ledger || []).filter(function(t) {
+      return t.member_id === myMem.member_id && String(t.is_voided) !== 'yes';
+    }).sort(function(a, b) { return Number(b.created_at || 0) - Number(a.created_at || 0); });
+
+    var totalIn = 0, totalOut = 0;
+    myTxs.forEach(function(t) {
+      var a = Number(t.amount || 0);
+      if (['installment', 'deposit', 'onetime_capital', 'dividend'].indexOf(t.type) !== -1) totalIn += a;
+      else if (t.type === 'withdraw') totalOut += a;
+    });
+    var netBal = totalIn - totalOut;
+
+    slot.innerHTML =
+      '<div class="neo-card">' +
+        '<div class="row-between" style="margin-bottom:8px;">' +
+          '<div><strong>' + FS.esc(myMem.name) + '</strong> <span class="muted">#' + FS.esc(FS.padMemberNo(myMem.member_no)) + '</span></div>' +
+          '<span class="badge badge-green">স্থিতি: ' + FS.taka(netBal) + '</span>' +
+        '</div>' +
+        '<div class="grid-2" style="margin-bottom:10px;">' +
+          '<div class="neo-inset" style="padding:9px;"><div class="muted">মোট জমা</div><strong style="color:var(--accent-green);">' + FS.taka(totalIn) + '</strong></div>' +
+          '<div class="neo-inset" style="padding:9px;"><div class="muted">পরিশোধিত মাস</div><strong style="font-size:12.5px;">' + FS.esc(ms ? ms.paidThroughLabel : '-') + '</strong></div>' +
+        '</div>' +
+        '<div class="grid-2" style="gap:7px;">' +
+          '<button id="mb-self-pay" class="btn btn-sm btn-coral">' + FSIcons.svg('plus', 14) + ' কিস্তি পাঠান</button>' +
+          '<button id="mb-full-pb" class="btn btn-sm btn-blue">' + FSIcons.svg('book', 14) + ' PDF / WhatsApp</button>' +
+        '</div>' +
+      '</div>' +
+      '<div class="neo-card">' +
+        '<h3 style="margin:0 0 8px;">আমার লেনদেন ইতিহাস (' + FS.toBn(myTxs.length) + ')</h3>' +
+        (myTxs.length === 0
+          ? '<div class="muted-center">এখনো আপনার কোনো লেনদেন যুক্ত হয়নি।</div>'
+          : myTxs.map(function(tx) {
+              var isOut = tx.type === 'withdraw' || tx.type === 'loan_disburse';
+              return '<div class="matrix-row">' +
+                '<div><strong>' + FS.esc(FS.TX_TYPE_LABELS[tx.type] || tx.type) + '</strong>' +
+                '<div class="muted">' + FS.formatDateBn(tx.created_at) + ' • ' + FS.esc(FS.WALLET_LABELS[tx.account_type] || tx.account_type) + (tx.period ? ' • ' + FS.toBn(tx.period) : '') + '</div></div>' +
+                '<div style="text-align:right;">' +
+                  '<div style="font-weight:700;color:' + (isOut ? 'var(--accent)' : 'var(--accent-green)') + ';">' + (isOut ? '- ' : '+ ') + FS.taka(tx.amount) + '</div>' +
+                  '<button class="btn btn-sm" style="padding:3px 8px;margin-top:3px;font-size:10.5px;" data-mpb-rcpt="' + FS.esc(tx.tx_id) + '">রসিদ</button>' +
+                '</div>' +
+              '</div>';
+            }).join('')
+        ) +
+      '</div>';
+
+    if (document.getElementById('mb-self-pay')) document.getElementById('mb-self-pay').onclick = function() { FS.SmartPay.openSelfPayModal(state); };
+    if (document.getElementById('mb-full-pb') && FS.MembersPolicy) {
+      document.getElementById('mb-full-pb').onclick = function() { FS.MembersPolicy.openDigitalPassbook(state, myMem.member_id); };
+    }
+    slot.querySelectorAll('[data-mpb-rcpt]').forEach(function(b) {
+      b.onclick = function() {
+        var tx = myTxs.find(function(x) { return x.tx_id === b.getAttribute('data-mpb-rcpt'); });
+        if (tx && FS.Reports) FS.Reports.openReceiptModal(state, tx);
+      };
+    });
+  }
+
+  function renderMemberOwnLoans(slot, state) {
+    var session = FS.Auth.getSession();
+    var uid = session && session.user ? session.user.user_id : '';
+    var myMem = (state.members || []).find(function(m) { return m.user_id === uid; });
+    var myLoans = myMem ? (state.loans || []).filter(function(ln) { return ln.member_id === myMem.member_id; }) : [];
+
+    if (!myLoans.length) {
+      slot.innerHTML = '<div class="neo-card muted-center">আপনার নামে বর্তমানে কোনো ঋণ নেই ✓</div>';
+      return;
+    }
+    slot.innerHTML = myLoans.map(function(ln) {
+      var totalDue = Math.round(Number(ln.principal || 0) * (1 + Number(ln.profit_rate || 0) / 100));
+      var paid = Math.round(Number(ln.paid_amount || 0));
+      var rem = Math.max(0, totalDue - paid);
+      var pct = totalDue > 0 ? Math.min(100, Math.round((paid / totalDue) * 100)) : 0;
+      var emi = Math.round(totalDue / Math.max(1, Number(ln.emi_count || 1)));
+      return '<div class="neo-card">' +
+        '<div class="row-between"><strong>ঋণ নং: ' + FS.esc(ln.loan_id) + '</strong>' +
+          '<span class="badge ' + (ln.status === 'closed' ? 'badge-green' : 'badge-coral') + '">' + (ln.status === 'closed' ? 'পরিশোধিত ✓' : 'চলমান') + '</span></div>' +
+        '<div class="muted" style="margin:6px 0;">আসল: ' + FS.taka(ln.principal) + ' • মুনাফা: ' + FS.toBn(ln.profit_rate) + '% • মোট: ' + FS.taka(totalDue) + ' • কিস্তি: ' + FS.taka(emi) + '</div>' +
+        '<div class="neo-prog-track"><div class="neo-prog-fill" style="width:' + pct + '%;"></div></div>' +
+        '<div class="row-between" style="margin-top:8px;"><span class="muted">পরিশোধ: ' + FS.taka(paid) + '</span><strong style="color:var(--accent);">বাকি: ' + FS.taka(rem) + '</strong></div>' +
+      '</div>';
+    }).join('');
   }
 })(window);

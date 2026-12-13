@@ -29,32 +29,50 @@
   }
 
   FS.MembersPolicy = {
+    openDigitalPassbook: function(state, memberId) { openDigitalPassbook(state, memberId); },
+    openSelfProfileModal: function(state, memberId) { openSelfProfileModal(state, memberId); },
     setSubTab: function(sub) {
       activeSub = sub || 'members';
     },
 
     render: function(container, state) {
-      var isHubUser = state.role !== 'member';
-      var canApprove = FS.hasPerm(state, 'can_approve_members');
-      var canPolicy = FS.hasPerm(state, 'can_manage_policy');
-      var canSettings = FS.hasPerm(state, 'can_manage_settings');
+      var isMemberView = FS.isMemberViewActive(state);
+      var isHubUser = state.role !== 'member' && !isMemberView;
+      var canBackup = !isMemberView && (state.role === 'owner' || (FS.Auth && FS.Auth.isAppAdmin()));
+      var canApprove = !isMemberView && FS.hasPerm(state, 'can_approve_members');
+      var canPolicy = !isMemberView && FS.hasPerm(state, 'can_manage_policy');
+      var canSettings = !isMemberView && FS.hasPerm(state, 'can_manage_settings');
 
       if (activeSub === 'hub' && !isHubUser) activeSub = 'members';
+      if (activeSub === 'backup' && !canBackup) activeSub = isHubUser ? 'hub' : 'members';
       if (activeSub === 'settings' && !canSettings) activeSub = isHubUser ? 'hub' : 'members';
 
       var pendingReqs = (state.join_requests || []).length;
       var reqBadge = (canApprove && pendingReqs > 0) ? ' (' + FS.toBn(pendingReqs) + ')' : '';
+      var returnAdminBar = (state.role !== 'member' && isMemberView)
+        ? '<div class="glass-card row-between" style="padding:9px 12px;margin-bottom:10px;border-left:4px solid var(--accent-blue);">' +
+            '<span style="font-size:12.5px;font-weight:700;">আমার সদস্য ভিউ চালু আছে</span>' +
+            '<button id="btn-mp-back-admin" class="btn btn-sm btn-coral">অ্যাডমিন প্যানেল</button>' +
+          '</div>'
+        : '';
 
       container.innerHTML =
+        returnAdminBar +
         '<div class="seg-tabs">' +
           (isHubUser ? '<button class="seg-tab ' + (activeSub === 'hub' ? 'active' : '') + '" data-mp="hub">' + (state.role === 'owner' ? 'হাব' : 'দায়িত্ব') + '</button>' : '') +
           '<button class="seg-tab ' + (activeSub === 'members' ? 'active' : '') + '" data-mp="members">সদস্য' + reqBadge + '</button>' +
           '<button class="seg-tab ' + (activeSub === 'policy' ? 'active' : '') + '" data-mp="policy">নীতিমালা</button>' +
-          '<button class="seg-tab ' + (activeSub === 'backup' ? 'active' : '') + '" data-mp="backup">ব্যাকআপ</button>' +
+          (canBackup ? '<button class="seg-tab ' + (activeSub === 'backup' ? 'active' : '') + '" data-mp="backup">ব্যাকআপ</button>' : '') +
           (canSettings ? '<button class="seg-tab ' + (activeSub === 'settings' ? 'active' : '') + '" data-mp="settings">সেটিংস</button>' : '') +
         '</div>' +
         '<div id="mp-slot"></div>';
 
+      if (document.getElementById('btn-mp-back-admin')) {
+        document.getElementById('btn-mp-back-admin').onclick = function() {
+          FS.setWorkspaceView('admin');
+          FS.MembersPolicy.render(container, state);
+        };
+      }
       container.querySelectorAll('[data-mp]').forEach(function(b) {
         b.onclick = function() {
           activeSub = b.getAttribute('data-mp');
@@ -64,13 +82,11 @@
 
       var slot = document.getElementById('mp-slot');
       if (activeSub === 'hub' && FS.AdminHub) FS.AdminHub.render(slot, state);
-      else if (activeSub === 'members') renderMembers(slot, state, canApprove);
+      else if (activeSub === 'members') renderMembers(slot, state, canApprove, isMemberView);
       else if (activeSub === 'policy') renderPolicy(slot, state, canPolicy);
-      else if (activeSub === 'backup') {
+      else if (activeSub === 'backup' && canBackup) {
         if (FS.Reports && typeof FS.Reports.renderBackupPanel === 'function') {
           FS.Reports.renderBackupPanel(slot, state);
-        } else {
-          renderBackupPreview(slot, state);
         }
       } else {
         renderSettings(slot, state);
@@ -79,7 +95,7 @@
   };
 
   /* ==================== 1. MEMBERS, RBAC, JOIN APPROVALS, SHADOW LINK & PASSBOOK ==================== */
-  function renderMembers(slot, state, isAdmin) {
+  function renderMembers(slot, state, isAdmin, forceMemberView) {
     var allMembers = state.members || [];
     var activeCount = allMembers.filter(function(m) { return m.status === 'active'; }).length;
     var offlineCount = allMembers.filter(function(m) { return m.status === 'active' && !m.user_id; }).length;
@@ -154,18 +170,24 @@
         return;
       }
 
+      var curSess = FS.Auth.getSession();
+      var myUidNow = curSess && curSess.user ? curSess.user.user_id : '';
+      var canInspectAll = !forceMemberView && (isAdmin || ['owner', 'admin', 'auditor'].indexOf(state.role) !== -1 || FS.hasPerm(state, 'can_view_audit'));
+
       listBox.innerHTML = filtered.map(function(m) {
-        var bal = computeMemberBalance(state, m.member_id);
+        var isMe = !!(myUidNow && m.user_id === myUidNow);
+        var canSeePrivate = canInspectAll || isMe;
+        var bal = canSeePrivate ? computeMemberBalance(state, m.member_id) : 0;
         var isLeft = m.status !== 'active';
-        var nom = parseNominee(m.nominee_json);
+        var nom = canSeePrivate ? parseNominee(m.nominee_json) : {};
         return '<div class="neo-card" style="' + (isLeft ? 'opacity:0.68;' : '') + '">' +
           '<div class="row-between" style="align-items:flex-start;">' +
             '<div class="row-gap" style="align-items:flex-start;">' +
               avatarHtml(m) +
               '<div>' +
-                '<div style="font-weight:700;font-size:15px;">' + FS.esc(m.name) + ' <span class="muted">#' + FS.esc(FS.padMemberNo(m.member_no)) + '</span></div>' +
+                '<div style="font-weight:700;font-size:15px;">' + FS.esc(m.name) + ' <span class="muted">#' + FS.esc(FS.padMemberNo(m.member_no)) + '</span>' + (isMe ? ' <span class="badge badge-green">আপনি</span>' : '') + '</div>' +
                 '<div class="muted">' + FS.toBn(m.phone) + ' • ' + FS.esc(m.area || 'সাধারণ') + ' • শেয়ার: ' + FS.toBn(m.shares || 1) + '</div>' +
-                (nom.name ? '<div class="muted">নমিনি: ' + FS.esc(nom.name) + (nom.relation ? ' (' + FS.esc(nom.relation) + ')' : '') + '</div>' : '') +
+                (canSeePrivate && nom.name ? '<div class="muted">নমিনি: ' + FS.esc(nom.name) + (nom.relation ? ' (' + FS.esc(nom.relation) + ')' : '') + '</div>' : '') +
                 '<div class="row-gap" style="margin-top:6px;gap:5px;">' +
                   '<span class="badge badge-blue">' + FS.esc(FS.ROLE_LABELS[m.role] || m.role) + '</span>' +
                   (m.user_id ? '<span class="badge badge-green">অ্যাপ যুক্ত ✓</span>' : '<span class="badge">অফলাইন (অটো-লিংক)</span>') +
@@ -174,18 +196,18 @@
                 '</div>' +
               '</div>' +
             '</div>' +
-            '<div style="text-align:right;">' +
-              '<div style="font-weight:700;font-size:15px;color:var(--accent-green);">' + FS.taka(bal) + '</div>' +
-              '<div class="muted">সঞ্চয় স্থিতি</div>' +
-            '</div>' +
+            (canSeePrivate
+              ? '<div style="text-align:right;"><div style="font-weight:700;font-size:15px;color:var(--accent-green);">' + FS.taka(bal) + '</div><div class="muted">সঞ্চয় স্থিতি</div></div>'
+              : '') +
           '</div>' +
           '<div class="row-gap" style="margin-top:10px;justify-content:flex-end;gap:6px;">' +
             '<a class="btn btn-sm" href="tel:' + FS.esc(m.phone) + '" style="text-decoration:none;">' + FSIcons.svg('phone', 13) + ' কল</a>' +
-            '<button class="btn btn-sm btn-blue" data-passbook="' + FS.esc(m.member_id) + '">পাসবই</button>' +
-            '<button class="btn btn-sm" data-idcard="' + FS.esc(m.member_id) + '">ID কার্ড</button>' +
-            '<button class="btn btn-sm" data-kyc="' + FS.esc(m.member_id) + '">KYC</button>' +
+            (canSeePrivate ? '<button class="btn btn-sm btn-blue" data-passbook="' + FS.esc(m.member_id) + '">পাসবই</button>' : '') +
+            (canSeePrivate ? '<button class="btn btn-sm" data-idcard="' + FS.esc(m.member_id) + '">ID কার্ড</button>' : '') +
+            (canSeePrivate ? '<button class="btn btn-sm" data-kyc="' + FS.esc(m.member_id) + '">KYC</button>' : '') +
+            (isMe ? '<button class="btn btn-sm btn-green" data-self-prof="' + FS.esc(m.member_id) + '">প্রোফাইল</button>' : '') +
             (isAdmin ? '<button class="btn btn-sm" data-rate="' + FS.esc(m.member_id) + '">রেট</button>' : '') +
-            (isAdmin ? '<button class="btn btn-sm btn-gold" data-edit-mem="' + FS.esc(m.member_id) + '">ম্যানেজ</button>' : '') +
+            (isAdmin && (state.role === 'owner' || m.role !== 'owner') ? '<button class="btn btn-sm btn-gold" data-edit-mem="' + FS.esc(m.member_id) + '">ম্যানেজ</button>' : '') +
           '</div>' +
         '</div>';
       }).join('');
@@ -198,6 +220,9 @@
       });
       listBox.querySelectorAll('[data-kyc]').forEach(function(b) {
         b.onclick = function() { FS.KycIdCard.openKycModal(state, b.getAttribute('data-kyc')); };
+      });
+      listBox.querySelectorAll('[data-self-prof]').forEach(function(b) {
+        b.onclick = function() { openSelfProfileModal(state, b.getAttribute('data-self-prof')); };
       });
       listBox.querySelectorAll('[data-rate]').forEach(function(b) {
         b.onclick = function() { FS.SmartPay.openRateHistoryModal(state, b.getAttribute('data-rate')); };
@@ -308,7 +333,7 @@
             name: document.getElementById('am-name').value.trim(),
             phone: document.getElementById('am-phone').value.trim(),
             area: document.getElementById('am-area').value.trim() || 'সাধারণ',
-            shares: Math.max(1, Number(document.getElementById('am-shares').value || 1)),
+            shares: Math.max(0, Number(document.getElementById('am-shares').value === '' ? 1 : document.getElementById('am-shares').value)),
             role: document.getElementById('am-role').value,
             photo_url: photoData,
             config: {
@@ -344,7 +369,7 @@
     var rowsHtml = txs.map(function(t) {
       var amt = Number(t.amount || 0);
       var dep = 0, wdr = 0;
-      if (t.type === 'deposit' || t.type === 'installment' || t.type === 'dividend') {
+      if (t.type === 'deposit' || t.type === 'installment' || t.type === 'onetime_capital' || t.type === 'dividend') {
         dep = amt; totalIn += amt; running += amt;
       } else if (t.type === 'withdraw') {
         wdr = amt; totalOut += amt; running -= amt;
@@ -377,14 +402,26 @@
         '<thead><tr><th>তারিখ</th><th>বিবরণ</th><th>জমা</th><th>উত্তোলন</th><th>স্থিতি</th></tr></thead>' +
         '<tbody>' + (rowsHtml || '<tr><td colspan="5" class="muted-center">এখনো কোনো লেনদেন এন্ট্রি হয়নি</td></tr>') + '</tbody>' +
       '</table></div>' +
-      '<div class="grid-2" style="margin-top:14px;">' +
-        '<button id="pb-sms" class="btn btn-sm btn-blue">স্থিতি SMS পাঠান</button>' +
-        '<button id="pb-wa" class="btn btn-sm btn-green">WhatsApp-এ পাঠান</button>' +
-      '</div>',
+      '<div class="grid-2" style="margin-top:14px;gap:8px;">' +
+        '<button id="pb-pdf" class="btn btn-sm btn-coral">' + FSIcons.svg('receipt', 14) + ' PDF / প্রিন্ট পাসবই</button>' +
+        '<button id="pb-wa" class="btn btn-sm btn-green">WhatsApp শেয়ার</button>' +
+      '</div>' +
+      '<button id="pb-sms" class="btn btn-sm btn-blue" style="width:100%;margin-top:8px;">স্থিতি SMS পাঠান</button>',
       function() {
-        var summary = (state.settings.name || 'সমিতি') + ' পাসবই সারসংক্ষেপ — ' + m.name + ' (#' + m.member_no + '): মোট জমা ' + FS.taka(totalIn) + ', উত্তোলন ' + FS.taka(totalOut) + ', বর্তমান স্থিতি ' + FS.taka(running) + '।';
-        document.getElementById('pb-sms').onclick = function() { FS.UI.sendFreeSms(m.phone, summary); };
-        document.getElementById('pb-wa').onclick = function() { FS.UI.sendFreeWhatsApp(m.phone, summary); };
+        var recentLines = txs.slice(-8).map(function(t) {
+          return '• ' + FS.formatDateBn(t.created_at) + ' | ' + (FS.TX_TYPE_LABELS[t.type] || t.type) + ': ' + FS.taka(t.amount);
+        });
+        var summarySms = (state.settings.name || 'সমিতি') + ' পাসবই — ' + m.name + ' (#' + FS.padMemberNo(m.member_no) + '): মোট জমা ' + FS.taka(totalIn) + ', উত্তোলন ' + FS.taka(totalOut) + ', বর্তমান স্থিতি ' + FS.taka(running) + '।';
+        var summaryWa = '*' + (state.settings.name || 'সমিতি') + ' — ডিজিটাল পাসবই*\nসদস্য: ' + m.name + ' (#' + FS.padMemberNo(m.member_no) + ')\nমোট জমা: ' + FS.taka(totalIn) + ' | উত্তোলন: ' + FS.taka(totalOut) + '\n*বর্তমান স্থিতি: ' + FS.taka(running) + '*' + (recentLines.length ? ('\n\nসর্বশেষ লেনদেন:\n' + recentLines.join('\n')) : '');
+        document.getElementById('pb-sms').onclick = function() { FS.UI.sendFreeSms(m.phone, summarySms); };
+        document.getElementById('pb-wa').onclick = function() { FS.UI.sendFreeWhatsApp(m.phone, summaryWa); };
+        document.getElementById('pb-pdf').onclick = function() {
+          if (global.FriendsBridge && typeof global.FriendsBridge.printWebView === 'function') {
+            global.FriendsBridge.printWebView('Passbook_' + FS.padMemberNo(m.member_no));
+          } else {
+            global.print();
+          }
+        };
       }
     );
   }
@@ -404,7 +441,7 @@
     FS.UI.openModal('সদস্য ম্যানেজ — ' + m.name,
       '<label class="field-lbl">সদস্যের নাম</label><input id="em-name" class="neo-input" value="' + FS.esc(m.name) + '" />' +
       '<div class="grid-2">' +
-        '<div><label class="field-lbl">শেয়ার সংখ্যা</label><input id="em-shares" type="number" class="neo-input" value="' + (m.shares || 1) + '" /></div>' +
+        '<div><label class="field-lbl">শেয়ার (০ = শুধু ম্যানেজার)</label><input id="em-shares" type="number" min="0" class="neo-input" value="' + (m.shares !== undefined && m.shares !== '' ? m.shares : 1) + '" /></div>' +
         '<div><label class="field-lbl">এরিয়া / জোন</label><input id="em-area" class="neo-input" value="' + FS.esc(m.area || 'সাধারণ') + '" /></div>' +
       '</div>' +
       '<div class="grid-2">' +
@@ -476,7 +513,7 @@
             somity_id: FS.App.activeSomityId,
             member_id: m.member_id,
             name: document.getElementById('em-name').value.trim(),
-            shares: Math.max(1, Number(document.getElementById('em-shares').value || 1)),
+            shares: Math.max(0, Number(document.getElementById('em-shares').value === '' ? 1 : document.getElementById('em-shares').value)),
             area: document.getElementById('em-area').value.trim(),
             nominee: {
               name: document.getElementById('em-nom-name').value.trim(),
@@ -512,18 +549,30 @@
 
         var suspBtn = document.getElementById('btn-em-susp');
         if (suspBtn) {
-          suspBtn.onclick = async function() {
-            var res = await FS.Api.call('member_update', { somity_id: FS.App.activeSomityId, member_id: m.member_id, status: 'suspended' });
-            FS.UI.toast(res.ok ? 'সদস্য সাময়িকভাবে স্থগিত হয়েছেন' : (res.error || 'ব্যর্থ'));
-            if (res.ok) { FS.UI.closeModal(); FS.App.refreshActive(true); }
+          suspBtn.onclick = function() {
+            FS.UI.confirmModal('সদস্য স্থগিত নিশ্চিত করুন',
+              'আপনি কি ' + m.name + '-কে সাময়িকভাবে স্থগিত (Suspended) করতে চান?',
+              'হ্যাঁ, স্থগিত করুন',
+              async function() {
+                var res = await FS.Api.call('member_update', { somity_id: FS.App.activeSomityId, member_id: m.member_id, status: 'suspended' });
+                FS.UI.toast(res.ok ? 'সদস্য সাময়িকভাবে স্থগিত হয়েছেন' : (res.error || 'ব্যর্থ'));
+                if (res.ok) FS.App.refreshActive(true);
+              }, true
+            );
           };
         }
         var leftBtn = document.getElementById('btn-em-left');
         if (leftBtn) {
-          leftBtn.onclick = async function() {
-            var res = await FS.Api.call('member_update', { somity_id: FS.App.activeSomityId, member_id: m.member_id, status: 'left' });
-            FS.UI.toast(res.ok ? 'সদস্য সফট-ডিলিট হয়েছে (আগের সব হিসাব অক্ষুণ্ণ থাকবে)' : (res.error || 'ব্যর্থ'));
-            if (res.ok) { FS.UI.closeModal(); FS.App.refreshActive(true); }
+          leftBtn.onclick = function() {
+            FS.UI.confirmModal('সদস্য বাদ দেওয়া নিশ্চিত করুন',
+              'আপনি কি ' + m.name + '-কে বিদায়ী (Soft-Delete) হিসেবে চিহ্নিত করতে চান? আগের সব হিসাব অক্ষুণ্ণ থাকবে।',
+              'হ্যাঁ, বাদ দিন',
+              async function() {
+                var res = await FS.Api.call('member_update', { somity_id: FS.App.activeSomityId, member_id: m.member_id, status: 'left' });
+                FS.UI.toast(res.ok ? 'সদস্য সফট-ডিলিট হয়েছে (আগের সব হিসাব অক্ষুণ্ণ থাকবে)' : (res.error || 'ব্যর্থ'));
+                if (res.ok) FS.App.refreshActive(true);
+              }, true
+            );
           };
         }
         var reactBtn = document.getElementById('btn-em-react');
@@ -540,10 +589,16 @@
         }
         var trBtn = document.getElementById('btn-em-transfer');
         if (trBtn) {
-          trBtn.onclick = async function() {
-            var res = await FS.Api.call('member_transfer_owner', { somity_id: FS.App.activeSomityId, target_member_id: m.member_id });
-            FS.UI.toast(res.ok ? res.message : (res.error || 'ব্যর্থ'));
-            if (res.ok) { FS.UI.closeModal(); FS.App.refreshActive(true); }
+          trBtn.onclick = function() {
+            FS.UI.confirmModal('প্রতিষ্ঠাতা (Owner) দায়িত্ব হস্তান্তর',
+              'আপনি কি নিশ্চিতভাবে সমিতির প্রতিষ্ঠাতা (Owner) দায়িত্ব ' + m.name + '-এর কাছে হস্তান্তর করতে চান? এরপর আপনার রোল Co-Admin হয়ে যাবে।',
+              'হ্যাঁ, হস্তান্তর করুন',
+              async function() {
+                var res = await FS.Api.call('member_transfer_owner', { somity_id: FS.App.activeSomityId, target_member_id: m.member_id });
+                FS.UI.toast(res.ok ? res.message : (res.error || 'ব্যর্থ'));
+                if (res.ok) FS.App.refreshActive(true);
+              }, true
+            );
           };
         }
       }
@@ -795,21 +850,43 @@
     };
   }
 
-  function renderBackupPreview(slot, state) {
-    slot.innerHTML =
-      '<div class="neo-card">' +
-        '<h3 style="margin:0 0 6px;">লোকাল ও ক্লাউড ব্যাকআপ</h3>' +
-        '<div class="muted" style="margin-bottom:12px;">ব্যাকএন্ডে ৭-দিন রোটেটিং ড্রাইভ ব্যাকআপ ইতিমধ্যেই রেডি আছে। ধাপ ৭-এ পূর্ণাঙ্গ ক্লাউড ব্যাকআপ/রিস্টোর প্যানেল ও অটো-সিঙ্ক যুক্ত হবে।</div>' +
-        '<button id="btn-quick-json" class="btn btn-gold" style="width:100%;">এখনই ফোনে JSON স্ন্যাপশট ডাউনলোড করুন</button>' +
-      '</div>';
-    document.getElementById('btn-quick-json').onclick = function() {
-      var json = JSON.stringify(state, null, 2);
-      var blob = new Blob([json], { type: 'application/json' });
-      var a = document.createElement('a');
-      a.href = URL.createObjectURL(blob);
-      a.download = 'somity_snapshot_' + FS.curPeriod() + '.json';
-      a.click();
-      FS.UI.toast('স্ন্যাপশট ডাউনলোড হয়েছে');
-    };
+  function openSelfProfileModal(state, memberId) {
+    var m = (state.members || []).find(function(x) { return x.member_id === memberId; });
+    if (!m) return;
+    var newPhoto = undefined;
+
+    FS.UI.openModal('আমার প্রোফাইল আপডেট (ছবি ও ঠিকানা)',
+      '<div class="neo-inset muted" style="margin-bottom:10px;font-size:12px;">আপনার নাম, মোবাইল নম্বর ও শেয়ার শুধু সমিতি অ্যাডমিন পরিবর্তন করতে পারবেন। এখান থেকে আপনি নিজের ছবি ও ঠিকানা/এলাকা আপডেট করতে পারবেন।</div>' +
+      '<div style="text-align:center;margin-bottom:10px;">' +
+        '<img id="sp-prof-prev" src="' + FS.esc(m.photo_url || './icon-192.png') + '" width="76" height="76" style="border-radius:50%;object-fit:cover;box-shadow:var(--shadow-out-sm);" alt="" />' +
+      '</div>' +
+      '<label class="field-lbl">নতুন প্রোফাইল ছবি (ঐচ্ছিক)</label>' +
+      '<input id="sp-prof-photo" type="file" accept="image/*" class="neo-input" />' +
+      '<label class="field-lbl">আমার ঠিকানা / এলাকা</label>' +
+      '<input id="sp-prof-area" class="neo-input" value="' + FS.esc(m.area || 'সাধারণ') + '" placeholder="গ্রাম / পাড়া / এলাকা" />' +
+      '<button id="btn-sp-prof-save" class="btn btn-coral" style="width:100%;margin-top:14px;">প্রোফাইল সেভ করুন</button>',
+      function() {
+        document.getElementById('sp-prof-photo').onchange = async function(e) {
+          var f = e.target.files && e.target.files[0];
+          if (!f) return;
+          newPhoto = await FS.UI.compressImageFile(f, 200);
+          document.getElementById('sp-prof-prev').src = newPhoto;
+          FS.UI.toast('নতুন ছবি প্রস্তুত');
+        };
+        document.getElementById('btn-sp-prof-save').onclick = async function() {
+          var payload = {
+            somity_id: FS.App.activeSomityId,
+            area: document.getElementById('sp-prof-area').value.trim() || 'সাধারণ'
+          };
+          if (newPhoto !== undefined) payload.photo_url = newPhoto;
+          var btn = document.getElementById('btn-sp-prof-save');
+          btn.disabled = true; btn.textContent = 'সেভ হচ্ছে...';
+          var r = await FS.Api.call('member_self_profile_save', payload);
+          btn.disabled = false;
+          FS.UI.toast(r.ok ? r.message : (r.error || 'ব্যর্থ'));
+          if (r.ok) { FS.UI.closeModal(); FS.App.refreshActive(true); }
+        };
+      }
+    );
   }
 })(window);

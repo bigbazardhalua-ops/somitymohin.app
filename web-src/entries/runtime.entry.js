@@ -9,7 +9,8 @@
     chatPollTimer: null,
     lastKnownMsgCount: 0,
 
-    init: function() {
+    init: async function() {
+      if (FS.Store && typeof FS.Store.ready === 'function') await FS.Store.ready();
       FS.setTheme(FS.getTheme());
       if (global.FriendsBridge && typeof global.FriendsBridge.saveApiConfig === 'function') {
         global.FriendsBridge.saveApiConfig(FS.getApiUrl());
@@ -57,7 +58,9 @@
         FS.AppLock.checkAndShowIfNeeded(false);
       }
       if (FS.Updater) FS.Updater.checkAndEnforce();
-      FS.App.route();
+      if (!FS.App._autoRouteIfEligible()) {
+        FS.App.route();
+      }
     },
 
     updateHeader: function() {
@@ -95,15 +98,42 @@
       }
     },
 
+    _autoRouteIfEligible: function() {
+      var session = FS.Auth.getSession();
+      if (!session || !session.user) return false;
+      // 1. App Super Admin -> auto-open App Control Center directly
+      if (FS.Auth.isAppAdmin()) {
+        FS.App.inAppAdmin = true;
+        FS.App.activeSomityId = null;
+        FS.App.route();
+        return true;
+      }
+      // 2. User with exactly 1 Somity -> auto-open that Somity directly (zero extra Launcher tap)
+      var list = Array.isArray(session.somities) ? session.somities : [];
+      if (list.length === 1 && list[0] && list[0].somity_id) {
+        FS.App.inAppAdmin = false;
+        FS.App.openSomity(list[0].somity_id);
+        return true;
+      }
+      return false;
+    },
+
+    backToLauncher: function() {
+      FS.App.stopChatPoll();
+      FS.App.activeSomityId = null;
+      FS.App.inAppAdmin = false;
+      FS.App.route();
+    },
+
     afterAuth: function() {
       FS.App.stopChatPoll();
       FS.App.activeSomityId = null;
-      if (FS.AppLock) {
-        FS.AppLock.initResumeGuard();
-        FS.AppLock.checkAndShowIfNeeded(false);
-      }
+      FS.App.inAppAdmin = false;
+      if (FS.AppLock) FS.AppLock.checkAndShowIfNeeded(false);
       if (FS.Updater) FS.Updater.checkAndEnforce();
-      FS.App.route();
+      if (!FS.App._autoRouteIfEligible()) {
+        FS.App.route();
+      }
     },
 
     openAppAdmin: function() {
@@ -135,6 +165,7 @@
       var vLn = document.getElementById('view-launcher');
       var vSa = document.getElementById('view-app-admin');
       var vWs = document.getElementById('view-workspace');
+      if (!vAuth || !vLn || !vWs) return;
 
       if (!session || !session.user) {
         FS.App.stopChatPoll();
@@ -174,13 +205,18 @@
     openSomity: async function(somityId, initialTab) {
       FS.App.stopChatPoll();
       FS.App.activeSomityId = somityId;
+      FS.App.inAppAdmin = false;
       FS.App.activeTab = initialTab || 'home';
+      if (typeof FS.setWorkspaceView === 'function') FS.setWorkspaceView('admin');
       FS.App.lastKnownMsgCount = 0;
       document.querySelectorAll('.bottom-nav .nav-item').forEach(function(b) {
         b.classList.toggle('active', b.getAttribute('data-tab') === FS.App.activeTab);
       });
       FS.App.route();
-      await FS.App.refreshActive(true);
+      var s0 = FS.Auth.getSession();
+      var cachedSt = (s0 && s0.user) ? FS.Store.getSomityState(s0.user.user_id, somityId) : null;
+      var hasWarmCache = !!(cachedSt && Number(cachedSt.last_sync_ts || 0) > 0 && Array.isArray(cachedSt.members) && cachedSt.members.length > 0);
+      await FS.App.refreshActive(!hasWarmCache, hasWarmCache);
       if (FS.App.activeTab === 'chat') FS.App.startChatPoll();
     },
 
@@ -270,6 +306,7 @@
       if (!session || !session.user || !FS.App.activeSomityId) return;
       var state = FS.Store.getSomityState(session.user.user_id, FS.App.activeSomityId);
       var st = state.settings || {};
+      if (!document.getElementById('hdr-somity-name')) return;
 
       document.getElementById('hdr-somity-name').textContent = st.name || 'সমিতি';
       document.getElementById('hdr-somity-icon').src = st.icon_data_url || './icon-192.png';
@@ -287,6 +324,57 @@
 
   global.openFromAndroidNotification = function(somityId, tab) {
     if (somityId) FS.App.openSomity(somityId, tab || 'chat');
+  };
+
+  var lastBackPressTs = 0;
+
+  FS.App.handleBackPress = function() {
+    // 1. Respect mandatory Force-Update or App-Lock overlays (never bypass via Back)
+    if (document.getElementById('fs-force-update-overlay') || document.getElementById('fs-applock-overlay')) {
+      return 'blocked';
+    }
+    // 2. Close any open modal dialog first
+    var modalRoot = document.getElementById('modal-root');
+    if (modalRoot && modalRoot.innerHTML && modalRoot.innerHTML.trim() !== '') {
+      FS.UI.closeModal();
+      return 'closed_modal';
+    }
+    // 3. Inside App Admin Control Center -> return to Launcher
+    if (FS.App.inAppAdmin) {
+      FS.App.exitAppAdmin();
+      return 'exit_app_admin';
+    }
+    // 4. Inside a Somity workspace
+    if (FS.App.activeSomityId) {
+      if (FS.App.activeTab === 'chat' && FS.Chat && typeof FS.Chat.isInDmRoom === 'function' && FS.Chat.isInDmRoom()) {
+        FS.Chat.exitDmRoom();
+        return 'exit_dm';
+      }
+      if (FS.App.activeTab !== 'home') {
+        FS.App.switchTab('home');
+        return 'to_home_tab';
+      }
+      FS.App.backToLauncher();
+      return 'to_launcher';
+    }
+    // 5. On Launcher or Auth screen -> require double-back within 2.5 seconds to exit app!
+    var now = Date.now();
+    if (now - lastBackPressTs < 2500) {
+      lastBackPressTs = 0;
+      if (global.FriendsBridge && typeof global.FriendsBridge.exitApp === 'function') {
+        global.FriendsBridge.exitApp();
+      }
+      return 'exit_app';
+    }
+    lastBackPressTs = now;
+    if (FS.UI && typeof FS.UI.toast === 'function') {
+      FS.UI.toast('আবার ব্যাক চাপলে অ্যাপ বন্ধ হবে');
+    }
+    return 'warn_exit';
+  };
+
+  global.onAndroidBackPress = function() {
+    return FS.App.handleBackPress();
   };
 
   document.addEventListener('DOMContentLoaded', FS.App.init);

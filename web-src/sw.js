@@ -1,7 +1,7 @@
-const CACHE_NAME = 'friends-somity-v1.7.0';
+const CACHE_NAME = 'friends-somity-v2.0.3';
 const ASSETS = [
   './', './index.html', './style.css', './app.bundle.js', './manifest.json',
-  './icon-192.png', './icon-512.png',
+  './icon-192.png',
   './fonts/NotoSansBengali-Regular.woff2', './fonts/NotoSansBengali-Bold.woff2',
   './vendor/icons-offline.js', './vendor/charts-offline.js', './vendor/offline-xlsx.js'
 ];

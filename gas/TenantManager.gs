@@ -22,6 +22,15 @@ function handleCreateSomity_(user, body) {
   if (!isAppAdmin_(user) && gCfg.feature_flags && gCfg.feature_flags.allow_somity_create === false) {
     return { ok: false, error: 'নতুন সমিতি তৈরি সাময়িকভাবে বন্ধ রাখা হয়েছে। অ্যাপ অ্যাডমিনের সাথে যোগাযোগ করুন।' };
   }
+  var quota = computeUserSomityQuota_(master, user);
+  if (!quota.can_create) {
+    return {
+      ok: false,
+      code: 'QUOTA_LIMIT',
+      somity_quota: quota,
+      error: 'আপনি ইতিমধ্যেই আপনার অনুমোদিত সীমা (' + quota.allowed + 'টি সমিতি) পূর্ণ করেছেন। নতুন সমিতি খুলতে অ্যাপ অ্যাডমিনের অনুমতি নিন।'
+    };
+  }
   var somityId = 'SM_' + Utilities.getUuid().slice(0, 8).toUpperCase();
   var inviteCode = generateUniqueInviteCode_(master);
 
@@ -92,7 +101,8 @@ function handleCreateSomity_(user, body) {
   ]);
 
   var ownerMemberId = 'M_001';
-  appendPlainTextRow_(ss.getSheetByName('Members'), [ownerMemberId, user.user_id, user.phone, user.name, '001', 1, 'owner', 'active', 'মূল শাখা', '{}', '', now, now, '{}', '{}', '{}'], [2, 4]);
+  var ownerShares = (body.owner_shares !== undefined && Number(body.owner_shares) >= 0) ? Number(body.owner_shares) : 1;
+  appendPlainTextRow_(ss.getSheetByName('Members'), [ownerMemberId, user.user_id, user.phone, user.name, '001', ownerShares, 'owner', 'active', 'মূল শাখা', '{}', '', now, now, '{}', '{}', '{}'], [2, 4]);
   ss.getSheetByName('Policy_Acks').appendRow(['ACK_' + now, ownerMemberId, user.user_id, 1, now]);
   ['cash', 'bkash', 'nagad', 'bank'].forEach(function(acc) {
     ss.getSheetByName('Accounts_Summary').appendRow([acc, 0, now]);
@@ -112,16 +122,18 @@ function handleCreateSomity_(user, body) {
   try { rebuildHumanSheets_(ss, somityId); } catch (e) {}
   updatePingCache_(somityId, 'notice', user.name, '', user.user_id, 'notice', '');
 
-  return { ok: true, somity: settings, somities: listUserSomities_(master, user.user_id) };
+  return { ok: true, somity: settings, somities: listUserSomities_(master, user.user_id), somity_quota: computeUserSomityQuota_(master, user) };
 }
 
 function handleUpdateSomitySettings_(user, body) {
   var somityId = String(body.somity_id || '');
-  var perm = requireRole_(user.user_id, somityId, ['owner', 'admin']);
+  var perm = requireRole_(user.user_id, somityId, null);
   if (!perm.ok) return perm;
 
   var ctx = openSomityById_(somityId);
   if (!ctx) return { ok: false, error: 'সমিতি পাওয়া যায়নি' };
+  var myPerms = resolveMemberPerms_(ctx.ss, user.user_id, perm.role);
+  if (!myPerms.can_manage_settings) return { ok: false, error: 'সমিতির সেটিংস পরিবর্তনের অনুমতি আপনার নেই' };
 
   var cur = loadSomitySettings_(ctx.ss);
   var patch = body.settings || {};
@@ -185,8 +197,12 @@ function handleReviewJoinRequest_(user, body) {
   if (!rObj) return { ok: false, error: 'আবেদন পাওয়া যায়নি' };
 
   var somityId = String(rObj.values[1]);
-  var perm = requireRole_(user.user_id, somityId, ['owner', 'admin']);
+  var perm = requireRole_(user.user_id, somityId, null);
   if (!perm.ok) return perm;
+  var ctxChk = openSomityById_(somityId);
+  if (!ctxChk || !resolveMemberPerms_(ctxChk.ss, user.user_id, perm.role).can_approve_members) {
+    return { ok: false, error: 'সদস্য আবেদন অনুমোদনের অনুমতি আপনার নেই' };
+  }
 
   var now = Date.now();
   reqSh.getRange(rObj.rowIndex, 7).setValue(decision === 'approve' ? 'approved' : 'rejected');
@@ -223,7 +239,7 @@ function handleReviewJoinRequest_(user, body) {
 
 function handleAddShadowMember_(user, body) {
   var somityId = String(body.somity_id || '');
-  var perm = requireRole_(user.user_id, somityId, ['owner', 'admin']);
+  var perm = requireRole_(user.user_id, somityId, null);
   if (!perm.ok) return perm;
 
   var phone = normalizePhone_(body.phone);
@@ -232,6 +248,7 @@ function handleAddShadowMember_(user, body) {
 
   var master = getMasterSS_();
   var ctx = openSomityById_(somityId);
+  if (!resolveMemberPerms_(ctx.ss, user.user_id, perm.role).can_approve_members) return { ok: false, error: 'নতুন সদস্য যোগ করার অনুমতি আপনার নেই' };
   var mSh = ctx.ss.getSheetByName('Members');
   if (findRowByCol_(mSh, 2, phone)) return { ok: false, error: 'এই নম্বরের সদস্য ইতিমধ্যেই যুক্ত আছেন' };
 
@@ -244,7 +261,7 @@ function handleAddShadowMember_(user, body) {
   if (['member', 'auditor', 'officer', 'cashier', 'admin'].indexOf(role) === -1) role = 'member';
   if (role === 'admin' && perm.role !== 'owner') role = 'member';
   var area = String(body.area || 'সাধারণ').trim();
-  var shares = Math.max(1, Number(body.shares || 1));
+  var shares = (body.shares !== undefined && body.shares !== '') ? Math.max(0, Number(body.shares)) : 1;
   var nominee = JSON.stringify(body.nominee || {});
   var photo = String(body.photo_url || '').slice(0, 45000);
   var permsJson = JSON.stringify(body.perms || {});
@@ -288,13 +305,18 @@ function handleUpdateMember_(user, body) {
   ensureMemberExtraCols_(mSh);
   var vals = rObj.values.slice();
   while (vals.length < 16) vals.push('');
+  if (String(vals[6]) === 'owner' && perm.role !== 'owner') {
+    return { ok: false, error: 'প্রতিষ্ঠাতা (Owner)-এর তথ্য অন্য কেউ পরিবর্তন করতে পারবেন না।' };
+  }
   if (String(vals[6]) === 'owner' && body.status && body.status !== 'active') {
     return { ok: false, error: 'প্রতিষ্ঠাতা (Owner)-কে বাদ দেওয়া যাবে না। আগে Owner হস্তান্তর করুন।' };
   }
+  var oldName = String(vals[3] || '');
+  var oldShares = Number(vals[5] || 1);
   vals[2] = normalizePhone_(vals[2]);
   vals[4] = padMemberNo_(vals[4]);
   if (body.name) vals[3] = String(body.name).trim();
-  if (body.shares !== undefined) vals[5] = Math.max(1, Number(body.shares));
+  if (body.shares !== undefined) vals[5] = Math.max(0, Number(body.shares));
   if (body.role && perm.role === 'owner' && String(vals[6]) !== 'owner' && ['member', 'auditor', 'officer', 'cashier', 'admin'].indexOf(body.role) !== -1) {
     vals[6] = String(body.role);
   }
@@ -314,6 +336,9 @@ function handleUpdateMember_(user, body) {
 
   var master = getMasterSS_();
   updateMasterMembership_(master, String(vals[2]), somityId, String(vals[1]), String(vals[6]), String(vals[7]));
+  if (String(vals[3]) !== oldName || Number(vals[5]) !== oldShares) {
+    try { rebuildHumanSheets_(ctx.ss, somityId); } catch (e) {}
+  }
   appendAudit_(ctx.ss, user, 'MEMBER_UPDATE', String(vals[0]), { role: vals[6], status: vals[7], shares: vals[5] });
   return { ok: true };
 }
@@ -354,10 +379,13 @@ function handleTransferOwner_(user, body) {
 
 function handleUpdatePolicy_(user, body) {
   var somityId = String(body.somity_id || '');
-  var perm = requireRole_(user.user_id, somityId, ['owner', 'admin']);
+  var perm = requireRole_(user.user_id, somityId, null);
   if (!perm.ok) return perm;
 
   var ctx = openSomityById_(somityId);
+  if (!resolveMemberPerms_(ctx.ss, user.user_id, perm.role).can_manage_policy) {
+    return { ok: false, error: 'নীতিমালা পরিবর্তনের অনুমতি আপনার নেই' };
+  }
   var pSh = ctx.ss.getSheetByName('Policies');
   var pRows = pSh.getDataRange().getValues();
   var maxVer = 0;
@@ -469,4 +497,172 @@ function ensureMemberPermsCol_(mSh) {
   if (mSh.getLastColumn() < 14 || String(mSh.getRange(1, 14).getValue()) !== 'perms_json') {
     mSh.getRange(1, 14).setValue('perms_json');
   }
+}
+
+function handleMemberSelfProfileSave_(user, body) {
+  var somityId = String(body.somity_id || '');
+  var perm = requireRole_(user.user_id, somityId, null);
+  if (!perm.ok) return perm;
+
+  var ctx = openSomityById_(somityId);
+  if (!ctx) return { ok: false, error: 'সমিতি পাওয়া যায়নি' };
+
+  var mSh = ctx.ss.getSheetByName('Members');
+  var rObj = findRowByCol_(mSh, 1, user.user_id);
+  if (!rObj) return { ok: false, error: 'আপনার সদস্য প্রোফাইল পাওয়া যায়নি' };
+
+  ensureMemberExtraCols_(mSh);
+  var vals = rObj.values.slice();
+  while (vals.length < 16) vals.push('');
+
+  // Strictly restrict self-edit to area/address and profile photo ONLY (name, phone, shares, role, status remain locked!)
+  if (body.area !== undefined) vals[8] = String(body.area || '').trim().slice(0, 100) || 'সাধারণ';
+  if (body.photo_url !== undefined) vals[10] = String(body.photo_url || '').slice(0, 45000);
+  vals[12] = Date.now();
+
+  mSh.getRange(rObj.rowIndex, 3).setNumberFormat('@');
+  mSh.getRange(rObj.rowIndex, 5).setNumberFormat('@');
+  mSh.getRange(rObj.rowIndex, 1, 1, 16).setValues([vals.slice(0, 16)]);
+
+  appendAudit_(ctx.ss, user, 'MEMBER_SELF_PROFILE', String(vals[0]), { area: vals[8], photo_updated: body.photo_url !== undefined });
+  return { ok: true, area: vals[8], message: 'আপনার প্রোফাইল (ছবি ও ঠিকানা) আপডেট হয়েছে ✓' };
+}
+
+/* ==================== SOMITY CREATION QUOTA & APP-ADMIN APPROVAL (v2.0.2) ==================== */
+
+function ensureQuotaReqSheet_(master) {
+  var sh = master.getSheetByName('Somity_Quota_Requests');
+  if (!sh) {
+    sh = master.insertSheet('Somity_Quota_Requests');
+    sh.appendRow([
+      'req_id', 'user_id', 'phone', 'name', 'owned_count', 'reason',
+      'status', 'admin_note', 'reviewed_by', 'created_at', 'updated_at'
+    ]);
+    sh.setFrozenRows(1);
+  }
+  return sh;
+}
+
+function computeUserSomityQuota_(master, user) {
+  var uid = String((user && user.user_id) || '');
+  var isSuper = isAppAdmin_(user);
+  var sRows = master.getSheetByName('Somities').getDataRange().getValues();
+  var owned = 0;
+  for (var i = 1; i < sRows.length; i++) {
+    if (String(sRows[i][6]) === uid) owned++;
+  }
+
+  var qSh = ensureQuotaReqSheet_(master);
+  var qRows = qSh.getDataRange().getValues();
+  var approvedSlots = 0;
+  var pendingReq = null;
+  var lastRejected = null;
+  for (var j = 1; j < qRows.length; j++) {
+    if (String(qRows[j][1]) !== uid) continue;
+    var st = String(qRows[j][6] || '');
+    var obj = {
+      req_id: String(qRows[j][0]),
+      reason: String(qRows[j][5] || ''),
+      status: st,
+      admin_note: String(qRows[j][7] || ''),
+      reviewed_by: String(qRows[j][8] || ''),
+      created_at: Number(qRows[j][9] || 0),
+      updated_at: Number(qRows[j][10] || 0)
+    };
+    if (st === 'approved') approvedSlots++;
+    else if (st === 'pending') pendingReq = obj;
+    else if (st === 'rejected') lastRejected = obj;
+  }
+
+  var allowed = isSuper ? 9999 : (1 + approvedSlots);
+  var remaining = Math.max(0, allowed - owned);
+  return {
+    owned: owned,
+    allowed: allowed,
+    remaining: remaining,
+    can_create: isSuper || owned < allowed,
+    pending_request: pendingReq,
+    last_rejected: pendingReq ? null : lastRejected
+  };
+}
+
+function listAllQuotaRequests_(master) {
+  var qSh = ensureQuotaReqSheet_(master);
+  var rows = qSh.getDataRange().getValues();
+  var out = [];
+  for (var i = rows.length - 1; i >= 1; i--) {
+    out.push({
+      req_id: String(rows[i][0]),
+      user_id: String(rows[i][1]),
+      phone: normalizePhone_(rows[i][2]),
+      name: String(rows[i][3] || ''),
+      owned_count: Number(rows[i][4] || 0),
+      reason: String(rows[i][5] || ''),
+      status: String(rows[i][6] || 'pending'),
+      admin_note: String(rows[i][7] || ''),
+      reviewed_by: String(rows[i][8] || ''),
+      created_at: Number(rows[i][9] || 0),
+      updated_at: Number(rows[i][10] || 0)
+    });
+  }
+  return out;
+}
+
+function handleSomityQuotaRequest_(user, body) {
+  var master = getMasterSS_();
+  var quota = computeUserSomityQuota_(master, user);
+  if (quota.can_create) {
+    return { ok: false, error: 'আপনার ইতিমধ্যেই নতুন সমিতি খোলার অনুমতি চালু আছে। সরাসরি নতুন সমিতি খুলতে পারবেন।', somity_quota: quota };
+  }
+  if (quota.pending_request) {
+    return { ok: false, error: 'আপনার একটি আবেদন ইতিমধ্যেই অ্যাপ অ্যাডমিনের অনুমোদনের অপেক্ষায় আছে।', somity_quota: quota };
+  }
+  var reason = String(body.reason || '').trim().slice(0, 240);
+  if (reason.length < 4) {
+    return { ok: false, error: 'নতুন সমিতি খোলার কারণ সংক্ষেপে লিখুন (কমপক্ষে ৪ অক্ষর)' };
+  }
+
+  var qSh = ensureQuotaReqSheet_(master);
+  var reqId = 'QTA_' + Date.now();
+  var now = Date.now();
+  appendPlainTextRow_(qSh, [
+    reqId, user.user_id, user.phone, user.name, quota.owned, reason,
+    'pending', '', '', now, now
+  ], [2]);
+
+  return {
+    ok: true,
+    req_id: reqId,
+    status: 'pending',
+    somity_quota: computeUserSomityQuota_(master, user),
+    message: 'নতুন সমিতি খোলার আবেদন অ্যাপ অ্যাডমিনের কাছে পাঠানো হয়েছে ✓'
+  };
+}
+
+function handleAdminQuotaReview_(user, body) {
+  var gate = requireAppAdmin_(user);
+  if (!gate.ok) return gate;
+
+  var reqId = String(body.req_id || '');
+  var decision = String(body.decision || 'approve');
+  var adminNote = String(body.admin_note || '').trim().slice(0, 240);
+
+  var master = getMasterSS_();
+  var qSh = ensureQuotaReqSheet_(master);
+  var rowObj = findRowByCol_(qSh, 0, reqId);
+  if (!rowObj) return { ok: false, error: 'আবেদন পাওয়া যায়নি' };
+
+  var r = rowObj.values;
+  if (String(r[6]) !== 'pending') {
+    return { ok: false, error: 'এই আবেদনটি ইতিমধ্যেই প্রসেস করা হয়েছে (' + r[6] + ')' };
+  }
+
+  var now = Date.now();
+  if (decision === 'reject') {
+    qSh.getRange(rowObj.rowIndex, 7, 1, 5).setValues([['rejected', adminNote || 'অ্যাপ অ্যাডমিন বাতিল করেছেন — প্রয়োজনে পুনরায় আবেদন করুন', user.name, r[9], now]]);
+    return { ok: true, status: 'rejected', message: 'সমিতি খোলার আবেদন বাতিল করা হয়েছে (ইউজার প্রয়োজনে আবার আবেদন করতে পারবেন)।' };
+  }
+
+  qSh.getRange(rowObj.rowIndex, 7, 1, 5).setValues([['approved', adminNote || '+১ নতুন সমিতি খোলার অনুমতি দেওয়া হলো', user.name, r[9], now]]);
+  return { ok: true, status: 'approved', message: String(r[3] || 'ইউজার') + '-এর জন্য +১ নতুন সমিতি খোলার ট্যাব ওপেন করা হয়েছে ✓' };
 }

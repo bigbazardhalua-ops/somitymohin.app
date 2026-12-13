@@ -11,6 +11,8 @@
       var memberSavings = {};
       var memberAdvanceCredit = {};
       var paidInPeriod = {};
+      var otherPaidInPeriod = 0;
+      var hasAnonLedger = false;
       var totalSavings = 0;
       var totalFines = 0;
       var totalOfficeIn = 0;
@@ -47,10 +49,13 @@
         if (t === 'installment' || t === 'deposit') {
           wallets[acc] += amt;
           totalSavings += amt;
-          if (tx.member_id) {
+          var txPer = FS.normalizePeriod(tx.period);
+          if (tx.member_id === '__OTHER_MEMBER__') {
+            hasAnonLedger = true;
+            if (txPer === period) otherPaidInPeriod += amt;
+          } else if (tx.member_id) {
             memberPrincipal[tx.member_id] = (memberPrincipal[tx.member_id] || 0) + amt;
             memberSavings[tx.member_id] = (memberSavings[tx.member_id] || 0) + amt;
-            var txPer = FS.normalizePeriod(tx.period);
             if (txPer === period) {
               paidInPeriod[tx.member_id] = (paidInPeriod[tx.member_id] || 0) + amt;
               if (String(tx.is_advance) === 'yes') {
@@ -62,7 +67,7 @@
         } else if (t === 'onetime_capital') {
           wallets[acc] += amt;
           totalSavings += amt;
-          if (tx.member_id) {
+          if (tx.member_id === '__OTHER_MEMBER__') { hasAnonLedger = true; } else if (tx.member_id) {
             memberPrincipal[tx.member_id] = (memberPrincipal[tx.member_id] || 0) + amt;
             memberSavings[tx.member_id] = (memberSavings[tx.member_id] || 0) + amt;
           }
@@ -70,7 +75,7 @@
         } else if (t === 'withdraw') {
           wallets[acc] -= amt;
           totalSavings -= amt;
-          if (tx.member_id) {
+          if (tx.member_id === '__OTHER_MEMBER__') { hasAnonLedger = true; } else if (tx.member_id) {
             memberPrincipal[tx.member_id] = (memberPrincipal[tx.member_id] || 0) - amt;
             memberSavings[tx.member_id] = (memberSavings[tx.member_id] || 0) - amt;
           }
@@ -116,7 +121,7 @@
           totalAssetReturnIn += amt;
         } else if (t === 'dividend') {
           totalDividend += amt;
-          if (tx.member_id) {
+          if (tx.member_id === '__OTHER_MEMBER__') { hasAnonLedger = true; } else if (tx.member_id) {
             memberDividend[tx.member_id] = (memberDividend[tx.member_id] || 0) + amt;
             memberSavings[tx.member_id] = (memberSavings[tx.member_id] || 0) + amt;
           }
@@ -140,6 +145,13 @@
         }
       });
 
+      var canSeeAllLoans = FS.hasPerm(state, 'can_manage_loans') || FS.hasPerm(state, 'can_view_audit') || FS.hasPerm(state, 'can_collect');
+      if (!canSeeAllLoans && state.loan_summary) {
+        activeLoansCount = Number(state.loan_summary.active_count || 0);
+        totalLoansReceivable = Number(state.loan_summary.total_receivable || 0);
+        totalLoansPayable = Number(state.loan_summary.total_payable || 0);
+      }
+
       var liquidTotal = wallets.cash + wallets.bkash + wallets.nagad + wallets.bank;
       var loanCashNetOut = totalLoanDisbursed - totalLoanRepaid;
       var payableCashNetIn = totalLoanTaken - totalLoanTakenRepaid;
@@ -156,7 +168,10 @@
       var totalFund = Math.round(liquidTotal + totalLoansReceivable + Math.max(0, assetNetInvested));
       var activeMembers = (state.members || []).filter(function(m) { return m.status === 'active'; });
       var instAmt = Number((state.settings || {}).installment_amount || 500);
-      var expectedMonthly = activeMembers.reduce(function(acc, m) {
+      var shareholderMembers = activeMembers.filter(function(m) {
+        return m.shares === undefined || m.shares === '' || Number(m.shares) > 0;
+      });
+      var expectedMonthly = shareholderMembers.reduce(function(acc, m) {
         var r = FS.SmartPay ? FS.SmartPay.getRateForMonth(state, m, period) : (Math.max(1, Number(m.shares || 1)) * instAmt);
         return acc + r;
       }, 0);
@@ -165,7 +180,7 @@
       var defaulters = [];
       var paidMembers = [];
 
-      activeMembers.forEach(function(m) {
+      shareholderMembers.forEach(function(m) {
         var req = FS.SmartPay ? FS.SmartPay.getRateForMonth(state, m, period) : (Math.max(1, Number(m.shares || 1)) * instAmt);
         var effPaid = paidInPeriod[m.member_id] || 0;
         var advCredit = memberAdvanceCredit[m.member_id] || 0;
@@ -177,6 +192,15 @@
         }
       });
 
+      if (hasAnonLedger && otherPaidInPeriod > 0) {
+        collectedMonthly = Math.min(expectedMonthly, collectedMonthly + otherPaidInPeriod);
+      }
+      var paidCount = paidMembers.length;
+      var unpaidCount = defaulters.length;
+      if (hasAnonLedger && state.public_period_stats && state.public_period_stats.period === period) {
+        paidCount = Number(state.public_period_stats.paid_count || 0);
+        unpaidCount = Number(state.public_period_stats.unpaid_count || 0);
+      }
       var pct = expectedMonthly > 0 ? Math.min(100, Math.round((collectedMonthly / expectedMonthly) * 100)) : 0;
 
       return {
@@ -208,6 +232,9 @@
         activeMembers: activeMembers,
         defaulters: defaulters,
         paidMembers: paidMembers,
+        paidCount: paidCount,
+        unpaidCount: unpaidCount,
+        hasAnonLedger: hasAnonLedger,
         assetsSide: assetsSide,
         equitySide: equitySide,
         doubleEntryDiff: doubleEntryDiff,
@@ -229,6 +256,8 @@
       var isStaff = FS.hasPerm(state, 'can_collect');
       var isAdmin = FS.hasPerm(state, 'can_approve_members');
       var isHubUser = state.role !== 'member';
+      var isMemberView = FS.isMemberViewActive(state);
+      var showAdminFeatures = isHubUser && !isMemberView;
       var isPro = FS.getUiMode() === 'pro';
 
       var pinned = (state.chat || []).filter(function(m) { return m.is_pinned === 'yes'; }).slice(-1)[0];
@@ -245,7 +274,16 @@
         '</div>';
       }
 
-      // 2. Policy Ack & Pending Join Requests Alerts
+      // 1.5 Hybrid Workspace View Toggle for Owner & Staff (Admin Panel <-> My Member View)
+      if (isHubUser) {
+        html +=
+          '<div class="seg-tabs" style="margin-bottom:12px;">' +
+            '<button class="seg-tab ' + (!isMemberView ? 'active' : '') + '" data-ws-view="admin">অ্যাডমিন প্যানেল</button>' +
+            '<button class="seg-tab ' + (isMemberView ? 'active' : '') + '" data-ws-view="member">আমার সদস্য ভিউ</button>' +
+          '</div>';
+      }
+
+      // 2. Policy Ack & Pending Alerts (Admin alerts shown ONLY in Admin Panel mode)
       if (!myAck) {
         html += '<div class="glass-card row-between" style="padding:11px 14px;">' +
           '<div><strong>নীতিমালা (v' + FS.toBn(latestPolVer) + ') সম্মতি বাকি</strong><div class="muted">পড়ে "আমি একমত" বাটনে ট্যাপ করুন</div></div>' +
@@ -253,13 +291,13 @@
         '</div>';
       }
       var pendingPayReqs = (state.payment_requests || []).filter(function(r) { return r.status === 'pending'; });
-      if (isStaff && pendingPayReqs.length > 0) {
+      if (showAdminFeatures && isStaff && pendingPayReqs.length > 0) {
         html += '<div class="glass-card row-between" style="border-left:4px solid #10B981;padding:11px 14px;">' +
           '<div><strong>' + FS.toBn(pendingPayReqs.length) + 'টি সেল্ফ পেমেন্ট রিকোয়েস্ট</strong><div class="muted">যাচাই করে ১-ক্লিকে অনুমোদন করুন</div></div>' +
           '<button id="hm-go-payreqs" class="btn btn-sm btn-green">দেখুন</button>' +
         '</div>';
       }
-      if (isAdmin && (state.join_requests || []).length > 0) {
+      if (showAdminFeatures && isAdmin && (state.join_requests || []).length > 0) {
         html += '<div class="glass-card row-between" style="padding:11px 14px;">' +
           '<div><strong>' + FS.toBn(state.join_requests.length) + ' জন নতুন যোগদানের আবেদন</strong><div class="muted">সদস্য ট্যাবে অ্যাপ্রুভ করুন</div></div>' +
           '<button id="hm-go-reqs" class="btn btn-sm btn-blue">অ্যাপ্রুভ</button>' +
@@ -289,13 +327,18 @@
               '<div style="font-weight:700;font-size:16px;color:var(--accent-green);">' + FS.taka(mySavings) + '</div>' +
             '</div>' +
           '</div>' +
-          (isPro ?
+          ((isPro || isMemberView) ?
             '<div class="neo-inset" style="margin-top:10px;font-size:12.5px;">' +
-              '<div class="row-between"><span class="muted">আজকের মোট আদায়</span><strong>' + FS.taka(c.todayCollected) + '</strong></div>' +
-              '<div class="row-between" style="margin-top:4px;"><span class="muted">চলমান ঋণ (' + FS.toBn(c.activeLoansCount) + 'টি) বকেয়া</span><strong>' + FS.taka(c.totalLoansReceivable) + '</strong></div>' +
+              '<div class="row-between"><span class="muted">সমিতির মোট সদস্য সঞ্চয়</span><strong>' + FS.taka(c.totalSavings) + '</strong></div>' +
+              '<div class="row-between" style="margin-top:4px;"><span class="muted">চলমান ঋণ (' + FS.toBn(c.activeLoansCount) + 'টি) মোট বকেয়া</span><strong>' + FS.taka(c.totalLoansReceivable) + '</strong></div>' +
               '<div class="row-between" style="margin-top:4px;"><span class="muted">বিনিয়োগকৃত মূলধন (FDR/জমি/প্রকল্প)</span><strong>' + FS.taka(c.assetNetInvested) + '</strong></div>' +
               '<div class="row-between" style="margin-top:4px;"><span class="muted">সমিতির দেনা (Loan Payable)</span><strong style="color:var(--accent);">' + FS.taka(c.totalLoansPayable) + '</strong></div>' +
               '<div class="row-between" style="margin-top:4px;"><span class="muted">বণ্টনযোগ্য নিট মুনাফা</span><strong style="color:var(--accent-green);">' + FS.taka(c.netProfit) + '</strong></div>' +
+              (isMemberView
+                ? ((!c.hasAnonLedger || (state.public_period_stats && state.public_period_stats.period === c.period))
+                    ? '<div class="row-between" style="margin-top:4px;"><span class="muted">চলতি মাসের আদায় অবস্থান</span><strong>পরিশোধিত ' + FS.toBn(c.paidCount) + ' জন • বাকি ' + FS.toBn(c.unpaidCount) + ' জন</strong></div>'
+                    : '')
+                : '<div class="row-between" style="margin-top:4px;"><span class="muted">আজকের মোট আদায়</span><strong>' + FS.taka(c.todayCollected) + '</strong></div>') +
             '</div>' : '') +
         '</div>';
 
@@ -356,7 +399,7 @@
           '</div>' +
         '</div>' +
         '<div class="neo-card">' +
-          '<div class="row-between"><span style="font-weight:700;">১২ মাসের বার্ষিক জমা (' + FS.toBn(selYear) + ')</span><button id="hm-open-repcenter" class="btn btn-sm btn-gold">রিপোর্ট কেন্দ্র</button></div>' +
+          '<div class="row-between"><span style="font-weight:700;">১২ মাসের বার্ষিক জমা (' + FS.toBn(selYear) + ')</span>' + (showAdminFeatures && FS.hasPerm(state, 'can_export_reports') ? '<button id="hm-open-repcenter" class="btn btn-sm btn-gold">রিপোর্ট কেন্দ্র</button>' : '') + '</div>' +
           '<div class="year-bars">' +
             monthlyTotals.map(function(v, idx) {
               var h = v > 0 ? Math.max(10, Math.round((v / maxMonthVal) * 100)) : 4;
@@ -384,114 +427,141 @@
       if (appCfg.broadcast_notice) {
         html = '<div class="broadcast-strip"><strong>সিস্টেম নোটিশ: </strong>' + FS.esc(appCfg.broadcast_notice) + '</div>' + html;
       }
-      if (isHubUser) {
+      // 5A. Personal Member Status Portal (Shown for Regular Members AND Admins in 'আমার সদস্য ভিউ')
+      if (isMemberView && myMem) {
+        var isZeroShareMgr = myMem.shares !== undefined && myMem.shares !== '' && Number(myMem.shares) === 0;
+        var msMy = (!isZeroShareMgr && FS.SmartPay) ? FS.SmartPay.computeMemberStatus(state, myMem) : null;
+        html +=
+          '<div class="neo-card" style="padding:13px;">' +
+            '<div class="row-between" style="margin-bottom:8px;">' +
+              '<div><strong>আমার সদস্য পোর্টাল</strong>' +
+              '<div class="muted">' + FS.esc(myMem.name) + ' • #' + FS.esc(FS.padMemberNo(myMem.member_no)) + ' • ' + FS.esc(FS.ROLE_LABELS[state.role] || state.role) + '</div></div>' +
+              (isZeroShareMgr ? '<span class="badge badge-blue">শুধু ম্যানেজার (০ শেয়ার)</span>' : '<span class="badge badge-green">শেয়ার: ' + FS.toBn(myMem.shares || 1) + '</span>') +
+            '</div>' +
+            (isZeroShareMgr
+              ? '<div class="neo-inset muted" style="margin-bottom:9px;font-size:12px;">আপনি এই সমিতিতে ০-শেয়ার ম্যানেজার হিসেবে আছেন (মাসিক কিস্তিমুক্ত)।</div>'
+              : (msMy
+                ? '<div class="neo-inset" style="margin-bottom:9px;font-size:12px;">' +
+                    '<div class="row-between"><span>পরিশোধিত মাস:</span><strong>' + FS.esc(msMy.paidThroughLabel) + '</strong></div>' +
+                    (msMy.initialDepositRequired > 0 ? '<div class="row-between" style="margin-top:3px;"><span>প্রাথমিক জমা:</span><strong>' + FS.taka(msMy.initialDepositPaid) + ' / ' + FS.taka(msMy.initialDepositRequired) + '</strong></div>' : '') +
+                    '<div class="row-between" style="margin-top:3px;"><span>অবস্থা:</span><strong style="color:' + (msMy.dueAmount > 0 ? 'var(--accent)' : 'var(--accent-green)') + ';">' +
+                      (msMy.dueAmount > 0 ? ('বকেয়া ' + FS.taka(msMy.dueAmount) + ' (' + FS.toBn(msMy.dueMonths) + ' মাস)') : (msMy.advanceAmount > 0 ? ('অগ্রিম ' + FS.taka(msMy.advanceAmount) + ' (' + FS.toBn(msMy.advanceMonths) + ' মাস)') : 'হালনাগাদ ✓')) +
+                    '</strong></div>' +
+                  '</div>'
+                : '')) +
+            (!isZeroShareMgr ? '<button id="qa-self-pay" class="btn btn-coral" style="width:100%;margin-bottom:8px;">' + FSIcons.svg('plus', 15) + ' আমি কিস্তি পাঠিয়েছি (পেমেন্ট রিকোয়েস্ট)</button>' : '') +
+            '<div class="grid-2" style="gap:7px;">' +
+              '<button id="qa-my-pb" class="btn btn-sm btn-blue">আমার পাসবই</button>' +
+              '<button id="qa-my-idcard" class="btn btn-sm btn-gold">ID কার্ড</button>' +
+              '<button id="qa-my-kyc" class="btn btn-sm">আমার KYC</button>' +
+              '<button id="qa-my-prof" class="btn btn-sm">ছবি / ঠিকানা</button>' +
+            '</div>' +
+          '</div>';
+      }
+
+      // 5B. Staff & Admin Command Actions (Shown ONLY in 'অ্যাডমিন প্যানেল' mode)
+      if (showAdminFeatures) {
         html +=
           '<div class="grid-2" style="margin-bottom:10px;">' +
             (isStaff
               ? '<button id="qa-collect" class="btn btn-coral">' + FSIcons.svg('plus', 16) + ' কিস্তি / জমা এন্ট্রি</button>'
               : '<button id="qa-ledger" class="btn btn-blue">' + FSIcons.svg('ledger', 16) + ' হিসাব ও অডিট</button>') +
             (isStaff
-              ? '<button id="qa-expense" class="btn btn-blue">− খরচ / ব্যয় এন্ট্রি</button>'
+              ? '<button id="qa-bulk-collect" class="btn btn-green">' + FSIcons.svg('check', 16) + ' বাল্ক আদায় (মিটিং)</button>'
               : '<button id="qa-hub" class="btn btn-gold">' + FSIcons.svg('settings', 16) + ' আমার দায়িত্ব</button>') +
           '</div>' +
           (isStaff
-            ? '<button id="qa-hub" class="btn btn-gold" style="width:100%;margin-bottom:14px;">' + FSIcons.svg('settings', 16) + (state.role === 'owner' ? ' সমিতি অ্যাডমিন কমান্ড হাব' : ' আমার বরাদ্দকৃত দায়িত্ব হাব') + '</button>'
+            ? '<div class="grid-2" style="margin-bottom:14px;">' +
+                '<button id="qa-expense" class="btn btn-blue">− খরচ / ব্যয় এন্ট্রি</button>' +
+                '<button id="qa-hub" class="btn btn-gold">' + FSIcons.svg('settings', 15) + (state.role === 'owner' ? ' অ্যাডমিন হাব' : ' আমার দায়িত্ব') + '</button>' +
+              '</div>'
             : '');
-      } else {
-        html +=
-          '<div class="neo-card" style="padding:13px;">' +
+      }
+
+      // 5.5 High-Due Priority Alert & 6. Named Daily Defaulter List (Admin/Staff Panel ONLY — never expose other members' dues to regular members!)
+      if (showAdminFeatures) {
+        var highDues = FS.SmartPay ? FS.SmartPay.getHighDueList(state) : [];
+        if (isStaff && highDues.length > 0) {
+          html += '<div class="neo-card">' +
             '<div class="row-between" style="margin-bottom:8px;">' +
-              '<div><strong>আমার সদস্য পোর্টাল</strong><div class="muted">কিস্তি পাঠান, ID কার্ড, KYC ও পাসবই</div></div>' +
-              '<span class="badge badge-blue">স্তর ৪</span>' +
+              '<strong>সর্বোচ্চ বকেয়া অগ্রাধিকার (High-Due)</strong>' +
+              '<span class="badge badge-coral">' + FS.toBn(highDues.length) + ' জন</span>' +
             '</div>' +
-            (myMem && FS.SmartPay ? (function() {
-              var ms = FS.SmartPay.computeMemberStatus(state, myMem);
-              return '<div class="neo-inset" style="margin-bottom:9px;font-size:12px;">' +
-                '<div class="row-between"><span>পরিশোধিত মাস:</span><strong>' + FS.esc(ms.paidThroughLabel) + '</strong></div>' +
-                (ms.initialDepositRequired > 0 ? '<div class="row-between" style="margin-top:3px;"><span>প্রাথমিক জমা:</span><strong>' + FS.taka(ms.initialDepositPaid) + ' / ' + FS.taka(ms.initialDepositRequired) + '</strong></div>' : '') +
-                '<div class="row-between" style="margin-top:3px;"><span>অবস্থা:</span><strong style="color:' + (ms.dueAmount > 0 ? 'var(--accent)' : 'var(--accent-green)') + ';">' +
-                  (ms.dueAmount > 0 ? ('বকেয়া ' + FS.taka(ms.dueAmount) + ' (' + FS.toBn(ms.dueMonths) + ' মাস)') : (ms.advanceAmount > 0 ? ('অগ্রিম ' + FS.taka(ms.advanceAmount) + ' (' + FS.toBn(ms.advanceMonths) + ' মাস)') : 'হালনাগাদ ✓')) +
-                '</strong></div>' +
+            highDues.slice(0, 4).map(function(x) {
+              return '<div class="matrix-row">' +
+                '<div><strong>' + FS.esc(x.member.name) + '</strong> <span class="muted">#' + FS.esc(FS.padMemberNo(x.member.member_no)) + '</span>' +
+                '<div class="muted">মোট বকেয়া: <strong style="color:var(--accent);">' + FS.taka(x.status.dueAmount) + '</strong> (' + FS.toBn(x.status.dueMonths) + ' মাস)</div></div>' +
+                '<button class="btn btn-sm btn-coral" data-qpay="' + FS.esc(x.member.member_id) + '" data-qamt="' + x.status.dueAmount + '">আদায়</button>' +
               '</div>';
-            })() : '') +
-            '<button id="qa-self-pay" class="btn btn-coral" style="width:100%;margin-bottom:8px;">' + FSIcons.svg('plus', 15) + ' আমি কিস্তি পাঠিয়েছি (পেমেন্ট রিকোয়েস্ট)</button>' +
-            '<div class="grid-2">' +
-              '<button id="qa-my-idcard" class="btn btn-sm btn-gold">আমার ID কার্ড</button>' +
-              '<button id="qa-my-kyc" class="btn btn-sm btn-blue">আমার KYC ও পাসবই</button>' +
+            }).join('') +
+          '</div>';
+        }
+
+        html +=
+          '<div class="neo-card">' +
+            '<div class="row-between" style="margin-bottom:10px;">' +
+              '<div>' +
+                '<div style="font-weight:700;">আজকের আদায় ও বকেয়া তালিকা</div>' +
+                '<div class="muted">পরিশোধিত: ' + FS.toBn(c.paidMembers.length) + ' • বাকি: ' + FS.toBn(c.defaulters.length) + ' জন</div>' +
+              '</div>' +
+              '<div class="row-gap" style="gap:5px;">' +
+                (c.defaulters.length > 0 ? '<button id="btn-wa-all-due" class="btn btn-sm btn-green">বকেয়া WhatsApp</button>' : '') +
+                '<span class="badge badge-coral">তারিখ: ' + FS.toBn((state.settings || {}).due_day || 10) + '</span>' +
+              '</div>' +
             '</div>' +
+            (c.defaulters.length === 0
+              ? '<div class="neo-inset muted-center" style="color:var(--accent-green);font-weight:700;">সকল সদস্য চলতি মাসের কিস্তি পরিশোধ করেছেন ✓</div>'
+              : c.defaulters.slice(0, isPro ? 60 : 8).map(function(item) {
+                  var m = item.member;
+                  return '<div class="matrix-row">' +
+                    '<div>' +
+                      '<div style="font-weight:700;">' + FS.esc(m.name) + ' <span class="muted">#' + FS.esc(FS.padMemberNo(m.member_no)) + '</span></div>' +
+                      '<div class="muted">বকেয়া: <strong style="color:var(--accent);">' + FS.taka(item.due) + '</strong> • ' + FS.esc(m.area || 'সাধারণ') + '</div>' +
+                    '</div>' +
+                    '<div class="row-gap" style="gap:5px;">' +
+                      (isStaff ? '<button class="btn btn-sm btn-green" data-qpay="' + FS.esc(m.member_id) + '" data-qamt="' + item.due + '">আদায়</button>' : '') +
+                      '<button class="btn btn-sm" data-qsms="' + FS.esc(m.phone) + '" data-qname="' + FS.esc(m.name) + '" data-qdue="' + item.due + '">SMS</button>' +
+                    '</div>' +
+                  '</div>';
+                }).join('')
+            ) +
           '</div>';
       }
 
-      // 5.5 High-Due Priority Alert (Multi-Month Arrears)
-      var highDues = FS.SmartPay ? FS.SmartPay.getHighDueList(state) : [];
-      if (isStaff && highDues.length > 0) {
-        html += '<div class="neo-card">' +
-          '<div class="row-between" style="margin-bottom:8px;">' +
-            '<strong>সর্বোচ্চ বকেয়া অগ্রাধিকার (High-Due)</strong>' +
-            '<span class="badge badge-coral">' + FS.toBn(highDues.length) + ' জন</span>' +
-          '</div>' +
-          highDues.slice(0, 4).map(function(x) {
-            return '<div class="matrix-row">' +
-              '<div><strong>' + FS.esc(x.member.name) + '</strong> <span class="muted">#' + FS.esc(FS.padMemberNo(x.member.member_no)) + '</span>' +
-              '<div class="muted">মোট বকেয়া: <strong style="color:var(--accent);">' + FS.taka(x.status.dueAmount) + '</strong> (' + FS.toBn(x.status.dueMonths) + ' মাস)</div></div>' +
-              '<button class="btn btn-sm btn-coral" data-qpay="' + FS.esc(x.member.member_id) + '" data-qamt="' + x.status.dueAmount + '">আদায়</button>' +
-            '</div>';
-          }).join('') +
-        '</div>';
-      }
-
-      // 6. Morning Daily Collection & Defaulter List with 1-Tap Collect + Free SMS/WhatsApp
-      html +=
-        '<div class="neo-card">' +
-          '<div class="row-between" style="margin-bottom:10px;">' +
-            '<div>' +
-              '<div style="font-weight:700;">আজকের আদায় ও বকেয়া তালিকা</div>' +
-              '<div class="muted">পরিশোধিত: ' + FS.toBn(c.paidMembers.length) + ' • বাকি: ' + FS.toBn(c.defaulters.length) + ' জন</div>' +
-            '</div>' +
-            '<div class="row-gap" style="gap:5px;">' +
-              (c.defaulters.length > 0 ? '<button id="btn-wa-all-due" class="btn btn-sm btn-green">বকেয়া WhatsApp</button>' : '') +
-              '<span class="badge badge-coral">তারিখ: ' + FS.toBn((state.settings || {}).due_day || 10) + '</span>' +
-            '</div>' +
-          '</div>' +
-          (c.defaulters.length === 0
-            ? '<div class="neo-inset muted-center" style="color:var(--accent-green);font-weight:700;">সকল সদস্য চলতি মাসের কিস্তি পরিশোধ করেছেন ✓</div>'
-            : c.defaulters.slice(0, isPro ? 60 : 8).map(function(item) {
-                var m = item.member;
-                return '<div class="matrix-row">' +
-                  '<div>' +
-                    '<div style="font-weight:700;">' + FS.esc(m.name) + ' <span class="muted">#' + FS.esc(FS.padMemberNo(m.member_no)) + '</span></div>' +
-                    '<div class="muted">বকেয়া: <strong style="color:var(--accent);">' + FS.taka(item.due) + '</strong> • ' + FS.esc(m.area || 'সাধারণ') + '</div>' +
-                  '</div>' +
-                  '<div class="row-gap" style="gap:5px;">' +
-                    (isStaff ? '<button class="btn btn-sm btn-green" data-qpay="' + FS.esc(m.member_id) + '" data-qamt="' + item.due + '">আদায়</button>' : '') +
-                    '<button class="btn btn-sm" data-qsms="' + FS.esc(m.phone) + '" data-qname="' + FS.esc(m.name) + '" data-qdue="' + item.due + '">SMS</button>' +
-                  '</div>' +
-                '</div>';
-              }).join('')
-          ) +
-        '</div>';
-
-      // 7. Recent Transactions & Expenses Feed (Latest 6 Entries directly on Home Page!)
+      // 7. Recent Transactions & Expenses Feed (Privacy-Filtered in Member View: OWN Transactions + General Org Income/Expense/Investments ONLY!)
       var memNameMap = {};
       (state.members || []).forEach(function(m) { memNameMap[m.member_id] = m.name; });
-      var recentTxs = (state.ledger || []).filter(function(t) { return String(t.is_voided) !== 'yes'; })
+      var ORG_TRANSPARENT_TYPES = {
+        office_income: true, office_expense: true,
+        asset_invest: true, asset_return: true,
+        invest_profit: true, invest_loss: true,
+        loan_taken: true, loan_taken_repay: true
+      };
+      var recentTxs = (state.ledger || []).filter(function(t) {
+        if (String(t.is_voided) === 'yes') return false;
+        if (showAdminFeatures) return true;
+        if (ORG_TRANSPARENT_TYPES[t.type]) return true;
+        return !!(myMem && t.member_id === myMem.member_id);
+      })
         .sort(function(a, b) { return Number(b.created_at || 0) - Number(a.created_at || 0); })
-        .slice(0, 6);
+        .slice(0, 8);
 
       html +=
         '<div class="neo-card">' +
           '<div class="row-between" style="margin-bottom:10px;">' +
             '<div>' +
-              '<div style="font-weight:700;">সাম্প্রতিক লেনদেন ও খরচের বিবরণী</div>' +
-              '<div class="muted">সর্বশেষ ' + FS.toBn(recentTxs.length) + 'টি এন্ট্রি (কিস্তি, আয়, ব্যয় ও ঋণ)</div>' +
+              '<div style="font-weight:700;">' + (showAdminFeatures ? 'সাম্প্রতিক লেনদেন ও খরচের বিবরণী' : 'আমার লেনদেন ও সমিতির আয়-ব্যয়') + '</div>' +
+              '<div class="muted">' + (showAdminFeatures ? ('সর্বশেষ ' + FS.toBn(recentTxs.length) + 'টি এন্ট্রি (কিস্তি, আয়, ব্যয় ও ঋণ)') : 'আপনার নিজস্ব লেনদেন ও সমিতির সাধারণ আয়, ব্যয় ও বিনিয়োগ') + '</div>' +
             '</div>' +
-            '<button id="hm-all-ledger" class="btn btn-sm btn-gold">সব দেখুন →</button>' +
+            '<button id="hm-all-ledger" class="btn btn-sm btn-gold">' + (showAdminFeatures ? 'সব দেখুন →' : 'পাসবই →') + '</button>' +
           '</div>' +
           (recentTxs.length === 0
             ? '<div class="neo-inset muted-center">এখনো কোনো লেনদেন বা খরচ এন্ট্রি হয়নি।</div>'
             : recentTxs.map(function(tx) {
                 var isOut = ['withdraw', 'office_expense', 'loan_disburse', 'loan_taken_repay', 'transfer_out', 'asset_invest', 'invest_loss'].indexOf(tx.type) !== -1;
-                var actorName = tx.member_id ? (memNameMap[tx.member_id] || tx.member_id) : 'সমিতি অফিস';
+                var actorName = ORG_TRANSPARENT_TYPES[tx.type]
+                  ? 'সমিতি অফিস'
+                  : (tx.member_id ? (memNameMap[tx.member_id] || tx.member_id) : 'সমিতি অফিস');
                 return '<div class="matrix-row">' +
                   '<div style="flex:1;min-width:0;">' +
                     '<div style="font-weight:700;font-size:13px;">' + FS.esc(actorName) + ' <span class="badge ' + (isOut ? 'badge-coral' : 'badge-blue') + '">' + FS.esc(FS.TX_TYPE_LABELS[tx.type] || tx.type) + '</span></div>' +
@@ -510,6 +580,13 @@
         '</div>';
 
       container.innerHTML = html;
+
+      container.querySelectorAll('[data-ws-view]').forEach(function(b) {
+        b.onclick = function() {
+          FS.setWorkspaceView(b.getAttribute('data-ws-view'));
+          FS.App.renderCurrentTab();
+        };
+      });
 
       if (document.getElementById('hm-dash-month')) {
         document.getElementById('hm-dash-month').onchange = function(e) {
@@ -542,8 +619,19 @@
       if (document.getElementById('qa-collect')) {
         document.getElementById('qa-collect').onclick = function() { FS.Ledger.openAddTxModal(state); };
       }
+      if (document.getElementById('qa-bulk-collect')) {
+        document.getElementById('qa-bulk-collect').onclick = function() {
+          if (FS.Ledger && FS.Ledger.openBulkCollectModal) FS.Ledger.openBulkCollectModal(state);
+        };
+      }
       if (document.getElementById('qa-expense')) {
         document.getElementById('qa-expense').onclick = function() { FS.Ledger.openAddTxModal(state, '', 0, 'office_expense'); };
+      }
+      if (document.getElementById('qa-my-pb') && myMem && FS.MembersPolicy) {
+        document.getElementById('qa-my-pb').onclick = function() { FS.MembersPolicy.openDigitalPassbook(state, myMem.member_id); };
+      }
+      if (document.getElementById('qa-my-prof') && myMem && FS.MembersPolicy) {
+        document.getElementById('qa-my-prof').onclick = function() { FS.MembersPolicy.openSelfProfileModal(state, myMem.member_id); };
       }
       if (document.getElementById('hm-all-ledger')) {
         document.getElementById('hm-all-ledger').onclick = function() { FS.Ledger.setSubTab('tx'); FS.App.switchTab('ledger'); };

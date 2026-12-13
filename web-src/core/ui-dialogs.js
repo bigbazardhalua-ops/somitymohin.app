@@ -32,6 +32,33 @@
       var root = document.getElementById('modal-root');
       if (root) root.innerHTML = '';
     },
+    confirmModal: function(title, message, confirmLabel, onConfirm, isDanger) {
+      FS.UI.openModal(title || 'নিশ্চিত করুন',
+        '<div class="neo-inset" style="margin-bottom:14px;font-size:13.5px;line-height:1.55;">' + FS.esc(message || 'আপনি কি নিশ্চিত?') + '</div>' +
+        '<div class="grid-2">' +
+          '<button id="fs-cfm-no" class="btn">বাতিল</button>' +
+          '<button id="fs-cfm-yes" class="btn ' + (isDanger ? 'btn-danger' : 'btn-coral') + '">' + FS.esc(confirmLabel || 'নিশ্চিত করুন') + '</button>' +
+        '</div>',
+        function() {
+          document.getElementById('fs-cfm-no').onclick = FS.UI.closeModal;
+          document.getElementById('fs-cfm-yes').onclick = async function() {
+            var b = document.getElementById('fs-cfm-yes');
+            b.disabled = true;
+            FS.UI.closeModal();
+            if (typeof onConfirm === 'function') await onConfirm();
+          };
+        }
+      );
+    },
+    loadImage: function(src) {
+      return new Promise(function(resolve) {
+        if (!src) return resolve(null);
+        var img = new Image();
+        img.onload = function() { resolve(img); };
+        img.onerror = function() { resolve(null); };
+        img.src = src;
+      });
+    },
     compressImageFile: function(file, maxSize) {
       return new Promise(function(resolve, reject) {
         var reader = new FileReader();

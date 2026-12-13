@@ -58,8 +58,9 @@
     var session = FS.Auth.getSession();
     var uid = session && session.user ? session.user.user_id : '';
     var sid = FS.App.activeSomityId;
-    var isAdmin = FS.hasPerm(state, 'can_post_notice');
-    var isCommittee = ['owner', 'admin', 'cashier', 'auditor'].indexOf(state.role) !== -1 || FS.hasPerm(state, 'can_view_audit');
+    var isMemView = FS.isMemberViewActive ? FS.isMemberViewActive(state) : (state.role === 'member');
+    var isAdmin = !isMemView && FS.hasPerm(state, 'can_post_notice');
+    var isCommittee = !isMemView && (['owner', 'admin', 'cashier', 'auditor'].indexOf(state.role) !== -1 || FS.hasPerm(state, 'can_view_audit'));
     var isDm = topMode === 'dm' && !!activeDmPeer;
     var curChan = isDm ? makeDmChannel(uid, activeDmPeer.user_id) : activeChannel;
     if (!isDm && curChan === 'admin_room' && !isCommittee) curChan = activeChannel = 'general';
@@ -224,6 +225,19 @@
   }
 
   FS.Chat = {
+    isInDmRoom: function() { return topMode === 'dm' && !!activeDmPeer; },
+    exitDmRoom: function() {
+      if (topMode === 'dm' && activeDmPeer) {
+        activeDmPeer = null;
+        replyTarget = null;
+        if (lastContainer && FS.App && FS.App.activeSomityId) {
+          var s = FS.Auth.getSession();
+          if (s && s.user) FS.Chat.render(lastContainer, FS.Store.getSomityState(s.user.user_id, FS.App.activeSomityId));
+        }
+        return true;
+      }
+      return false;
+    },
     setChannel: function(ch) {
       topMode = 'rooms';
       activeChannel = ch || 'general';

@@ -47,6 +47,7 @@
     parseConfig: parseMemberConfig,
 
     getRateForMonth: function(state, member, ym) {
+      if (member && member.shares !== undefined && member.shares !== '' && Number(member.shares) === 0) return 0;
       var cfg = parseMemberConfig(member);
       var target = FS.normalizePeriod(ym || FS.curPeriod());
       var hist = cfg.rate_history.slice().sort(function(a, b) {
@@ -83,7 +84,21 @@
       var targetYm = FS.normalizePeriod(upToYm || FS.curPeriod());
       var targetIdx = ymToIdx(targetYm);
       var currentRate = FS.SmartPay.getRateForMonth(state, member, targetYm);
-      var shares = Math.max(1, Number(member.shares || 1));
+      var shares = (member.shares !== undefined && member.shares !== '') ? Math.max(0, Number(member.shares)) : 1;
+      if (shares === 0) {
+        return {
+          isManagerOnly: true,
+          startMonth: (st.start_month ? FS.normalizePeriod(st.start_month) : FS.curPeriod()),
+          monthsElapsed: 0, currentRate: 0,
+          initialDepositRequired: 0, initialDepositPaid: 0, initialShortfall: 0,
+          legacyDeposit: 0, onetimeCapital: 0, monthlyPoolPaid: 0, netInstallmentPaid: 0,
+          totalPrincipal: 0, expectedTotal: 0, dueMonths: 0, dueAmount: 0,
+          advanceMonths: 0, advanceAmount: 0, partialBalanceAmount: 0,
+          remainingToCompletePartial: 0, completedMonthsCount: 0,
+          nextUnpaidIdx: ymToIdx(FS.curPeriod()),
+          paidThroughLabel: 'শুধু ম্যানেজার (০ শেয়ার — কিস্তিমুক্ত)', effectiveShares: 0
+        };
+      }
 
       // Initial Deposit requirement: member override OR (shares * somity initial_deposit_per_share)
       var somInitPerShare = Math.max(0, Number(st.initial_deposit_per_share || 0));

@@ -1,5 +1,5 @@
 /**
- * SuperAdminService.gs - Tier 1 App Super Admin Control Center (01820906716)
+ * SuperAdminService.gs - Tier 1 App Super Admin Control Center (Server-Side Configured)
  */
 
 function defaultGlobalAppConfig_() {
@@ -52,12 +52,19 @@ function ensureGlobalAppConfig_(master) {
 }
 
 function getPublicAppConfig_(master) {
+  var cache = CacheService.getScriptCache();
+  try {
+    var hit = cache.get('fs_pub_app_cfg');
+    if (hit) return JSON.parse(hit);
+  } catch (e) {}
   var cfg = ensureGlobalAppConfig_(master);
-  return {
+  var out = {
     feature_flags: cfg.feature_flags,
     broadcast_notice: cfg.broadcast_notice,
     apk_update: cfg.apk_update
   };
+  try { cache.put('fs_pub_app_cfg', JSON.stringify(out), 60); } catch (e) {}
+  return out;
 }
 
 function handleAppAdminOverview_(user) {
@@ -103,6 +110,10 @@ function handleAppAdminOverview_(user) {
 
   var handovers = listAllHandoverRequests_(master);
   var pendingHo = handovers.filter(function(h) { return h.status === 'pending'; }).length;
+  var restores = listAllRestoreRequests_(master);
+  var pendingRst = restores.filter(function(r) { return r.status === 'pending'; }).length;
+  var quotas = listAllQuotaRequests_(master);
+  var pendingQta = quotas.filter(function(q) { return q.status === 'pending'; }).length;
 
   return {
     ok: true,
@@ -113,11 +124,15 @@ function handleAppAdminOverview_(user) {
       active_somities: activeCount,
       pending_somities: pendingCount,
       suspended_somities: suspendedCount,
-      pending_handovers: pendingHo
+      pending_handovers: pendingHo,
+      pending_restores: pendingRst,
+      pending_quotas: pendingQta
     },
     app_config: ensureGlobalAppConfig_(master),
     somities: somities,
-    handover_requests: handovers
+    handover_requests: handovers,
+    restore_requests: restores,
+    quota_requests: quotas
   };
 }
 
@@ -151,6 +166,7 @@ function handleAppAdminUpdateConfig_(user, body) {
   if (row) sh.getRange(row.rowIndex, 2, 1, 3).setValues([[JSON.stringify(cur), now, user.user_id]]);
   else sh.appendRow(['global_config', JSON.stringify(cur), now, user.user_id]);
 
+  try { CacheService.getScriptCache().remove('fs_pub_app_cfg'); } catch (e) {}
   return { ok: true, app_config: cur, message: 'গ্লোবাল অ্যাপ কনফিগারেশন সেভ হয়েছে ✓' };
 }
 
@@ -358,6 +374,7 @@ function handleCiPublishApk_(body) {
   if (row) sh.getRange(row.rowIndex, 2, 1, 3).setValues([[JSON.stringify(cur), now, 'ci_release_bot']]);
   else sh.appendRow(['global_config', JSON.stringify(cur), now, 'ci_release_bot']);
 
+  try { CacheService.getScriptCache().remove('fs_pub_app_cfg'); } catch (e) {}
   return {
     ok: true,
     version: rawVer,

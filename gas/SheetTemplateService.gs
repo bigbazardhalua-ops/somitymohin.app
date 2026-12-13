@@ -288,11 +288,11 @@ function buildTrackerSheet_(ss, somName, instAmt, startYear, startMonth, members
   members.forEach(function(m, idx) {
     var r = 9 + idx;
     var dashRow = 11 + idx;
-    var shPkg = Math.max(1, Number(m.shares || 1));
+    var shPkg = (m.shares !== undefined && m.shares !== '') ? Math.max(0, Number(m.shares)) : 1;
     var mCfg = {};
     try { mCfg = JSON.parse(String(m.config_json || '{}')); } catch (e) {}
     var mInitDep = (mCfg.initial_onetime !== undefined && Number(mCfg.initial_onetime) > 0) ? Number(mCfg.initial_onetime) : (shPkg * defInitPerShare);
-    var mRate = (mCfg.monthly_rate && Number(mCfg.monthly_rate) > 0) ? Number(mCfg.monthly_rate) : (shPkg * instAmt);
+    var mRate = shPkg === 0 ? 0 : ((mCfg.monthly_rate && Number(mCfg.monthly_rate) > 0) ? Number(mCfg.monthly_rate) : (shPkg * instAmt));
     var row = [
       padMemberNo_(m.member_no || (idx + 1)),
       String(m.name || ''),
@@ -304,7 +304,7 @@ function buildTrackerSheet_(ss, somName, instAmt, startYear, startMonth, members
       "=IF(C" + r + "=0, 0, MAX(0, F" + r + "-$I$4))",
       "=G" + r + "*E" + r,
       "=H" + r + "*E" + r,
-      '=IF(C' + r + '=0,"রিজার্ভ",IF(G' + r + '>0,G' + r + '&" মাস বকেয়া",IF(H' + r + '>0,H' + r + '&" মাস অগ্রিম","হালনাগাদ")))'
+      '=IF(C' + r + '=0,"ম্যানেজার/রিজার্ভ",IF(G' + r + '>0,G' + r + '&" মাস বকেয়া",IF(H' + r + '>0,H' + r + '&" মাস অগ্রিম","হালনাগাদ")))'
     ];
     for (var mi = 1; mi <= monthsCount; mi++) {
       row.push('=IF($C' + r + '=0,"-",IF($F' + r + '>=' + mi + ',"✔",IF(' + mi + '<=$I$4,"✖","·")))');
@@ -766,6 +766,13 @@ function handleAdminHandoverReview_(user, body) {
   var stamp = Utilities.formatDate(new Date(), 'Asia/Dhaka', 'yyyyMMdd_HHmm');
   var copyName = ctx.name + '_Standalone_Sheet_' + stamp;
   var copiedFile = DriveApp.getFileById(ctx.sheet_id).makeCopy(copyName, hoFolder);
+  try {
+    var hoFiles = [];
+    var hoIt = hoFolder.getFiles();
+    while (hoIt.hasNext()) hoFiles.push(hoIt.next());
+    hoFiles.sort(function(a, b) { return b.getDateCreated().getTime() - a.getDateCreated().getTime(); });
+    for (var hi = 2; hi < hoFiles.length; hi++) { try { hoFiles[hi].setTrashed(true); } catch (e2) {} }
+  } catch (e) {}
   var copiedSs = SpreadsheetApp.openById(copiedFile.getId());
 
   // Strip ALL internal technical DB sheets from the standalone handover copy

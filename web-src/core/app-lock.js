@@ -3,6 +3,7 @@
   var FS = global.FS = global.FS || {};
   var unlockedThisSession = false;
   var bgTimestamp = 0;
+  var guardBound = false;
 
   function lockKey(uid) {
     return 'fs_v1::' + (uid || 'anon') + '::global::applock_hash';
@@ -91,6 +92,8 @@
     },
 
     initResumeGuard: function() {
+      if (guardBound) return;
+      guardBound = true;
       document.addEventListener('visibilitychange', function() {
         if (document.hidden) {
           bgTimestamp = Date.now();

@@ -3,8 +3,7 @@
   var BN_DIGITS = ['০', '১', '২', '৩', '৪', '৫', '৬', '৭', '৮', '৯'];
   var FS = global.FS = global.FS || {};
 
-  FS.APP_VERSION = '1.7.0';
-  FS.SUPER_ADMIN_PHONE = '01820906716';
+  FS.APP_VERSION = '2.0.3';
   FS.DEFAULT_API_URL = 'https://script.google.com/macros/s/AKfycbyPQbwYKMK0yrT7BDOvPCxZahBVBpcEfNxvUvi0oQvdIJ62PERDcZUMJ9usUGwaiT_fyg/exec';
   FS.STORAGE_PREFIX = 'fs_v1';
 
@@ -119,6 +118,19 @@
 
   FS.setUiMode = function(mode) {
     localStorage.setItem('fs_v1::global::ui_mode', mode === 'pro' ? 'pro' : 'simple');
+  };
+
+  FS.getWorkspaceView = function() {
+    return localStorage.getItem('fs_v1::global::ws_view') === 'member' ? 'member' : 'admin';
+  };
+
+  FS.setWorkspaceView = function(view) {
+    localStorage.setItem('fs_v1::global::ws_view', view === 'member' ? 'member' : 'admin');
+  };
+
+  FS.isMemberViewActive = function(state) {
+    if (!state || state.role === 'member') return true;
+    return FS.getWorkspaceView() === 'member';
   };
 
   FS.getDefaultRolePerms = function(role) {

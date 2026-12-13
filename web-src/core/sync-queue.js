@@ -72,6 +72,26 @@
       return FS.Sync.flushAndPull(somityId, false);
     },
 
+    enqueueBatch: async function(somityId, opsList) {
+      var s = FS.Auth.getSession();
+      if (!s || !s.user) return { ok: false, error: 'লগইন নেই' };
+      if (!Array.isArray(opsList) || !opsList.length) return { ok: false, error: 'কোনো আইটেম নির্বাচিত নেই' };
+      var uid = s.user.user_id;
+      var q = FS.Store.getQueue(uid, somityId);
+      var baseTs = Date.now();
+      opsList.forEach(function(item, idx) {
+        q.push({
+          client_uuid: FS.uuid('BOP') + '_' + idx,
+          kind: item.kind,
+          payload: item.payload,
+          queued_at: baseTs + idx
+        });
+      });
+      FS.Store.saveQueue(uid, somityId, q);
+      if (FS.App && typeof FS.App.updateSyncIndicator === 'function') FS.App.updateSyncIndicator();
+      return FS.Sync.flushAndPull(somityId, false);
+    },
+
     enqueueChatFast: async function(somityId, kind, payload, optimisticMsg) {
       var s = FS.Auth.getSession();
       if (!s || !s.user) return { ok: false, error: 'লগইন নেই' };
@@ -216,6 +236,8 @@
           policies: pullRes.policies && pullRes.policies.length ? pullRes.policies : cur.policies,
           policy_acks: pullRes.policy_acks || cur.policy_acks,
           accounts_summary: pullRes.accounts_summary || cur.accounts_summary || [],
+          loan_summary: pullRes.loan_summary || cur.loan_summary || null,
+          public_period_stats: pullRes.public_period_stats || cur.public_period_stats || null,
           members: pullRes.is_delta ? mergeById(cur.members, pullRes.members, 'member_id') : (pullRes.members || []),
           ledger: pullRes.is_delta ? mergeById(cur.ledger, pullRes.ledger, 'tx_id') : (pullRes.ledger || []),
           loans: pullRes.is_delta ? mergeById(cur.loans, pullRes.loans, 'loan_id') : (pullRes.loans || []),
@@ -234,7 +256,7 @@
           last_chat_sync_ts: pullRes.server_ts || Date.now()
         };
         FS.Store.saveSomityState(uid, somityId, next);
-        FS.Sync.autoLocalSnapshotDaily(uid, somityId, next);
+        if (next.role === 'owner' || FS.Auth.isAppAdmin()) FS.Sync.autoLocalSnapshotDaily(uid, somityId, next);
         FS.Sync.syncNativeBridge(somityId, next);
         if (FS.App && typeof FS.App.updateSyncIndicator === 'function') FS.App.updateSyncIndicator();
 
@@ -311,13 +333,14 @@
       var s = FS.Auth.getSession();
       if (!s || !s.user || !somityId) return;
       var st = FS.Store.getSomityState(s.user.user_id, somityId);
-      if (st.role !== 'owner' && st.role !== 'admin') return;
-      var today = new Date().toISOString().slice(0, 10);
-      var lastDay = FS.Store.getTenant(s.user.user_id, somityId, 'last_auto_backup_day', '');
-      if (lastDay === today) return;
+      if (st.role !== 'owner' && !FS.Auth.isAppAdmin()) return;
+      var d = new Date();
+      var slotKey = d.toISOString().slice(0, 10) + '_h' + String(Math.floor(d.getHours() / 6) * 6);
+      var lastSlot = FS.Store.getTenant(s.user.user_id, somityId, 'last_auto_backup_slot', '');
+      if (lastSlot === slotKey) return;
       var res = await FS.Api.call('backup_create', { somity_id: somityId });
       if (res && res.ok) {
-        FS.Store.setTenant(s.user.user_id, somityId, 'last_auto_backup_day', today);
+        FS.Store.setTenant(s.user.user_id, somityId, 'last_auto_backup_slot', slotKey);
       }
     }
   };

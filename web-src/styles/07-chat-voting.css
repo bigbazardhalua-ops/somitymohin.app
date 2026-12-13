@@ -105,7 +105,7 @@ body.theme-dark-glass .chat-reply-quote {
   gap: 8px;
 }
 
-.nav-item { position: relative; }
+/* .nav-item positioning in 03-layout-components.css */
 .nav-unread-badge {
   position: absolute;
   top: 4px;

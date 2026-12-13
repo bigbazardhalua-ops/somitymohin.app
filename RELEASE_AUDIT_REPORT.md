@@ -1,9 +1,10 @@
-# Friends Somity (`com.somitymohin.app`) — v1.7.0 Release Audit Report
+# Friends Somity (`com.somitymohin.app`) — v2.0.3 Release Audit Report
 
-- **Version:** `1.7.0` (`versionCode 10`)
-- **v1.7.0 Upgrades (Private-Repo 1-Click Auto-Release + In-App Updater):**
-  1. **Private-Repo 2-Mode Workflow (`testing` vs `public`):** `testing` builds a private test APK without touching Live GAS or alerting users; `public` auto-deploys Live GAS, uploads the signed `.apk` to Google Drive (`APK_Releases`, keeping latest 3) via `ci_publish_apk` (authenticated with private `GAS_SCRIPT_ID`), and activates In-App Update automatically.
-  2. **In-App Direct APK Downloader & Installer (`MainActivity.java` + `core/app-updater.js`):** Downloads `.apk` inside the app with live `0% -> 100%` progress bar, verifies ZIP/PK magic bytes, handles Android 8+ `REQUEST_INSTALL_PACKAGES` permission & auto-resumes installer via `FileProvider`, plus browser fallback.
-  3. **Mandatory Force-Update Lock (`FS.Updater`):** Enforces full-screen unclosable update screen for `mandatory` or `< min_version` releases, with safe online/HTTPS guards and Super Admin (`01820906716`) emergency bypass.
-- **Security Leaks:** **0** | **Strict JS Token+Bracket Issues:** **0**
-- **Verified Counts:** 41 JS/MJS/GS, 8 Java, 118 GAS functions, 54/54 API actions, 8/8 Sync ops, 13/13 FriendsBridge methods.
+- **Version:** `2.0.3` (`versionCode 16`)
+- **v2.0.3 Hybrid Panel, Smart Routing & Member Privacy-Transparency Milestone:**
+  1. **Clean Unified Login + Hidden 5-Tap Logo Shortcut (`launcher/index.js`):** Zero visible Admin icon on login screen; rapid 5-tap on `#auth-logo-tap` opens `openHiddenAdminShortcutModal()` (App Admin quick-login & Server GAS URL config).
+  2. **Hybrid Smart Auto-Routing + `backToLauncher` Fix (`runtime.entry.js`):** App Super Admin auto-routes directly to App Control Center after login/startup; users with exactly 1 somity auto-open directly into that somity; `FS.App.backToLauncher()` cleanly returns to Launcher without re-triggering auto-route.
+  3. **Admin Panel ↔ My Member View Toggle (`config.js`, `somity-home`, `ledger`, `members-policy`):** Non-member roles (`Owner`, `Co-Admin`, `Cashier`, `Officer`, `Auditor`) get a 2-button top switch (`অ্যাডমিন প্যানেল` | `আমার সদস্য ভিউ`) across Home, Ledger (2-tab personal view + 1-tap return bar), and Members/Policy (privacy-filtered directory + 1-tap return bar).
+  4. **Server + UI Member Privacy-Transparency Filter (`gas/LedgerChatService.gs`, `local-simulator.js`, `sync-queue.js`, `somity-home/index.js`):** Computes aggregate `loan_summary` and `public_period_stats` before filtering; anonymizes other members' personal ledger rows (`__OTHER_MEMBER__`, empty note/collector) and strips other members' `config_json` for regular members; Member View Home displays own portal, somity-wide aggregate totals (total fund, total member savings, active loans count & receivable, investment capital, net profit, paid/unpaid counts), and a filtered activity feed showing ONLY own personal transactions + somity general income/expense/investment (zero named defaulter list or other members' personal entries).
+- **Security Leaks:** **0** | **Client PII:** **0** | **Unused APK Assets:** **0** | **Duplicate CSS:** **0** | **Strict JS/Java Issues:** **0**
+- **Verified Counts:** 44 JS/MJS/GS, 8 Java, 138 GAS functions, 60/60 API actions, 8/8 Sync ops, 14/14 FriendsBridge methods.

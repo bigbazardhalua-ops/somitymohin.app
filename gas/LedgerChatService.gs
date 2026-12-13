@@ -12,8 +12,13 @@ function handleSyncPull_(user, body) {
   if (!ctx) return { ok: false, error: 'সমিতি পাওয়া যায়নি' };
   var ss = ctx.ss;
 
-  ensurePaymentTabs_(ss);
-  ensureFinanceGovTabs_(ss);
+  var tabCache = CacheService.getScriptCache();
+  var tabsReadyKey = 'tabs_ready_' + somityId;
+  if (!tabCache.get(tabsReadyKey)) {
+    ensurePaymentTabs_(ss);
+    ensureFinanceGovTabs_(ss);
+    try { tabCache.put(tabsReadyKey, '1', 21600); } catch (e) {}
+  }
   var settings = loadSomitySettings_(ss);
 
   var policies = sheetToObjects_(ss.getSheetByName('Policies'), 0);
@@ -51,6 +56,100 @@ function handleSyncPull_(user, body) {
     }
     return true;
   });
+  var myMemRec = members.filter(function(m) { return String(m.user_id) === user.user_id; })[0];
+  var myMemberId = myMemRec ? String(myMemRec.member_id) : '';
+  if (!myMemberId) {
+    var mRowSelf = findRowByCol_(ss.getSheetByName('Members'), 1, user.user_id);
+    if (mRowSelf) myMemberId = String(mRowSelf.values[0]);
+  }
+
+  // Compute aggregate somity-wide loan_summary & public_period_stats BEFORE role privacy filtering
+  var allLoansFull = since > 0 ? sheetToObjects_(ss.getSheetByName('Loans'), 0) : loans;
+  var loanSummary = { active_count: 0, total_receivable: 0, total_payable: 0 };
+  allLoansFull.forEach(function(ln) {
+    if (String(ln.status) !== 'active') return;
+    var lm = {}; try { lm = JSON.parse(ln.meta_json || '{}'); } catch (e) {}
+    var totalDue = Number(ln.principal || 0) * (1 + Number(ln.profit_rate || 0) / 100);
+    var rem = Math.max(0, totalDue - Number(ln.paid_amount || 0));
+    if (lm.direction === 'taken') loanSummary.total_payable += rem;
+    else { loanSummary.active_count++; loanSummary.total_receivable += rem; }
+  });
+  loanSummary.total_receivable = Math.round(loanSummary.total_receivable);
+  loanSummary.total_payable = Math.round(loanSummary.total_payable);
+
+  var curPeriodStr = Utilities.formatDate(new Date(), 'Asia/Dhaka', 'yyyy-MM');
+  var allMembersFull = since > 0 ? sheetToObjects_(ss.getSheetByName('Members'), 0) : members;
+  var allLedgerFull = since > 0 ? sheetToObjects_(ss.getSheetByName('Ledger'), 0) : ledger;
+  var periodPaidMap = {};
+  allLedgerFull.forEach(function(tx) {
+    if (String(tx.is_voided) === 'yes') return;
+    var t = String(tx.type || 'installment');
+    if ((t === 'installment' || t === 'deposit') && tx.member_id && normalizePeriod_(tx.period) === curPeriodStr) {
+      periodPaidMap[String(tx.member_id)] = (periodPaidMap[String(tx.member_id)] || 0) + (Number(tx.amount) || 0);
+    }
+  });
+  var instAmtPub = Number(settings.installment_amount || 500);
+  var paidCntPub = 0, unpaidCntPub = 0, shCntPub = 0;
+  allMembersFull.forEach(function(m) {
+    if (String(m.status) !== 'active') return;
+    var sh = (m.shares !== undefined && m.shares !== '') ? Math.max(0, Number(m.shares)) : 1;
+    if (sh === 0) return;
+    shCntPub++;
+    var mCfg = {}; try { mCfg = JSON.parse(m.config_json || '{}'); } catch (e) {}
+    var req = (mCfg.monthly_rate && Number(mCfg.monthly_rate) > 0) ? Number(mCfg.monthly_rate) : (sh * instAmtPub);
+    if ((periodPaidMap[String(m.member_id)] || 0) >= req) paidCntPub++;
+    else unpaidCntPub++;
+  });
+  var publicPeriodStats = {
+    period: curPeriodStr,
+    paid_count: paidCntPub,
+    unpaid_count: unpaidCntPub,
+    shareholder_count: shCntPub
+  };
+
+  var isStaffViewer = ['owner', 'admin', 'cashier', 'officer', 'auditor'].indexOf(perm.role) !== -1 || myPerms.can_collect || myPerms.can_manage_loans || myPerms.can_view_audit;
+  var canSeeAllKyc = ['owner', 'admin', 'auditor'].indexOf(perm.role) !== -1 || myPerms.can_approve_members || myPerms.can_view_audit;
+  if (!canSeeAllKyc) {
+    members = members.map(function(m) {
+      if (String(m.user_id) === user.user_id) return m;
+      var safeM = Object.assign({}, m);
+      safeM.kyc_json = '{}';
+      safeM.nominee_json = '{}';
+      safeM.perms_json = '{}';
+      safeM.config_json = '{}';
+      return safeM;
+    });
+  }
+  if (!isStaffViewer) {
+    var ORG_PUBLIC_TYPES = {
+      office_income: true, office_expense: true,
+      asset_invest: true, asset_return: true,
+      invest_profit: true, invest_loss: true,
+      loan_taken: true, loan_taken_repay: true,
+      transfer_in: true, transfer_out: true
+    };
+    ledger = ledger.map(function(tx) {
+      var t = String(tx.type || 'installment');
+      if (ORG_PUBLIC_TYPES[t]) return tx;
+      if (myMemberId && String(tx.member_id) === myMemberId) return tx;
+      var anonTx = Object.assign({}, tx);
+      anonTx.member_id = '__OTHER_MEMBER__';
+      anonTx.note = '';
+      anonTx.collected_by = '';
+      anonTx.created_by = '';
+      return anonTx;
+    });
+  }
+  if (!myPerms.can_view_audit) {
+    audit = [];
+  }
+  if (!myPerms.can_manage_loans && !myPerms.can_view_audit && !myPerms.can_collect) {
+    loans = loans.filter(function(ln) { return myMemberId && String(ln.member_id) === myMemberId; });
+  }
+  if (!isCommittee) {
+    bankAccounts = [];
+    bankTxns = [];
+  }
   if (!myPerms.can_collect) {
     payReqs = payReqs.filter(function(pr) { return String(pr.user_id) === user.user_id; });
     bankReqs = bankReqs.filter(function(br) { return String(br.member_name) === user.name; });
@@ -80,6 +179,8 @@ function handleSyncPull_(user, body) {
     policies: policies,
     policy_acks: acks,
     accounts_summary: accountsSummary,
+    loan_summary: loanSummary,
+    public_period_stats: publicPeriodStats,
     members: members,
     ledger: ledger,
     loans: loans,

@@ -145,6 +145,10 @@ function handlePayReqReview_(user, body) {
   if (String(r[13]) !== 'pending') {
     return { ok: false, error: 'এই রিকোয়েস্টটি ইতিমধ্যেই প্রসেস করা হয়েছে (' + r[13] + ')' };
   }
+  var isSelfReq = String(r[2]) === user.user_id;
+  if (isSelfReq && perm.role !== 'owner' && String(body.decision || 'approve') === 'approve') {
+    return { ok: false, error: 'নিজের পেমেন্ট রিকোয়েস্ট নিজে অনুমোদন করা যাবে না। অনুগ্রহ করে Owner বা অন্য অ্যাডমিনের মাধ্যমে অনুমোদন নিন।' };
+  }
 
   var decision = String(body.decision || 'approve');
   var adminNote = String(body.admin_note || '').trim().slice(0, 200);
@@ -187,7 +191,7 @@ function handlePayReqReview_(user, body) {
   }
 
   prSh.getRange(rowObj.rowIndex, 14, 1, 6).setValues([['approved', adminNote || 'অনুমোদিত', user.name, txId, r[17], now]]);
-  appendAudit_(ctx.ss, user, 'PAY_REQ_APPROVE', reqId, { member: memberName, amount: amt, method: method, tx_id: txId });
+  appendAudit_(ctx.ss, user, isSelfReq ? 'OWNER_SELF_APPROVE' : 'PAY_REQ_APPROVE', reqId, { member: memberName, amount: amt, method: method, tx_id: txId, self_approved: isSelfReq });
   updatePingCache_(somityId, 'notice', user.name, '', user.user_id, 'notice', '');
 
   return { ok: true, status: 'approved', tx_id: txId, message: 'পেমেন্ট অনুমোদিত ও লেজারে যুক্ত হয়েছে ✓' };

@@ -2,16 +2,6 @@
   'use strict';
   var FS = global.FS = global.FS || {};
 
-  function loadImg(src) {
-    return new Promise(function(resolve) {
-      if (!src) return resolve(null);
-      var img = new Image();
-      img.onload = function() { resolve(img); };
-      img.onerror = function() { resolve(null); };
-      img.src = src;
-    });
-  }
-
   FS.Reports = {
     openReceiptModal: function(state, tx) {
       var m = (state.members || []).find(function(x) { return x.member_id === tx.member_id; }) || { name: 'সমিতি অফিস', member_no: '-', phone: '' };
@@ -52,7 +42,7 @@
           ctx.fillRect(18, 18, 504, 12);
 
           // Dynamic Somity Icon / Logo
-          var logoImg = await loadImg(st.icon_data_url || './icon-192.png');
+          var logoImg = await FS.UI.loadImage(st.icon_data_url || './icon-192.png');
           if (logoImg) {
             ctx.drawImage(logoImg, 40, 44, 54, 54);
           }
@@ -114,7 +104,7 @@
           ctx.fillText('যাচাই কোড: ' + vrfCode, 269, 648);
 
           // Dynamic Official Seal & Admin Signature
-          var sealImg = await loadImg(st.seal_data_url);
+          var sealImg = await FS.UI.loadImage(st.seal_data_url);
           if (sealImg) {
             ctx.drawImage(sealImg, 48, 558, 76, 76);
           } else {
@@ -124,7 +114,7 @@
             ctx.fillText('অফিশিয়াল', 86, 593); ctx.fillText('সিল', 86, 608);
           }
 
-          var sigImg = await loadImg(st.signature_data_url);
+          var sigImg = await FS.UI.loadImage(st.signature_data_url);
           if (sigImg) {
             ctx.drawImage(sigImg, 365, 562, 124, 46);
           }
@@ -440,57 +430,63 @@
       var uid = session && session.user ? session.user.user_id : '';
       var somityId = FS.App.activeSomityId;
       var isOwner = state.role === 'owner';
-      var isAdmin = isOwner || state.role === 'admin';
-      var pending = FS.Sync.getPendingCount(uid, somityId);
-      var lastSyncStr = state.last_sync_ts ? FS.formatDateBn(state.last_sync_ts) : 'এখনো হয়নি';
+      var isSuper = FS.Auth && FS.Auth.isAppAdmin();
+
+      if (!isOwner && !isSuper) {
+        slot.innerHTML = '<div class="neo-card muted-center">সমিতির ব্যাকআপ ও রিস্টোর শুধু সমিতি অ্যাডমিন (Owner) এবং অ্যাপ অ্যাডমিন পরিচালনা করতে পারবেন।</div>';
+        return;
+      }
+
+      var pending = FS.Sync ? FS.Sync.getPendingCount(uid, somityId) : 0;
 
       slot.innerHTML =
         '<div class="neo-card">' +
           '<div class="row-between" style="margin-bottom:8px;">' +
-            '<div><h3 style="margin:0;">অফলাইন সিঙ্ক ও কিউ স্ট্যাটাস</h3><div class="muted">সর্বশেষ সিঙ্ক: ' + lastSyncStr + '</div></div>' +
-            '<span class="badge ' + (pending > 0 ? 'badge-coral' : 'badge-green') + '">' + (pending > 0 ? FS.toBn(pending) + ' পেন্ডিং' : 'সব সিঙ্কড ✓') + '</span>' +
+            '<div><h3 style="margin:0;">অফলাইন সিঙ্ক ও স্ট্যাটাস</h3>' +
+            '<div class="muted">' + (pending > 0 ? FS.toBn(pending) + 'টি এন্ট্রি ক্লাউডে পাঠানোর অপেক্ষায়' : 'সব ডেটা ক্লাউডের সাথে সিঙ্ক আছে ✓') + '</div></div>' +
+            '<span class="badge ' + (pending > 0 ? 'badge-coral' : 'badge-green') + '">' + (pending > 0 ? 'পেন্ডিং' : 'সিঙ্কড ✓') + '</span>' +
           '</div>' +
           '<div class="grid-2">' +
-            '<button id="btn-bk-flush" class="btn btn-blue">' + FSIcons.svg('sync', 15) + ' এখনই সিঙ্ক করুন</button>' +
+            '<button id="btn-bk-flush" class="btn btn-blue">' + FSIcons.svg('sync', 15) + ' এখনই সিঙ্ক</button>' +
             '<button id="btn-bk-bat" class="btn btn-sm">' + FSIcons.svg('bell', 15) + ' ব্যাটারি সুরক্ষা</button>' +
           '</div>' +
         '</div>' +
         '<div class="neo-card">' +
-          '<h3 style="margin:0 0 6px;">৭-দিন রোটেটিং অটো ব্যাকআপ ও সেফ রিস্টোর</h3>' +
-          '<div class="muted" style="margin-bottom:12px;">অ্যাপ বন্ধের সময় পেন্ডিং এন্ট্রি অটো-সিঙ্ক হয় এবং প্রতিদিন সর্বশেষ ৭ দিনের JSON স্ন্যাপশট Google Drive-এ সংরক্ষিত থাকে। রিস্টোরের আগে সবসময় একটি সেফটি কপি অটো তৈরি হয়।</div>' +
+          '<h3 style="margin:0 0 6px;">৮-স্লট স্মার্ট ড্রাইভ ব্যাকআপ সিস্টেম</h3>' +
+          '<div class="neo-inset" style="margin-bottom:10px;font-size:12px;">' +
+            '<div>• <strong>গত মাস:</strong> ১টি স্থায়ী মাসিক ব্যাকআপ</div>' +
+            '<div style="margin-top:3px;">• <strong>চলতি মাস:</strong> ৭, ১৫ ও ২১ তারিখের ৩টি ব্যাকআপ</div>' +
+            '<div style="margin-top:3px;">• <strong>আজকের দিন:</strong> ৬ ঘণ্টা পরপর ৪টি রোলিং ব্যাকআপ (০০:০০, ০৬:০০, ১২:০০, ১৮:০০)</div>' +
+            '<div class="muted" style="margin-top:5px;">নিরাপত্তা: কোনো ব্যাকআপ রিস্টোর করতে হলে নিচের তালিকা থেকে আবেদন করুন — অ্যাপ অ্যাডমিন অনুমোদন দিলেই সেফটি কপি রেখে রিস্টোর সম্পন্ন হবে।</div>' +
+          '</div>' +
           '<div class="grid-2">' +
-            (isAdmin ? '<button id="btn-bk-cloud" class="btn btn-coral">' + FSIcons.svg('upload', 15) + ' ক্লাউড ব্যাকআপ</button>' : '') +
+            '<button id="btn-bk-cloud" class="btn btn-coral">' + FSIcons.svg('upload', 15) + ' এখনই স্মার্ট ব্যাকআপ</button>' +
             '<button id="btn-bk-json" class="btn btn-gold">' + FSIcons.svg('download', 15) + ' ফোনে JSON সেভ</button>' +
           '</div>' +
           '<button id="btn-bk-mydrive" class="btn btn-green" style="width:100%;margin-top:8px;">' + FSIcons.svg('upload', 15) + ' Save to My Google Drive (এনক্রিপ্টেড .fsbak)</button>' +
-          '<div class="muted" style="margin-top:6px;">WhatsApp-এর মতো আপনার নিজের Google Drive-এ পাসওয়ার্ড-সুরক্ষিত ব্যাকআপ রাখুন (সেন্ট্রাল ড্রাইভে ০ বাইট খরচ)।</div>' +
-          (isOwner
-            ? '<label class="field-lbl" style="margin-top:14px;">ফোন/ড্রাইভ থেকে .fsbak বা .json রিস্টোর (Owner Only)</label>' +
+          (isSuper
+            ? '<label class="field-lbl" style="margin-top:14px;">ডাইরেক্ট .fsbak বা .json রিস্টোর (Super Admin Only)</label>' +
               '<input id="inp-bk-restore" type="file" accept=".json,.fsbak,application/json,text/plain" class="neo-input" />'
             : '') +
         '</div>' +
-        '<div class="neo-card">' +
-          '<div class="row-between" style="margin-bottom:8px;">' +
-            '<h3 style="margin:0;">ডিভাইস অটো-ভল্ট (সর্বশেষ ৫টি লোকাল ব্যাকআপ)</h3>' +
-            '<button id="btn-dev-snap-now" class="btn btn-sm">এখনই কপি</button>' +
-          '</div>' +
-          '<div id="dev-snap-slot"></div>' +
+        '<div class="neo-card" style="border:1.5px solid rgba(245,158,11,0.35);">' +
+          '<h3 style="margin:0 0 6px;">রিস্টোর আবেদনের অবস্থা</h3>' +
+          '<div id="rst-req-status-slot" class="muted">স্ট্যাটাস লোড হচ্ছে...</div>' +
         '</div>' +
-        (isAdmin ?
-          '<div class="neo-card" style="border:1.5px solid rgba(59,130,246,0.28);">' +
-            '<div class="row-between" style="margin-bottom:6px;">' +
-              '<div><h3 style="margin:0;">স্ট্যান্ডঅ্যালোন Google Sheet ও Excel হ্যান্ডওভার</h3>' +
-              '<div class="muted">৫টি বাংলা সারসংক্ষেপ + প্রতিটি সদস্যের আলাদা খতিয়ান পেজসহ সম্পূর্ণ স্বাধীন শিট</div></div>' +
-              (isOwner ? '<button id="btn-sheet-rebuild" class="btn btn-sm btn-blue">শিট রি-বিল্ড</button>' : '') +
-            '</div>' +
-            '<div id="ho-status-slot" class="muted" style="margin-top:8px;">স্ট্যাটাস লোড হচ্ছে...</div>' +
-          '</div>' : '') +
         '<div class="neo-card">' +
           '<div class="row-between" style="margin-bottom:8px;">' +
-            '<h3 style="margin:0;">সংরক্ষিত স্ন্যাপশট তালিকা</h3>' +
+            '<h3 style="margin:0;">সংরক্ষিত ৮-স্লট ব্যাকআপ তালিকা</h3>' +
             '<span class="badge badge-blue">' + (FS.Api.isCloudMode() ? 'Google Drive' : 'লোকাল ভল্ট') + '</span>' +
           '</div>' +
           '<div id="bk-list-slot" class="muted">লোড হচ্ছে...</div>' +
+        '</div>' +
+        '<div class="neo-card" style="border:1.5px solid rgba(59,130,246,0.28);">' +
+          '<div class="row-between" style="margin-bottom:6px;">' +
+            '<div><h3 style="margin:0;">স্ট্যান্ডঅ্যালোন Google Sheet ও Excel হ্যান্ডওভার</h3>' +
+            '<div class="muted">৫টি বাংলা সারসংক্ষেপ + প্রতিটি সদস্যের আলাদা খতিয়ান পেজসহ সম্পূর্ণ স্বাধীন শিট</div></div>' +
+            '<button id="btn-sheet-rebuild" class="btn btn-sm btn-blue">শিট রি-বিল্ড</button>' +
+          '</div>' +
+          '<div id="ho-status-slot" class="muted" style="margin-top:8px;">স্ট্যাটাস লোড হচ্ছে...</div>' +
         '</div>';
 
       document.getElementById('btn-bk-flush').onclick = async function() {
@@ -505,16 +501,14 @@
         }
       };
 
-      if (document.getElementById('btn-bk-cloud')) {
-        document.getElementById('btn-bk-cloud').onclick = async function() {
-          var btn = document.getElementById('btn-bk-cloud');
-          btn.disabled = true; btn.textContent = 'ব্যাকআপ হচ্ছে...';
-          var r = await FS.Api.call('backup_create', { somity_id: somityId });
-          btn.disabled = false;
-          FS.UI.toast(r.ok ? 'ব্যাকআপ সেভ হয়েছে: ' + r.file_name : (r.error || 'ব্যাকআপ ব্যর্থ'));
-          FS.Reports.renderBackupPanel(slot, state);
-        };
-      }
+      document.getElementById('btn-bk-cloud').onclick = async function() {
+        var btn = document.getElementById('btn-bk-cloud');
+        btn.disabled = true; btn.textContent = 'ব্যাকআপ হচ্ছে...';
+        var r = await FS.Api.call('backup_create', { somity_id: somityId });
+        btn.disabled = false;
+        FS.UI.toast(r.ok ? (r.message || ('ব্যাকআপ সেভ হয়েছে: ' + r.file_name)) : (r.error || 'ব্যাকআপ ব্যর্থ'));
+        FS.Reports.renderBackupPanel(slot, state);
+      };
 
       document.getElementById('btn-bk-json').onclick = function() {
         var exportPayload = Object.assign({ somity_id: somityId, exported_at: Date.now(), version: FS.APP_VERSION }, state);
@@ -525,18 +519,15 @@
         } else {
           var blob = new Blob([json], { type: 'application/json' });
           var a = document.createElement('a');
-          a.href = URL.createObjectURL(blob);
-          a.download = fname;
-          a.click();
+          a.href = URL.createObjectURL(blob); a.download = fname; a.click();
           setTimeout(function() { URL.revokeObjectURL(a.href); }, 1500);
         }
         FS.UI.toast('JSON ব্যাকআপ সেভ হয়েছে ✓');
       };
 
-      // Encrypted Personal Google Drive Backup (.fsbak)
       document.getElementById('btn-bk-mydrive').onclick = function() {
         FS.UI.openModal('Save to My Google Drive (.fsbak)',
-          '<div class="neo-inset muted" style="margin-bottom:10px;">একটি গোপন ব্যাকআপ পাসওয়ার্ড দিন (কমপক্ষে ৪ অক্ষর)। ফাইলটি এনক্রিপ্ট হয়ে আপনার ফোনের শেয়ার মেনুতে খুলবে—সেখান থেকে <strong>Save to Drive</strong> বেছে নিলেই আপনার নিজের Gmail ড্রাইভে সেভ হয়ে যাবে।</div>' +
+          '<div class="neo-inset muted" style="margin-bottom:10px;">একটি গোপন ব্যাকআপ পাসওয়ার্ড দিন (কমপক্ষে ৪ অক্ষর)। ফাইলটি এনক্রিপ্ট হয়ে আপনার নিজের Gmail ড্রাইভে সেভ হবে।</div>' +
           '<label class="field-lbl">ব্যাকআপ পাসওয়ার্ড *</label>' +
           '<input id="fsbak-pass" type="password" class="neo-input" placeholder="কমপক্ষে ৪ অক্ষর" />' +
           '<button id="btn-fsbak-go" class="btn btn-green" style="width:100%;margin-top:14px;">এনক্রিপ্ট ও Save to Drive করুন</button>',
@@ -555,47 +546,14 @@
                 a.href = URL.createObjectURL(blob); a.download = fname; a.click();
               }
               FS.UI.closeModal();
-              FS.UI.toast('এনক্রিপ্টেড .fsbak প্রস্তুত — শেয়ার থেকে Save to Drive দিন ✓');
+              FS.UI.toast('এনক্রিপ্টেড .fsbak প্রস্তুত — Save to Drive দিন ✓');
             };
           }
         );
       };
 
-      // Device 5-Snapshot Auto Vault UI
-      function drawDevSnaps() {
-        var box = document.getElementById('dev-snap-slot');
-        if (!box) return;
-        var snaps = FS.Sync.getLocalSnapshots(uid, somityId);
-        if (!snaps.length) {
-          box.innerHTML = '<div class="muted-center">এখনো কোনো লোকাল ডিভাইস স্ন্যাপশট নেই।</div>';
-          return;
-        }
-        box.innerHTML = snaps.map(function(sn) {
-          var kb = Math.max(1, Math.round((sn.size || 0) / 1024));
-          return '<div class="neo-inset row-between" style="margin-bottom:6px;font-size:12px;">' +
-            '<div><strong>' + FS.esc(sn.label) + '</strong><div class="muted">' + FS.formatDateBn(sn.created_at) + ' • ' + FS.toBn(kb) + ' KB</div></div>' +
-            (isOwner ? '<button class="btn btn-sm btn-blue" data-dev-rst="' + FS.esc(sn.snap_id) + '">রিস্টোর</button>' : '') +
-          '</div>';
-        }).join('');
-        box.querySelectorAll('[data-dev-rst]').forEach(function(b) {
-          b.onclick = async function() {
-            var target = snaps.find(function(x) { return x.snap_id === b.getAttribute('data-dev-rst'); });
-            if (!target || !target.state) return;
-            var res = await FS.Api.call('backup_restore', { somity_id: somityId, snapshot_json: target.state });
-            FS.UI.toast(res.ok ? res.message : (res.error || 'রিস্টোর ব্যর্থ'));
-            if (res.ok) FS.App.refreshActive(true);
-          };
-        });
-      }
-      drawDevSnaps();
-      document.getElementById('btn-dev-snap-now').onclick = function() {
-        FS.Sync.saveLocalSnapshot(uid, somityId, state, 'ম্যানুয়াল ডিভাইস স্ন্যাপশট');
-        FS.UI.toast('ডিভাইস ভল্টে ব্যাকআপ সেভ হয়েছে ✓');
-        drawDevSnaps();
-      };
-
       var inp = document.getElementById('inp-bk-restore');
-      if (inp) {
+      if (inp && isSuper) {
         inp.onchange = function(e) {
           var f = e.target.files && e.target.files[0];
           if (!f) return;
@@ -635,54 +593,74 @@
         };
       }
 
-      if (isAdmin) {
-        if (document.getElementById('btn-sheet-rebuild')) {
-          document.getElementById('btn-sheet-rebuild').onclick = async function() {
-            var rbBtn = document.getElementById('btn-sheet-rebuild');
-            rbBtn.disabled = true; rbBtn.textContent = 'আপডেট হচ্ছে...';
-            var r = await FS.Api.call('sheet_rebuild', { somity_id: somityId });
-            rbBtn.disabled = false; rbBtn.textContent = 'শিট রি-বিল্ড';
-            FS.UI.toast(r.ok ? r.message : (r.error || 'রি-বিল্ড ব্যর্থ'));
-          };
+      document.getElementById('btn-sheet-rebuild').onclick = async function() {
+        var rbBtn = document.getElementById('btn-sheet-rebuild');
+        rbBtn.disabled = true; rbBtn.textContent = 'আপডেট হচ্ছে...';
+        var r = await FS.Api.call('sheet_rebuild', { somity_id: somityId });
+        rbBtn.disabled = false; rbBtn.textContent = 'শিট রি-বিল্ড';
+        FS.UI.toast(r.ok ? r.message : (r.error || 'রি-বিল্ড ব্যর্থ'));
+      };
+      renderHandoverStatusBox(document.getElementById('ho-status-slot'), state, somityId, isOwner);
+
+      var rstBox = document.getElementById('rst-req-status-slot');
+      async function drawRestoreStatus() {
+        var stR = await FS.Api.call('backup_restore_status', { somity_id: somityId });
+        var rr = stR && stR.ok ? stR.restore_request : null;
+        if (!rr) {
+          rstBox.innerHTML = '<div class="muted">কোনো রিস্টোর আবেদন নেই। নিচের যেকোনো ব্যাকআপ স্লট থেকে "রিস্টোর আবেদন" চাপতে পারবেন।</div>';
+          return;
         }
-        renderHandoverStatusBox(document.getElementById('ho-status-slot'), state, somityId, isOwner);
+        var bCls = rr.status === 'approved' ? 'badge-green' : (rr.status === 'rejected' ? 'badge-coral' : 'badge-blue');
+        var bTxt = rr.status === 'approved' ? 'রিস্টোর সম্পন্ন ✓' : (rr.status === 'rejected' ? 'বাতিল' : 'অ্যাপ অ্যাডমিন অনুমোদনের অপেক্ষায়');
+        rstBox.innerHTML =
+          '<div class="neo-inset">' +
+            '<div class="row-between"><strong>' + FS.esc(rr.file_name) + '</strong><span class="badge ' + bCls + '">' + bTxt + '</span></div>' +
+            '<div class="muted" style="margin-top:4px;">আবেদনের তারিখ: ' + FS.formatDateBn(rr.created_at) + (rr.reason ? ' • কারণ: ' + FS.esc(rr.reason) : '') + '</div>' +
+            (rr.admin_note ? '<div class="muted" style="margin-top:3px;">অ্যাপ অ্যাডমিন নোট: ' + FS.esc(rr.admin_note) + '</div>' : '') +
+          '</div>';
       }
+      drawRestoreStatus();
 
       var listSlot = document.getElementById('bk-list-slot');
-      if (!isAdmin) {
-        listSlot.innerHTML = '<div class="muted-center">ক্লাউড স্ন্যাপশট তালিকা শুধু প্রতিষ্ঠাতা ও এডমিন দেখতে পারবেন।</div>';
-        return;
-      }
       var lr = await FS.Api.call('backup_list', { somity_id: somityId });
       if (!lr.ok || !(lr.backups || []).length) {
-        listSlot.innerHTML = '<div class="muted-center">এখনো কোনো স্ন্যাপশট নেই। উপরে "ক্লাউড ব্যাকআপ" বাটনে ট্যাপ করে প্রথম ব্যাকআপ নিন।</div>';
+        listSlot.innerHTML = '<div class="muted-center">এখনো কোনো স্ন্যাপশট নেই। উপরে "এখনই স্মার্ট ব্যাকআপ" বাটনে ট্যাপ করুন।</div>';
         return;
       }
       listSlot.innerHTML = lr.backups.map(function(b) {
         var kb = b.size ? Math.max(1, Math.round(Number(b.size) / 1024)) + ' KB' : '';
         return '<div class="neo-inset row-between" style="margin-bottom:8px;">' +
-          '<div><strong style="font-size:12.5px;">' + FS.esc(b.name) + '</strong>' +
-          '<div class="muted">' + FS.formatDateBn(b.created_at) + (kb ? ' • ' + kb : '') + '</div></div>' +
-          (isOwner ? '<button class="btn btn-sm btn-blue" data-rst-id="' + FS.esc(b.file_id) + '">রিস্টোর</button>' : '') +
+          '<div>' +
+            '<span class="badge badge-blue" style="margin-bottom:3px;">' + FS.esc(b.slot_label || 'স্মার্ট ব্যাকআপ') + '</span>' +
+            '<div style="font-weight:700;font-size:12.5px;">' + FS.esc(b.name) + '</div>' +
+            '<div class="muted">' + FS.formatDateBn(b.created_at) + (kb ? ' • ' + kb : '') + '</div>' +
+          '</div>' +
+          '<button class="btn btn-sm btn-gold" data-rst-req="' + FS.esc(b.file_id) + '" data-rst-name="' + FS.esc(b.name) + '">' + (isSuper ? 'রিস্টোর' : 'রিস্টোর আবেদন') + '</button>' +
         '</div>';
       }).join('');
 
-      listSlot.querySelectorAll('[data-rst-id]').forEach(function(btn) {
+      listSlot.querySelectorAll('[data-rst-req]').forEach(function(btn) {
         btn.onclick = function() {
-          var fid = btn.getAttribute('data-rst-id');
-          FS.UI.openModal('নিরাপদ রিস্টোর নিশ্চিত করুন',
-            '<div class="neo-inset" style="margin-bottom:12px;">রিস্টোর শুরু করার আগে সিস্টেম স্বয়ংক্রিয়ভাবে বর্তমান ডেটার একটি <strong>pre_restore_safety</strong> ব্যাকআপ রেখে নেবে। আপনি কি এগোতে চান?</div>' +
-            '<div class="grid-2">' +
-              '<button id="rst-no" class="btn">বাতিল</button>' +
-              '<button id="rst-yes" class="btn btn-coral">হ্যাঁ, রিস্টোর করুন</button>' +
-            '</div>',
+          var fid = btn.getAttribute('data-rst-req');
+          var fname = btn.getAttribute('data-rst-name');
+          FS.UI.openModal(isSuper ? 'সরাসরি রিস্টোর (Super Admin)' : 'অ্যাপ অ্যাডমিনের কাছে রিস্টোর আবেদন',
+            '<div class="neo-inset" style="margin-bottom:10px;font-size:12.5px;">ব্যাকআপ ফাইল: <strong>' + FS.esc(fname) + '</strong><br/>রিস্টোর করার আগে সিস্টেম বর্তমান ডেটার একটি সেফটি কপি অটো সংরক্ষণ করবে।</div>' +
+            '<label class="field-lbl">রিস্টোর করার কারণ *</label>' +
+            '<input id="rr-reason" class="neo-input" placeholder="যেমন: ভুলবশত কিছু এন্ট্রি ডিলিট হয়েছে" />' +
+            '<button id="btn-rr-send" class="btn btn-coral" style="width:100%;margin-top:14px;">' + (isSuper ? 'এখনই রিস্টোর করুন' : 'রিস্টোর আবেদন পাঠান') + '</button>',
             function() {
-              document.getElementById('rst-no').onclick = FS.UI.closeModal;
-              document.getElementById('rst-yes').onclick = async function() {
-                FS.UI.closeModal();
-                var res = await FS.Api.call('backup_restore', { somity_id: somityId, file_id: fid });
-                FS.UI.toast(res.ok ? res.message : (res.error || 'রিস্টোর ব্যর্থ'));
-                if (res.ok) FS.App.refreshActive(true);
+              document.getElementById('btn-rr-send').onclick = async function() {
+                var rsn = document.getElementById('rr-reason').value.trim();
+                var b = document.getElementById('btn-rr-send');
+                b.disabled = true; b.textContent = 'প্রসেস হচ্ছে...';
+                var res = await FS.Api.call('backup_restore_request', { somity_id: somityId, file_id: fid, file_name: fname, reason: rsn || 'সমিতি অ্যাডমিনের অনুরোধ' });
+                b.disabled = false;
+                FS.UI.toast(res.ok ? res.message : (res.error || 'ব্যর্থ'));
+                if (res.ok) {
+                  FS.UI.closeModal();
+                  drawRestoreStatus();
+                  if (res.status === 'approved') FS.App.refreshActive(true);
+                }
               };
             }
           );
@@ -690,6 +668,7 @@
       });
     }
   };
+
   async function renderHandoverStatusBox(box, state, somityId, isOwner) {
     if (!box) return;
     var res = await FS.Api.call('sheet_handover_status', { somity_id: somityId });

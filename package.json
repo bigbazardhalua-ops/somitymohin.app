@@ -1,12 +1,15 @@
 {
   "name": "friends-somity-app",
-  "version": "1.0.0",
+  "version": "2.0.3",
   "private": true,
   "type": "module",
   "scripts": {
     "audit": "node scripts/audit-project.mjs",
     "build:web": "node scripts/build-web.mjs",
-    "test": "node scripts/test-suite.mjs",
-    "check": "npm run audit && npm run build:web && npm run test"
+    "build:prod": "node scripts/build-web.mjs --prod",
+    "harden:prod": "node scripts/harden-prod-bundle.mjs",
+    "handoff": "node scripts/gen-handoff.mjs",
+    "test": "node scripts/build-web.mjs && node scripts/test-suite.mjs",
+    "check": "npm run audit && npm run test && npm run build:prod && node scripts/audit-project.mjs --prod && npm run handoff"
   }
 }

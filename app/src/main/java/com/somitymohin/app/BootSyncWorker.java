@@ -19,7 +19,7 @@ import java.util.Calendar;
 import java.util.Iterator;
 
 public class BootSyncWorker extends Worker {
-    private static final String DEFAULT_API_URL = "https://script.google.com/macros/s/AKfycbyPQbwYKMK0yrT7BDOvPCxZahBVBpcEfNxvUvi0oQvdIJ62PERDcZUMJ9usUGwaiT_fyg/exec";
+    private static final String DEFAULT_API_URL = BuildConfig.DEFAULT_API_URL;
 
     public BootSyncWorker(@NonNull Context ctx, @NonNull WorkerParameters params) {
         super(ctx, params);
@@ -28,6 +28,7 @@ public class BootSyncWorker extends Worker {
     @NonNull
     @Override
     public Result doWork() {
+        if (!"com.somitymohin.app".equals(getApplicationContext().getPackageName())) return Result.failure();
         int hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY);
         if (hour >= 0 && hour < 6) return Result.success();
 

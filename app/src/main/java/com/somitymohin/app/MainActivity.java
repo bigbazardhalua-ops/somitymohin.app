@@ -5,7 +5,12 @@ import android.annotation.SuppressLint;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
+import android.content.pm.Signature;
+import android.content.pm.SigningInfo;
+import android.widget.Toast;
+import java.security.MessageDigest;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -27,6 +32,7 @@ import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.FrameLayout;
+import androidx.activity.OnBackPressedCallback;
 import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.appcompat.app.AppCompatActivity;
@@ -44,7 +50,11 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
+import java.io.ByteArrayOutputStream;
 import java.net.URL;
+import java.net.URLEncoder;
+import java.util.List;
+import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.nio.charset.StandardCharsets;
@@ -73,10 +83,67 @@ public class MainActivity extends AppCompatActivity {
                 filePathCallback = null;
             });
 
+    private boolean verifyAppIntegrity() {
+        // 1. Strict Package Name Lock (blocks repackaged clones)
+        if (!"com.somitymohin.app".equals(getPackageName())) {
+            return false;
+        }
+        // 2. Strict Release Keystore SHA-256 Signature Lock (auto-injected by GitHub Actions on Release builds)
+        String expected = BuildConfig.EXPECTED_CERT_SHA256;
+        if (BuildConfig.DEBUG || expected == null || expected.trim().isEmpty()) {
+            return true;
+        }
+        String normExpected = expected.replace(":", "").trim().toUpperCase();
+        try {
+            PackageManager pm = getPackageManager();
+            Signature[] sigs = null;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                PackageInfo pi = pm.getPackageInfo(getPackageName(), PackageManager.GET_SIGNING_CERTIFICATES);
+                SigningInfo si = pi.signingInfo;
+                if (si != null) {
+                    sigs = si.hasMultipleSigners() ? si.getApkContentsSigners() : si.getSigningCertificateHistory();
+                }
+            } else {
+                @SuppressWarnings("deprecation")
+                PackageInfo pi = pm.getPackageInfo(getPackageName(), PackageManager.GET_SIGNATURES);
+                @SuppressWarnings("deprecation")
+                Signature[] legacy = pi.signatures;
+                sigs = legacy;
+            }
+            if (sigs == null || sigs.length == 0) return false;
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            for (Signature sig : sigs) {
+                byte[] digest = md.digest(sig.toByteArray());
+                StringBuilder hex = new StringBuilder(digest.length * 2);
+                for (byte b : digest) {
+                    hex.append(String.format("%02X", b));
+                }
+                if (normExpected.equals(hex.toString())) {
+                    return true;
+                }
+            }
+        } catch (Exception ignored) {
+            return false;
+        }
+        return false;
+    }
+
     @SuppressLint("SetJavaScriptEnabled")
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        if (!verifyAppIntegrity()) {
+            Toast.makeText(this, "অবৈধ বা পরিবর্তিত অ্যাপ শনাক্ত হয়েছে — অফিশিয়াল অ্যাপ ব্যবহার করুন।", Toast.LENGTH_LONG).show();
+            finishAffinity();
+            return;
+        }
+        // Production WebView Debug Lock (strictly disabled in Release builds)
+        WebView.setWebContentsDebuggingEnabled(BuildConfig.DEBUG);
+        // Seed default API URL for BootSyncWorker from BuildConfig if not already saved
+        SharedPreferences initSp = getSharedPreferences(PREFS, MODE_PRIVATE);
+        if (initSp.getString("api_url", "").isEmpty() && BuildConfig.DEFAULT_API_URL != null && !BuildConfig.DEFAULT_API_URL.isEmpty()) {
+            initSp.edit().putString("api_url", BuildConfig.DEFAULT_API_URL).apply();
+        }
         requestNotificationPermission();
 
         assetLoader = new WebViewAssetLoader.Builder()
@@ -112,6 +179,8 @@ public class MainActivity extends AppCompatActivity {
         ws.setDatabaseEnabled(true);
         ws.setAllowFileAccess(false);
         ws.setAllowContentAccess(true);
+        ws.setAllowFileAccessFromFileURLs(false);
+        ws.setAllowUniversalAccessFromFileURLs(false);
         ws.setMediaPlaybackRequiresUserGesture(false);
 
         webView.addJavascriptInterface(new FriendsJsBridge(), "FriendsBridge");
@@ -184,6 +253,18 @@ public class MainActivity extends AppCompatActivity {
             }
         });
 
+        // Smart Back Button Navigation (Android 13/14/15 Predictive Back + legacy compatible)
+        getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
+            @Override
+            public void handleOnBackPressed() {
+                if (webView != null) {
+                    webView.evaluateJavascript("if(window.onAndroidBackPress) window.onAndroidBackPress();", null);
+                } else {
+                    finish();
+                }
+            }
+        });
+
         webView.loadUrl(START_URL);
     }
 
@@ -220,13 +301,85 @@ public class MainActivity extends AppCompatActivity {
     @Override
     protected void onResume() {
         super.onResume();
+        if (pendingApkFile == null) {
+            String savedPath = getSharedPreferences(PREFS, MODE_PRIVATE).getString("pending_apk_path", "");
+            if (savedPath != null && !savedPath.isEmpty()) {
+                File f = new File(savedPath);
+                if (f.exists() && f.length() >= 200000) pendingApkFile = f;
+                else getSharedPreferences(PREFS, MODE_PRIVATE).edit().remove("pending_apk_path").apply();
+            }
+        }
         if (pendingApkFile != null && pendingApkFile.exists()) {
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || getPackageManager().canRequestPackageInstalls()) {
                 File apkToInstall = pendingApkFile;
                 pendingApkFile = null;
+                getSharedPreferences(PREFS, MODE_PRIVATE).edit().remove("pending_apk_path").apply();
                 launchApkInstaller(apkToInstall);
             }
         }
+    }
+
+    private String parseDriveConfirmUrl(String html, String fallbackUrl) {
+        if (html == null || html.isEmpty()) return null;
+        try {
+            String actionUrl = "https://drive.usercontent.google.com/download";
+            Matcher fm = Pattern.compile("<form[^>]+id=[\"']download-form[\"'][^>]+action=[\"']([^\"']+)[\"']", Pattern.CASE_INSENSITIVE).matcher(html);
+            if (fm.find()) {
+                actionUrl = fm.group(1).replace("&amp;", "&");
+            } else {
+                Matcher fm2 = Pattern.compile("<form[^>]+action=[\"']([^\"']*download[^\"']*)[\"']", Pattern.CASE_INSENSITIVE).matcher(html);
+                if (fm2.find()) actionUrl = fm2.group(1).replace("&amp;", "&");
+            }
+            if (actionUrl.startsWith("/")) {
+                actionUrl = "https://drive.usercontent.google.com" + actionUrl;
+            }
+
+            StringBuilder query = new StringBuilder();
+            Matcher im = Pattern.compile("<input[^>]+type=[\"']hidden[\"'][^>]*>", Pattern.CASE_INSENSITIVE).matcher(html);
+            int foundFields = 0;
+            while (im.find()) {
+                String tag = im.group(0);
+                Matcher nm = Pattern.compile("name=[\"']([^\"']+)[\"']", Pattern.CASE_INSENSITIVE).matcher(tag);
+                Matcher vm = Pattern.compile("value=[\"']([^\"']*)[\"']", Pattern.CASE_INSENSITIVE).matcher(tag);
+                if (nm.find() && vm.find()) {
+                    if (query.length() > 0) query.append("&");
+                    query.append(URLEncoder.encode(nm.group(1), "UTF-8"))
+                         .append("=")
+                         .append(URLEncoder.encode(vm.group(1).replace("&amp;", "&"), "UTF-8"));
+                    foundFields++;
+                }
+            }
+            if (foundFields > 0) {
+                return actionUrl + (actionUrl.contains("?") ? "&" : "?") + query.toString();
+            }
+            Matcher am = Pattern.compile("href=[\"']([^\"']*confirm=[^\"']+)[\"']", Pattern.CASE_INSENSITIVE).matcher(html);
+            if (am.find()) {
+                String href = am.group(1).replace("&amp;", "&");
+                if (href.startsWith("/")) href = "https://drive.google.com" + href;
+                return href;
+            }
+        } catch (Exception ignored) {}
+        return null;
+    }
+
+    private String mergeCookies(String existing, HttpURLConnection conn) {
+        StringBuilder sb = new StringBuilder(existing == null ? "" : existing);
+        try {
+            Map<String, List<String>> hdrs = conn.getHeaderFields();
+            if (hdrs == null) return sb.toString();
+            for (Map.Entry<String, List<String>> entry : hdrs.entrySet()) {
+                if (entry.getKey() != null && entry.getKey().equalsIgnoreCase("Set-Cookie") && entry.getValue() != null) {
+                    for (String ck : entry.getValue()) {
+                        String pair = ck.contains(";") ? ck.substring(0, ck.indexOf(";")).trim() : ck.trim();
+                        if (!pair.isEmpty()) {
+                            if (sb.length() > 0) sb.append("; ");
+                            sb.append(pair);
+                        }
+                    }
+                }
+            }
+        } catch (Exception ignored) {}
+        return sb.toString();
     }
 
     private void emitApkProgress(int pct, String status, long dlKb, long totKb) {
@@ -259,6 +412,7 @@ public class MainActivity extends AppCompatActivity {
             try {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !getPackageManager().canRequestPackageInstalls()) {
                     pendingApkFile = apkFile;
+                    getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString("pending_apk_path", apkFile.getAbsolutePath()).apply();
                     emitApkProgress(100, "need_permission", apkFile.length() / 1024, apkFile.length() / 1024);
                     Intent permIntent = new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + getPackageName()));
                     permIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
@@ -295,15 +449,7 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
-    @Override
-    @SuppressWarnings("deprecation")
-    public void onBackPressed() {
-        if (webView != null && webView.canGoBack()) {
-            webView.goBack();
-        } else {
-            super.onBackPressed();
-        }
-    }
+
 
     @Override
     public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
@@ -467,26 +613,59 @@ public class MainActivity extends AppCompatActivity {
                     }
 
                     String curUrl = targetUrl;
+                    String cookies = "";
                     int code = 0;
-                    for (int hop = 0; hop <= 6; hop++) {
-                        conn = (HttpURLConnection) new URL(curUrl).openConnection();
-                        conn.setConnectTimeout(20000);
-                        conn.setReadTimeout(45000);
-                        conn.setInstanceFollowRedirects(true);
-                        conn.setRequestMethod("GET");
-                        conn.setRequestProperty("User-Agent", "FriendsSomityUpdater/1.7");
-                        code = conn.getResponseCode();
-                        if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
-                            String loc = conn.getHeaderField("Location");
+                    boolean triedHtmlBypass = false;
+
+                    for (int attempt = 0; attempt < 2; attempt++) {
+                        for (int hop = 0; hop <= 6; hop++) {
+                            conn = (HttpURLConnection) new URL(curUrl).openConnection();
+                            conn.setConnectTimeout(20000);
+                            conn.setReadTimeout(45000);
+                            conn.setInstanceFollowRedirects(false);
+                            conn.setRequestMethod("GET");
+                            conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) FriendsSomityUpdater/1.8");
+                            if (!cookies.isEmpty()) conn.setRequestProperty("Cookie", cookies);
+                            code = conn.getResponseCode();
+                            cookies = mergeCookies(cookies, conn);
+                            if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
+                                String loc = conn.getHeaderField("Location");
+                                conn.disconnect();
+                                if (loc == null || loc.isEmpty()) throw new Exception("রিডাইরেক্ট লিংক খালি");
+                                if (loc.startsWith("/")) {
+                                    URL baseU = new URL(curUrl);
+                                    loc = baseU.getProtocol() + "://" + baseU.getHost() + loc;
+                                }
+                                curUrl = loc;
+                                continue;
+                            }
+                            break;
+                        }
+                        if (code != 200 || conn == null) {
+                            throw new Exception("সার্ভার রেসপন্স কোড: " + code);
+                        }
+                        String cType = conn.getContentType();
+                        if (!triedHtmlBypass && cType != null && cType.toLowerCase().contains("text/html")) {
+                            triedHtmlBypass = true;
+                            ByteArrayOutputStream htmlBuf = new ByteArrayOutputStream();
+                            try (InputStream his = conn.getInputStream()) {
+                                byte[] hb = new byte[8192];
+                                int hn;
+                                while ((hn = his.read(hb)) != -1 && htmlBuf.size() < 262144) {
+                                    htmlBuf.write(hb, 0, hn);
+                                }
+                            }
                             conn.disconnect();
-                            if (loc == null || loc.isEmpty()) throw new Exception("রিডাইরেক্ট লিংক খালি");
-                            curUrl = loc;
+                            String htmlStr = new String(htmlBuf.toByteArray(), StandardCharsets.UTF_8);
+                            String confirmedUrl = parseDriveConfirmUrl(htmlStr, curUrl);
+                            if (confirmedUrl == null || confirmedUrl.isEmpty()) {
+                                throw new Exception("ড্রাইভ কনফার্মেশন লিংক পাওয়া যায়নি");
+                            }
+                            emitApkProgress(4, "downloading", 0, 0);
+                            curUrl = confirmedUrl;
                             continue;
                         }
                         break;
-                    }
-                    if (code != 200 || conn == null) {
-                        throw new Exception("সার্ভার রেসপন্স কোড: " + code);
                     }
 
                     long totalBytes = conn.getContentLengthLong();
@@ -534,6 +713,11 @@ public class MainActivity extends AppCompatActivity {
                     apkDownloading = false;
                 }
             }).start();
+        }
+
+        @JavascriptInterface
+        public void exitApp() {
+            runOnUiThread(() -> finish());
         }
 
         @JavascriptInterface

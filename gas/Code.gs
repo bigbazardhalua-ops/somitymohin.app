@@ -4,7 +4,7 @@
  * Security: Zero hardcoded Sheet/Folder IDs or tokens. Run setupMasterDatabase() once.
  */
 
-var FS_VERSION_ = '1.7.0';
+var FS_VERSION_ = '2.0.3';
 var DEFAULT_SUPER_ADMIN_PHONE_ = '01820906716';
 var SESSION_TTL_MS_ = 30 * 86400000;
 var SESSION_REFRESH_THRESHOLD_MS_ = 7 * 86400000;
@@ -40,7 +40,9 @@ function setupMasterDatabase() {
     Join_Requests: ['req_id', 'somity_id', 'user_id', 'phone', 'name', 'note', 'status', 'created_at'],
     Pin_Resets: ['reset_id', 'phone', 'somity_id', 'code_hash', 'issued_by', 'expires_at', 'used'],
     App_Config: ['key', 'value_json', 'updated_at', 'updated_by'],
-    Sheet_Handovers: ['req_id', 'somity_id', 'somity_name', 'requester_id', 'requester_name', 'requester_phone', 'include_kyc', 'note', 'status', 'copy_url', 'xlsx_url', 'file_id', 'admin_note', 'reviewed_by', 'created_at', 'updated_at']
+    Sheet_Handovers: ['req_id', 'somity_id', 'somity_name', 'requester_id', 'requester_name', 'requester_phone', 'include_kyc', 'note', 'status', 'copy_url', 'xlsx_url', 'file_id', 'admin_note', 'reviewed_by', 'created_at', 'updated_at'],
+    Backup_Restores: ['req_id', 'somity_id', 'somity_name', 'requester_id', 'requester_name', 'requester_phone', 'file_id', 'file_name', 'reason', 'status', 'admin_note', 'reviewed_by', 'created_at', 'updated_at'],
+    Somity_Quota_Requests: ['req_id', 'user_id', 'phone', 'name', 'owned_count', 'reason', 'status', 'admin_note', 'reviewed_by', 'created_at', 'updated_at']
   };
 
   Object.keys(schema).forEach(function(tabName) {
@@ -132,6 +134,8 @@ function doPost(e) {
         return jsonOut_(withLock_(function() { return handleAddShadowMember_(user, body); }));
       case 'member_update':
         return jsonOut_(withLock_(function() { return handleUpdateMember_(user, body); }));
+      case 'member_self_profile_save':
+        return jsonOut_(withLock_(function() { return handleMemberSelfProfileSave_(user, body); }));
       case 'member_transfer_owner':
         return jsonOut_(withLock_(function() { return handleTransferOwner_(user, body); }));
       case 'policy_update':
@@ -152,6 +156,16 @@ function doPost(e) {
         return jsonOut_(handleBackupList_(user, body));
       case 'backup_restore':
         return jsonOut_(withLock_(function() { return handleBackupRestore_(user, body); }));
+      case 'backup_restore_request':
+        return jsonOut_(withLock_(function() { return handleBackupRestoreRequest_(user, body); }));
+      case 'backup_restore_status':
+        return jsonOut_(handleBackupRestoreStatus_(user, body));
+      case 'admin_restore_review':
+        return jsonOut_(withLock_(function() { return handleAdminRestoreReview_(user, body); }));
+      case 'somity_quota_request':
+        return jsonOut_(withLock_(function() { return handleSomityQuotaRequest_(user, body); }));
+      case 'admin_quota_review':
+        return jsonOut_(withLock_(function() { return handleAdminQuotaReview_(user, body); }));
       case 'admin_overview':
         return jsonOut_(handleAppAdminOverview_(user));
       case 'admin_update_config':
@@ -329,13 +343,24 @@ function handleRegister_(body) {
   var linkedCount = autoLinkShadowMembers_(master, phone, userId);
   var userObj = { user_id: userId, phone: phone, name: name };
 
+  var inviteJoin = null;
+  var regInvCode = String(body.invite_code || '').trim().toUpperCase();
+  if (regInvCode) {
+    inviteJoin = handleJoinByCode_(userObj, {
+      invite_code: regInvCode,
+      note: 'নতুন রেজিস্ট্রেশনের সময় ইনভাইট কোড দিয়ে আবেদন'
+    });
+  }
+
   return {
     ok: true,
     user: userObj,
     is_app_admin: isAppAdmin_(userObj),
     app_config: getPublicAppConfig_(master),
+    somity_quota: computeUserSomityQuota_(master, userObj),
     session_token: rawToken,
     linked_somities: linkedCount,
+    invite_join: inviteJoin,
     somities: listUserSomities_(master, userId)
   };
 }
@@ -379,6 +404,7 @@ function handleLogin_(body) {
     user: userObj,
     is_app_admin: isAppAdmin_(userObj),
     app_config: getPublicAppConfig_(master),
+    somity_quota: computeUserSomityQuota_(master, userObj),
     session_token: rawToken,
     somities: listUserSomities_(master, uid)
   };
@@ -391,6 +417,7 @@ function handleMe_(user) {
     user: { user_id: user.user_id, phone: user.phone, name: user.name },
     is_app_admin: isAppAdmin_(user),
     app_config: getPublicAppConfig_(master),
+    somity_quota: computeUserSomityQuota_(master, user),
     somities: listUserSomities_(master, user.user_id)
   };
 }
