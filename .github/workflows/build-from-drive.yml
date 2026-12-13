@@ -1,1 +1,218 @@
+name: Build Friends Somity APK & Deploy GAS (From Drive ZIP)
 
+on:
+  workflow_dispatch:
+    inputs:
+      drive_link:
+        description: "Google Drive Share Link or File ID of Friends Somity ZIP"
+        required: true
+        type: string
+      release_channel:
+        description: "Release channel (public = live GAS, testing = optional Test GAS)"
+        required: false
+        default: "public"
+        type: choice
+        options:
+          - "public"
+          - "testing"
+      force_gas_deploy:
+        description: "Force Code.gs deploy even if gas/ hash is unchanged"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency:
+  group: friends-somity-drive-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-from-drive:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+
+      - name: Download & Extract Clean Project ZIP from Google Drive
+        id: extract
+        run: |
+          INPUT="${{ github.event.inputs.drive_link }}"
+          FILE_ID=$(echo "$INPUT" | sed -nE 's|.*/d/([^/?#]+).*|\1|p')
+          if [ -z "$FILE_ID" ]; then
+            FILE_ID=$(echo "$INPUT" | sed -nE 's|.*[?&]id=([^&#]+).*|\1|p')
+          fi
+          FILE_ID="${FILE_ID:-$INPUT}"
+          echo "Downloading ZIP (File ID: $FILE_ID)..."
+          curl -fSL "https://drive.usercontent.google.com/download?id=${FILE_ID}&export=download&confirm=t" -o project.zip
+          unzip -t project.zip >/dev/null || { echo "❌ Invalid ZIP! Check Drive sharing (Anyone with the link)."; exit 1; }
+
+          # Remove stale project files while protecting .github/*
+          rm -rf app gas web-src scripts assets-raw build.gradle settings.gradle gradle.properties package.json README_SETUP.md RELEASE_AUDIT_REPORT.md
+          unzip -o project.zip -x ".github/*"
+          rm -f *.zip
+
+          APP_VER=$(grep -E 'versionName[[:space:]]+"' app/build.gradle | head -n 1 | sed -E 's/.*versionName[[:space:]]+"v?([^"]+)".*/v\1/' || echo "v1.0.0")
+          echo "Detected App Version: $APP_VER"
+          echo "app_version=$APP_VER" >> "$GITHUB_OUTPUT"
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Auto-Deploy Apps Script (Syntax Checked & 200-Version Quota Safe)
+        continue-on-error: true
+        env:
+          CLASPRC_JSON: ${{ secrets.CLASPRC_JSON }}
+          GAS_SCRIPT_ID: ${{ secrets.GAS_SCRIPT_ID }}
+          GAS_DEPLOYMENT_ID: ${{ secrets.GAS_DEPLOYMENT_ID }}
+          GAS_TEST_SCRIPT_ID: ${{ secrets.GAS_TEST_SCRIPT_ID }}
+          GAS_TEST_DEPLOYMENT_ID: ${{ secrets.GAS_TEST_DEPLOYMENT_ID }}
+          APP_VER: ${{ steps.extract.outputs.app_version }}
+          RELEASE_CHANNEL: ${{ github.event.inputs.release_channel || 'public' }}
+          FORCE_GAS: ${{ github.event.inputs.force_gas_deploy }}
+        run: |
+          if [ ! -f "gas/Code.gs" ]; then
+            echo "ℹ️ No gas/Code.gs found — skipping Apps Script deploy."
+            exit 0
+          fi
+
+          node -e "
+            const fs = require('fs'), vm = require('vm');
+            for (const f of fs.readdirSync('gas').filter(x => x.endsWith('.gs'))) {
+              new vm.Script(fs.readFileSync('gas/' + f, 'utf8'), { filename: f });
+            }
+            JSON.parse(fs.readFileSync('gas/appsscript.json', 'utf8'));
+            console.log('✅ All gas/*.gs files & appsscript.json syntax verified.');
+          "
+
+          CUR_GAS_HASH=$(find gas -type f | sort | xargs sha256sum | sha256sum | awk '{print $1}')
+          HASH_FILE=".github/gas-deploy-hash-${RELEASE_CHANNEL}.txt"
+          PREV_HASH=$(cat "$HASH_FILE" 2>/dev/null || echo "")
+
+          if [ "$FORCE_GAS" != "true" ] && [ "$CUR_GAS_HASH" = "$PREV_HASH" ]; then
+            echo "ℹ️ No changes in gas/ for [$RELEASE_CHANNEL] — skipping Apps Script deploy to protect 200-version quota."
+            exit 0
+          fi
+
+          if [ "$RELEASE_CHANNEL" = "testing" ]; then
+            TARGET_SCRIPT_ID="$GAS_TEST_SCRIPT_ID"
+            TARGET_DEPLOY_ID="$GAS_TEST_DEPLOYMENT_ID"
+            TARGET_LABEL="TEST SANDBOX"
+          else
+            TARGET_SCRIPT_ID="$GAS_SCRIPT_ID"
+            TARGET_DEPLOY_ID="$GAS_DEPLOYMENT_ID"
+            TARGET_LABEL="PRODUCTION"
+          fi
+
+          if [ -z "$CLASPRC_JSON" ] || [ -z "$TARGET_SCRIPT_ID" ] || [ -z "$TARGET_DEPLOY_ID" ]; then
+            echo "::warning::Missing Secrets for $TARGET_LABEL Apps Script deploy. Skipping safely."
+            exit 0
+          fi
+
+          echo "🚀 Deploying gas/ to $TARGET_LABEL Apps Script ($APP_VER [$RELEASE_CHANNEL])..."
+          if npm install -g @google/clasp --prefer-online || npm install -g @google/clasp --registry=https://registry.npmjs.org/; then
+            printf '%s' "$CLASPRC_JSON" > ~/.clasprc.json
+            printf '{"scriptId":"%s","rootDir":"gas"}\n' "$TARGET_SCRIPT_ID" > .clasp.json
+            clasp push --force
+            clasp update-deployment "$TARGET_DEPLOY_ID" --description "Auto-deploy $APP_VER [$RELEASE_CHANNEL] from Drive ZIP" \
+              || clasp deploy -i "$TARGET_DEPLOY_ID" -d "Auto-deploy $APP_VER [$RELEASE_CHANNEL] from Drive ZIP"
+            printf '%s\n' "$CUR_GAS_HASH" > "$HASH_FILE"
+            echo "✅ Deployed gas/ to $TARGET_LABEL successfully."
+          else
+            echo "::warning::clasp install hit temporary registry error; skipping Apps Script deploy."
+          fi
+
+      - name: Clean Up Temporary clasp Credentials
+        if: always()
+        run: rm -f .clasp.json ~/.clasprc.json
+
+      - name: Run Zero-Leak Audit, Web Bundle & Full E2E Tests
+        run: npm run check
+
+      - name: Sync Clean Project Files & GAS Hash to GitHub
+        env:
+          APP_VER: ${{ steps.extract.outputs.app_version }}
+        run: |
+          rm -f .clasp.json *.zip
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if ! git diff --cached --quiet; then
+            git commit -m "Sync clean project files & GAS hash for $APP_VER [skip ci]"
+            git pull --rebase origin HEAD || true
+            git push origin HEAD
+          else
+            echo "GitHub repository is already in sync with $APP_VER."
+          fi
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Accept Android SDK Licenses
+        run: |
+          if [ -n "$ANDROID_HOME" ] && [ -x "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" ]; then
+            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
+          fi
+
+      - name: Setup Gradle 8.7
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Decode Release Keystore from GitHub Secrets
+        env:
+          KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
+          KEYSTORE_PASS: ${{ secrets.KEYSTORE_PASS }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ] && [ -n "$KEYSTORE_PASS" ]; then
+            printf '%s' "$KEYSTORE_B64" | tr -d '[:space:]' | base64 -d > "$RUNNER_TEMP/friends-somity-release.jks"
+            echo "KEYSTORE_FILE=$RUNNER_TEMP/friends-somity-release.jks" >> "$GITHUB_ENV"
+            echo "✅ Decoded Friends Somity release keystore."
+          else
+            echo "::warning::KEYSTORE_B64 / KEYSTORE_PASS not set — building unsigned Debug APK."
+          fi
+
+      - name: Assemble APK
+        env:
+          KEYSTORE_PASS: ${{ secrets.KEYSTORE_PASS }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.KEY_PASS }}
+        run: |
+          if [ -n "$KEYSTORE_FILE" ]; then
+            gradle assembleRelease --no-daemon
+          else
+            gradle assembleDebug --no-daemon
+          fi
+
+      - name: Cleanup Ephemeral Keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/friends-somity-release.jks"
+
+      - name: Upload APK Artifact (Keep 7 Days)
+        uses: actions/upload-artifact@v4
+        with:
+          name: Friends-Somity-${{ steps.extract.outputs.app_version }}-${{ github.event.inputs.release_channel || 'public' }}-APK
+          path: app/build/outputs/apk/**/*.apk
+          retention-days: 7
+          if-no-files-found: error
+
+      - name: Auto-Clean Old Completed Workflow Runs (Keep Latest 10)
+        if: always()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh api "repos/${{ github.repository }}/actions/runs?per_page=100" \
+            --jq '[.workflow_runs[] | select(.status == "completed")] | sort_by(.created_at) | reverse | .[10:] | .[].id' 2>/dev/null | \
+            while read -r run_id; do
+              [ -n "$run_id" ] && gh api -X DELETE "repos/${{ github.repository }}/actions/runs/$run_id" >/dev/null 2>&1 || true
+            done
+          echo "✅ Completed GitHub Actions runs trimmed to latest 10."

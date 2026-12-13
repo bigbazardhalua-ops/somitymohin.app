@@ -1,0 +1,225 @@
+name: Build Friends Somity APK & Auto-Deploy GAS
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_channel:
+        description: "Release channel (public = live GAS, testing = optional Test GAS)"
+        required: false
+        default: "public"
+        type: choice
+        options:
+          - "public"
+          - "testing"
+      force_gas_deploy:
+        description: "Force Code.gs deploy even if gas/ hash is unchanged"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency:
+  group: friends-somity-apk-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  deploy-apps-script:
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+
+      - name: Extract gas/ from Repo ZIP (if present) & Detect Version
+        id: extract_gas
+        run: |
+          ZIP_FILE=$(ls -1 *.zip 2>/dev/null | sort -V | tail -n 1 || true)
+          if [ -n "$ZIP_FILE" ]; then
+            echo "Extracting gas/ from $ZIP_FILE ..."
+            rm -rf gas
+            unzip -o "$ZIP_FILE" "gas/*" || true
+          fi
+          APP_VER=$(grep -E 'versionName[[:space:]]+"' app/build.gradle 2>/dev/null | head -n 1 | sed -E 's/.*versionName[[:space:]]+"v?([^"]+)".*/v\1/' || echo "v1.0.0")
+          echo "app_version=$APP_VER" >> "$GITHUB_OUTPUT"
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Check GAS Syntax, Hash & Deploy (Quota Safe)
+        env:
+          CLASPRC_JSON: ${{ secrets.CLASPRC_JSON }}
+          GAS_SCRIPT_ID: ${{ secrets.GAS_SCRIPT_ID }}
+          GAS_DEPLOYMENT_ID: ${{ secrets.GAS_DEPLOYMENT_ID }}
+          GAS_TEST_SCRIPT_ID: ${{ secrets.GAS_TEST_SCRIPT_ID }}
+          GAS_TEST_DEPLOYMENT_ID: ${{ secrets.GAS_TEST_DEPLOYMENT_ID }}
+          APP_VER: ${{ steps.extract_gas.outputs.app_version }}
+          RELEASE_CHANNEL: ${{ github.event.inputs.release_channel || 'public' }}
+          FORCE_GAS: ${{ github.event.inputs.force_gas_deploy }}
+        run: |
+          if [ ! -f "gas/Code.gs" ]; then
+            echo "ℹ️ No gas/Code.gs found — skipping."
+            exit 0
+          fi
+
+          node -e "
+            const fs = require('fs'), vm = require('vm');
+            for (const f of fs.readdirSync('gas').filter(x => x.endsWith('.gs'))) {
+              new vm.Script(fs.readFileSync('gas/' + f, 'utf8'), { filename: f });
+            }
+            JSON.parse(fs.readFileSync('gas/appsscript.json', 'utf8'));
+            console.log('✅ GAS syntax & manifest OK');
+          "
+
+          CUR_GAS_HASH=$(find gas -type f | sort | xargs sha256sum | sha256sum | awk '{print $1}')
+          HASH_FILE=".github/gas-deploy-hash-${RELEASE_CHANNEL}.txt"
+          PREV_HASH=$(cat "$HASH_FILE" 2>/dev/null || echo "")
+
+          if [ "$FORCE_GAS" != "true" ] && [ "$CUR_GAS_HASH" = "$PREV_HASH" ]; then
+            echo "ℹ️ No changes in gas/ for [$RELEASE_CHANNEL] — skipping to protect 200-version quota."
+            exit 0
+          fi
+
+          if [ "$RELEASE_CHANNEL" = "testing" ]; then
+            TARGET_SCRIPT_ID="$GAS_TEST_SCRIPT_ID"
+            TARGET_DEPLOY_ID="$GAS_TEST_DEPLOYMENT_ID"
+            TARGET_LABEL="TEST SANDBOX"
+          else
+            TARGET_SCRIPT_ID="$GAS_SCRIPT_ID"
+            TARGET_DEPLOY_ID="$GAS_DEPLOYMENT_ID"
+            TARGET_LABEL="PRODUCTION"
+          fi
+
+          if [ -z "$CLASPRC_JSON" ] || [ -z "$TARGET_SCRIPT_ID" ] || [ -z "$TARGET_DEPLOY_ID" ]; then
+            echo "::warning::Missing Secrets for $TARGET_LABEL GAS deploy — skipping safely."
+            exit 0
+          fi
+
+          npm install -g @google/clasp --prefer-online || npm install -g @google/clasp --registry=https://registry.npmjs.org/
+          printf '%s' "$CLASPRC_JSON" > ~/.clasprc.json
+          printf '{"scriptId":"%s","rootDir":"gas"}\n' "$TARGET_SCRIPT_ID" > .clasp.json
+          clasp push --force
+          clasp update-deployment "$TARGET_DEPLOY_ID" --description "Auto-deploy $APP_VER [$RELEASE_CHANNEL] from GitHub" \
+            || clasp deploy -i "$TARGET_DEPLOY_ID" -d "Auto-deploy $APP_VER [$RELEASE_CHANNEL] from GitHub"
+
+          printf '%s\n' "$CUR_GAS_HASH" > "$HASH_FILE"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add "$HASH_FILE"
+          if ! git diff --cached --quiet; then
+            git commit -m "chore: record $RELEASE_CHANNEL gas deploy hash for $APP_VER [skip ci]"
+            git pull --rebase origin HEAD || true
+            git push origin HEAD || true
+          fi
+          echo "✅ Deployed gas/ to $TARGET_LABEL successfully."
+
+      - name: Clean Up Temporary clasp Credentials
+        if: always()
+        run: rm -f ~/.clasprc.json .clasp.json
+
+  build-apk:
+    runs-on: ubuntu-latest
+    needs: [ deploy-apps-script ]
+    if: ${{ !cancelled() }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+
+      - name: Extract Repo ZIP (if present) & Detect Version
+        id: extract
+        run: |
+          ZIP_FILE=$(ls -1 *.zip 2>/dev/null | sort -V | tail -n 1 || true)
+          if [ -n "$ZIP_FILE" ]; then
+            echo "Extracting $ZIP_FILE ..."
+            rm -rf app gas web-src scripts assets-raw build.gradle settings.gradle gradle.properties package.json
+            unzip -o "$ZIP_FILE" -x ".github/*"
+          fi
+          APP_VER=$(grep -E 'versionName[[:space:]]+"' app/build.gradle | head -n 1 | sed -E 's/.*versionName[[:space:]]+"v?([^"]+)".*/v\1/' || echo "v1.0.0")
+          echo "app_version=$APP_VER" >> "$GITHUB_OUTPUT"
+
+      - name: Setup Node.js 20 & Run Full Check (Audit + Web Bundle + E2E Tests)
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - run: npm run check
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Accept Android SDK Licenses
+        run: |
+          if [ -n "$ANDROID_HOME" ] && [ -x "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" ]; then
+            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
+          fi
+
+      - name: Setup Gradle 8.7
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Decode Release Keystore from GitHub Secrets
+        env:
+          KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
+          KEYSTORE_PASS: ${{ secrets.KEYSTORE_PASS }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ] && [ -n "$KEYSTORE_PASS" ]; then
+            printf '%s' "$KEYSTORE_B64" | tr -d '[:space:]' | base64 -d > "$RUNNER_TEMP/friends-somity-release.jks"
+            echo "KEYSTORE_FILE=$RUNNER_TEMP/friends-somity-release.jks" >> "$GITHUB_ENV"
+            echo "✅ Decoded Friends Somity release keystore."
+          else
+            echo "::warning::KEYSTORE_B64 / KEYSTORE_PASS not set — building unsigned Debug APK."
+          fi
+
+      - name: Assemble APK
+        env:
+          KEYSTORE_PASS: ${{ secrets.KEYSTORE_PASS }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.KEY_PASS }}
+        run: |
+          if [ -n "$KEYSTORE_FILE" ]; then
+            gradle assembleRelease --no-daemon
+          else
+            gradle assembleDebug --no-daemon
+          fi
+
+      - name: Cleanup Ephemeral Keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/friends-somity-release.jks"
+
+      - name: Upload APK Artifact (Keep 7 Days)
+        uses: actions/upload-artifact@v4
+        with:
+          name: Friends-Somity-${{ steps.extract.outputs.app_version }}-${{ github.event.inputs.release_channel || 'public' }}-APK
+          path: app/build/outputs/apk/**/*.apk
+          retention-days: 7
+          if-no-files-found: error
+
+      - name: Auto-Clean Old Repo ZIPs & Completed Runs (Keep Latest 10)
+        if: always()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          OLD_ZIPS=$(ls -1 *.zip 2>/dev/null | sort -V | head -n -10 || true)
+          if [ -n "$OLD_ZIPS" ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            for zf in $OLD_ZIPS; do git rm -f "$zf" || rm -f "$zf"; done
+            git commit -m "chore: keep latest 10 release ZIPs [skip ci]" && (git pull --rebase origin HEAD || true) && git push origin HEAD || true
+          fi
+          gh api "repos/${{ github.repository }}/actions/runs?per_page=100" \
+            --jq '[.workflow_runs[] | select(.status == "completed")] | sort_by(.created_at) | reverse | .[10:] | .[].id' 2>/dev/null | \
+            while read -r run_id; do
+              [ -n "$run_id" ] && gh api -X DELETE "repos/${{ github.repository }}/actions/runs/$run_id" >/dev/null 2>&1 || true
+            done
+          echo "✅ Repo ZIPs & completed runs trimmed to latest 10."
