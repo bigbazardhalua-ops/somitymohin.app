@@ -1,18 +1,31 @@
-name: Build Friends Somity APK & Auto-Deploy GAS
+name: Build Friends Somity APK & Auto-Release (From GitHub Repo)
 
 on:
   workflow_dispatch:
     inputs:
       release_channel:
-        description: "Release channel (public = live GAS, testing = optional Test GAS)"
+        description: "testing = নিজের টেস্ট APK (ইউজারদের নোটিশ যাবে না) | public = লাইভ GAS + সবার ফোনে অটো আপডেট"
         required: false
-        default: "public"
+        default: "testing"
         type: choice
         options:
-          - "public"
           - "testing"
+          - "public"
+      update_mode:
+        description: "শুধু public রিলিজের জন্য: optional = আপডেট ব্যানার | mandatory = বাধ্যতামূলক আপডেট লক"
+        required: false
+        default: "optional"
+        type: choice
+        options:
+          - "optional"
+          - "mandatory"
+      release_notes:
+        description: "নতুন আপডেটে কী যুক্ত হলো (ইউজারের ফোনে দেখাবে — ঐচ্ছিক)"
+        required: false
+        default: ""
+        type: string
       force_gas_deploy:
-        description: "Force Code.gs deploy even if gas/ hash is unchanged"
+        description: "Force live GAS deploy even if gas/ hash is unchanged (public only)"
         required: false
         default: false
         type: boolean
@@ -26,107 +39,8 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  deploy-apps-script:
-    runs-on: ubuntu-latest
-    continue-on-error: true
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v5
-        with:
-          fetch-depth: 2
-
-      - name: Extract gas/ from Repo ZIP (if present) & Detect Version
-        id: extract_gas
-        run: |
-          ZIP_FILE=$(ls -1 *.zip 2>/dev/null | sort -V | tail -n 1 || true)
-          if [ -n "$ZIP_FILE" ]; then
-            echo "Extracting gas/ from $ZIP_FILE ..."
-            rm -rf gas
-            unzip -o "$ZIP_FILE" "gas/*" || true
-          fi
-          APP_VER=$(grep -E 'versionName[[:space:]]+"' app/build.gradle 2>/dev/null | head -n 1 | sed -E 's/.*versionName[[:space:]]+"v?([^"]+)".*/v\1/' || echo "v1.0.0")
-          echo "app_version=$APP_VER" >> "$GITHUB_OUTPUT"
-
-      - name: Setup Node.js 22
-        uses: actions/setup-node@v5
-        with:
-          node-version: "22"
-
-      - name: Check GAS Syntax, Hash & Deploy (Quota Safe)
-        env:
-          CLASPRC_JSON: ${{ secrets.CLASPRC_JSON }}
-          GAS_SCRIPT_ID: ${{ secrets.GAS_SCRIPT_ID }}
-          GAS_DEPLOYMENT_ID: ${{ secrets.GAS_DEPLOYMENT_ID }}
-          GAS_TEST_SCRIPT_ID: ${{ secrets.GAS_TEST_SCRIPT_ID }}
-          GAS_TEST_DEPLOYMENT_ID: ${{ secrets.GAS_TEST_DEPLOYMENT_ID }}
-          APP_VER: ${{ steps.extract_gas.outputs.app_version }}
-          RELEASE_CHANNEL: ${{ github.event.inputs.release_channel || 'public' }}
-          FORCE_GAS: ${{ github.event.inputs.force_gas_deploy }}
-        run: |
-          if [ ! -f "gas/Code.gs" ]; then
-            echo "ℹ️ No gas/Code.gs found — skipping."
-            exit 0
-          fi
-
-          node -e "
-            const fs = require('fs'), vm = require('vm');
-            for (const f of fs.readdirSync('gas').filter(x => x.endsWith('.gs'))) {
-              new vm.Script(fs.readFileSync('gas/' + f, 'utf8'), { filename: f });
-            }
-            JSON.parse(fs.readFileSync('gas/appsscript.json', 'utf8'));
-            console.log('✅ GAS syntax & manifest OK');
-          "
-
-          CUR_GAS_HASH=$(find gas -type f | sort | xargs sha256sum | sha256sum | awk '{print $1}')
-          HASH_FILE=".github/gas-deploy-hash-${RELEASE_CHANNEL}.txt"
-          PREV_HASH=$(cat "$HASH_FILE" 2>/dev/null || echo "")
-
-          if [ "$FORCE_GAS" != "true" ] && [ "$CUR_GAS_HASH" = "$PREV_HASH" ]; then
-            echo "ℹ️ No changes in gas/ for [$RELEASE_CHANNEL] — skipping to protect 200-version quota."
-            exit 0
-          fi
-
-          if [ "$RELEASE_CHANNEL" = "testing" ]; then
-            TARGET_SCRIPT_ID="$GAS_TEST_SCRIPT_ID"
-            TARGET_DEPLOY_ID="$GAS_TEST_DEPLOYMENT_ID"
-            TARGET_LABEL="TEST SANDBOX"
-          else
-            TARGET_SCRIPT_ID="$GAS_SCRIPT_ID"
-            TARGET_DEPLOY_ID="$GAS_DEPLOYMENT_ID"
-            TARGET_LABEL="PRODUCTION"
-          fi
-
-          if [ -z "$CLASPRC_JSON" ] || [ -z "$TARGET_SCRIPT_ID" ] || [ -z "$TARGET_DEPLOY_ID" ]; then
-            echo "::warning::Missing Secrets for $TARGET_LABEL GAS deploy — skipping safely."
-            exit 0
-          fi
-
-          npm install -g @google/clasp --prefer-online || npm install -g @google/clasp --registry=https://registry.npmjs.org/
-          printf '%s' "$CLASPRC_JSON" > ~/.clasprc.json
-          printf '{"scriptId":"%s","rootDir":"gas"}\n' "$TARGET_SCRIPT_ID" > .clasp.json
-          clasp push --force
-          clasp update-deployment "$TARGET_DEPLOY_ID" --description "Auto-deploy $APP_VER [$RELEASE_CHANNEL] from GitHub" \
-            || clasp deploy -i "$TARGET_DEPLOY_ID" -d "Auto-deploy $APP_VER [$RELEASE_CHANNEL] from GitHub"
-
-          printf '%s\n' "$CUR_GAS_HASH" > "$HASH_FILE"
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add "$HASH_FILE"
-          if ! git diff --cached --quiet; then
-            git commit -m "chore: record $RELEASE_CHANNEL gas deploy hash for $APP_VER [skip ci]"
-            git pull --rebase origin HEAD || true
-            git push origin HEAD || true
-          fi
-          echo "✅ Deployed gas/ to $TARGET_LABEL successfully."
-
-      - name: Clean Up Temporary clasp Credentials
-        if: always()
-        run: rm -f ~/.clasprc.json .clasp.json
-
   build-apk:
     runs-on: ubuntu-latest
-    needs: [ deploy-apps-script ]
-    if: ${{ !cancelled() }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v5
@@ -143,13 +57,96 @@ jobs:
             unzip -o "$ZIP_FILE" -x ".github/*"
           fi
           APP_VER=$(grep -E 'versionName[[:space:]]+"' app/build.gradle | head -n 1 | sed -E 's/.*versionName[[:space:]]+"v?([^"]+)".*/v\1/' || echo "v1.0.0")
+          RAW_VER="${APP_VER#v}"
+          echo "Detected App Version: $APP_VER"
           echo "app_version=$APP_VER" >> "$GITHUB_OUTPUT"
+          echo "raw_version=$RAW_VER" >> "$GITHUB_OUTPUT"
 
-      - name: Setup Node.js 22 & Run Full Check (Audit + Web Bundle + E2E Tests)
+      - name: Setup Node.js 22
         uses: actions/setup-node@v5
         with:
           node-version: "22"
-      - run: npm run check
+
+      - name: Run Zero-Leak Audit, Web Bundle & Full E2E Tests
+        run: npm run check
+
+      - name: Auto-Deploy Apps Script (Only on public, or optional testing sandbox)
+        continue-on-error: true
+        env:
+          CLASPRC_JSON: ${{ secrets.CLASPRC_JSON }}
+          GAS_SCRIPT_ID: ${{ secrets.GAS_SCRIPT_ID }}
+          GAS_DEPLOYMENT_ID: ${{ secrets.GAS_DEPLOYMENT_ID }}
+          GAS_TEST_SCRIPT_ID: ${{ secrets.GAS_TEST_SCRIPT_ID }}
+          GAS_TEST_DEPLOYMENT_ID: ${{ secrets.GAS_TEST_DEPLOYMENT_ID }}
+          APP_VER: ${{ steps.extract.outputs.app_version }}
+          RELEASE_CHANNEL: ${{ github.event.inputs.release_channel || 'testing' }}
+          FORCE_GAS: ${{ github.event.inputs.force_gas_deploy }}
+        run: |
+          if [ ! -f "gas/Code.gs" ]; then
+            echo "ℹ️ No gas/Code.gs found — skipping."
+            exit 0
+          fi
+
+          if [ "$RELEASE_CHANNEL" = "testing" ]; then
+            if [ -z "$GAS_TEST_SCRIPT_ID" ] || [ -z "$GAS_TEST_DEPLOYMENT_ID" ]; then
+              echo "🧪 Testing Mode: Live GAS untouched & zero user alerts."
+              exit 0
+            fi
+            TARGET_SCRIPT_ID="$GAS_TEST_SCRIPT_ID"
+            TARGET_DEPLOY_ID="$GAS_TEST_DEPLOYMENT_ID"
+            TARGET_LABEL="TEST SANDBOX"
+          else
+            TARGET_SCRIPT_ID="$GAS_SCRIPT_ID"
+            TARGET_DEPLOY_ID="$GAS_DEPLOYMENT_ID"
+            TARGET_LABEL="PRODUCTION"
+          fi
+
+          CUR_GAS_HASH=$(find gas -type f | sort | xargs sha256sum | sha256sum | awk '{print $1}')
+          HASH_FILE=".github/gas-deploy-hash-${RELEASE_CHANNEL}.txt"
+          PREV_HASH=$(cat "$HASH_FILE" 2>/dev/null || echo "")
+
+          if [ "$FORCE_GAS" != "true" ] && [ "$CUR_GAS_HASH" = "$PREV_HASH" ]; then
+            echo "ℹ️ No changes in gas/ for [$RELEASE_CHANNEL] — skipping to protect 200-version quota."
+            exit 0
+          fi
+
+          if [ -z "$CLASPRC_JSON" ] || [ -z "$TARGET_SCRIPT_ID" ] || [ -z "$TARGET_DEPLOY_ID" ]; then
+            echo "::warning::Missing Secrets for $TARGET_LABEL Apps Script deploy. Skipping safely."
+            exit 0
+          fi
+
+          echo "🚀 Deploying gas/ to $TARGET_LABEL Apps Script ($APP_VER [$RELEASE_CHANNEL])..."
+          if npm install -g @google/clasp --prefer-online || npm install -g @google/clasp --registry=https://registry.npmjs.org/; then
+            printf '%s' "$CLASPRC_JSON" > ~/.clasprc.json
+            printf '{"scriptId":"%s","rootDir":"gas"}\n' "$TARGET_SCRIPT_ID" > .clasp.json
+            clasp push --force
+            clasp update-deployment "$TARGET_DEPLOY_ID" --description "Auto-deploy $APP_VER [$RELEASE_CHANNEL] from Drive ZIP" \
+              || clasp deploy -i "$TARGET_DEPLOY_ID" -d "Auto-deploy $APP_VER [$RELEASE_CHANNEL] from Drive ZIP"
+            printf '%s\n' "$CUR_GAS_HASH" > "$HASH_FILE"
+            echo "✅ Deployed gas/ to $TARGET_LABEL successfully."
+          else
+            echo "::warning::clasp install hit temporary registry error; skipping Apps Script deploy."
+          fi
+
+      - name: Clean Up Temporary clasp Credentials
+        if: always()
+        run: rm -f .clasp.json ~/.clasprc.json
+
+      - name: Sync Clean Project Files & GAS Hash to GitHub
+        env:
+          APP_VER: ${{ steps.extract.outputs.app_version }}
+        run: |
+          rm -f .clasp.json *.zip
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if ! git diff --cached --quiet; then
+            git commit -m "Sync clean project files & GAS hash for $APP_VER [skip ci]"
+            git pull --rebase origin HEAD || true
+            git push origin HEAD
+          else
+            echo "GitHub repository is already in sync with $APP_VER."
+          fi
 
       - name: Set up JDK 17
         uses: actions/setup-java@v5
@@ -197,29 +194,70 @@ jobs:
         if: always()
         run: rm -f "$RUNNER_TEMP/friends-somity-release.jks"
 
+      - name: Auto-Publish Public APK to Google Drive & Push In-App Update (Private Repo Safe)
+        if: ${{ (github.event.inputs.release_channel || 'testing') == 'public' }}
+        continue-on-error: true
+        env:
+          GAS_SCRIPT_ID: ${{ secrets.GAS_SCRIPT_ID }}
+          GAS_DEPLOYMENT_ID: ${{ secrets.GAS_DEPLOYMENT_ID }}
+          RAW_VER: ${{ steps.extract.outputs.raw_version }}
+          UPDATE_MODE: ${{ github.event.inputs.update_mode || 'optional' }}
+          RELEASE_NOTES: ${{ github.event.inputs.release_notes || '' }}
+        run: |
+          APK_PATH=$(find app/build/outputs/apk -name "*.apk" | head -n 1)
+          if [ -z "$APK_PATH" ] || [ -z "$GAS_SCRIPT_ID" ] || [ -z "$GAS_DEPLOYMENT_ID" ]; then
+            echo "::warning::Skipping Drive Auto-Publish (missing APK or GAS Secrets)."
+            exit 0
+          fi
+          echo "🚀 Uploading $APK_PATH to Google Drive (APK_Releases) & activating In-App Update (v$RAW_VER [$UPDATE_MODE])..."
+          export APK_PATH
+          node -e '
+            const fs = require("fs");
+            async function publish() {
+              const apkBytes = fs.readFileSync(process.env.APK_PATH);
+              const url = "https://script.google.com/macros/s/" + process.env.GAS_DEPLOYMENT_ID.trim() + "/exec";
+              const res = await fetch(url, {
+                method: "POST",
+                redirect: "follow",
+                headers: { "Content-Type": "text/plain;charset=utf-8" },
+                body: JSON.stringify({
+                  action: "ci_publish_apk",
+                  script_id: process.env.GAS_SCRIPT_ID.trim(),
+                  version: process.env.RAW_VER,
+                  update_mode: process.env.UPDATE_MODE,
+                  changelog: process.env.RELEASE_NOTES,
+                  apk_base64: apkBytes.toString("base64")
+                })
+              });
+              const txt = await res.text();
+              const data = JSON.parse(txt);
+              if (!data.ok) {
+                console.error("❌ Auto-Publish Error:", data.error || txt);
+                process.exit(1);
+              }
+              console.log("✅ " + data.message);
+              console.log("📦 Size:", Math.round((data.size_bytes || 0) / 1024), "KB | Mode:", data.update_mode);
+            }
+            publish().catch(e => { console.error("❌ Publish crash:", e); process.exit(1); });
+          '
+        shell: bash
+
       - name: Upload APK Artifact (Keep 7 Days)
         uses: actions/upload-artifact@v5
         with:
-          name: Friends-Somity-${{ steps.extract.outputs.app_version }}-${{ github.event.inputs.release_channel || 'public' }}-APK
+          name: Friends-Somity-${{ steps.extract.outputs.app_version }}-${{ github.event.inputs.release_channel || 'testing' }}-APK
           path: app/build/outputs/apk/**/*.apk
           retention-days: 7
           if-no-files-found: error
 
-      - name: Auto-Clean Old Repo ZIPs & Completed Runs (Keep Latest 10)
+      - name: Auto-Clean Old Completed Workflow Runs (Keep Latest 10)
         if: always()
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          OLD_ZIPS=$(ls -1 *.zip 2>/dev/null | sort -V | head -n -10 || true)
-          if [ -n "$OLD_ZIPS" ]; then
-            git config user.name "github-actions[bot]"
-            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            for zf in $OLD_ZIPS; do git rm -f "$zf" || rm -f "$zf"; done
-            git commit -m "chore: keep latest 10 release ZIPs [skip ci]" && (git pull --rebase origin HEAD || true) && git push origin HEAD || true
-          fi
           gh api "repos/${{ github.repository }}/actions/runs?per_page=100" \
             --jq '[.workflow_runs[] | select(.status == "completed")] | sort_by(.created_at) | reverse | .[10:] | .[].id' 2>/dev/null | \
             while read -r run_id; do
               [ -n "$run_id" ] && gh api -X DELETE "repos/${{ github.repository }}/actions/runs/$run_id" >/dev/null 2>&1 || true
             done
-          echo "✅ Repo ZIPs & completed runs trimmed to latest 10."
+          echo "✅ Completed GitHub Actions runs trimmed to latest 10."
