@@ -18,6 +18,10 @@ function handleCreateSomity_(user, body) {
   var props = PropertiesService.getScriptProperties();
   var rootFolder = DriveApp.getFolderById(props.getProperty('FS_ROOT_FOLDER_ID'));
   var master = getMasterSS_();
+  var gCfg = ensureGlobalAppConfig_(master);
+  if (!isAppAdmin_(user) && gCfg.feature_flags && gCfg.feature_flags.allow_somity_create === false) {
+    return { ok: false, error: 'নতুন সমিতি তৈরি সাময়িকভাবে বন্ধ রাখা হয়েছে। অ্যাপ অ্যাডমিনের সাথে যোগাযোগ করুন।' };
+  }
   var somityId = 'SM_' + Utilities.getUuid().slice(0, 8).toUpperCase();
   var inviteCode = generateUniqueInviteCode_(master);
 
@@ -30,9 +34,9 @@ function handleCreateSomity_(user, body) {
     Meta_Settings: ['key', 'value_json', 'updated_at', 'updated_by'],
     Policies: ['version', 'rules_json', 'clauses_bn', 'updated_by', 'updated_at'],
     Policy_Acks: ['ack_id', 'member_id', 'user_id', 'policy_version', 'acked_at'],
-    Members: ['member_id', 'user_id', 'phone', 'name', 'member_no', 'shares', 'role', 'status', 'area', 'nominee_json', 'photo_url', 'joined_at', 'updated_at'],
+    Members: ['member_id', 'user_id', 'phone', 'name', 'member_no', 'shares', 'role', 'status', 'area', 'nominee_json', 'photo_url', 'joined_at', 'updated_at', 'perms_json', 'kyc_json', 'config_json'],
     Ledger: ['tx_id', 'client_uuid', 'member_id', 'type', 'amount', 'account_type', 'period', 'is_advance', 'note', 'collected_by', 'is_voided', 'created_by', 'created_at', 'updated_at'],
-    Loans: ['loan_id', 'client_uuid', 'member_id', 'principal', 'profit_rate', 'emi_count', 'paid_amount', 'status', 'due_day', 'disbursed_at', 'updated_at'],
+    Loans: ['loan_id', 'client_uuid', 'member_id', 'principal', 'profit_rate', 'emi_count', 'paid_amount', 'status', 'due_day', 'disbursed_at', 'updated_at', 'meta_json'],
     Accounts_Summary: ['account_type', 'balance', 'updated_at'],
     Schemes_And_Tan: ['item_id', 'kind', 'title', 'member_id', 'amount', 'meta_json', 'status', 'created_at', 'updated_at'],
     Chat_Messages: ['msg_id', 'client_uuid', 'channel', 'sender_id', 'sender_name', 'text', 'reply_to', 'poll_json', 'is_pinned', 'created_at', 'updated_at'],
@@ -86,7 +90,7 @@ function handleCreateSomity_(user, body) {
   ]);
 
   var ownerMemberId = 'M_001';
-  ss.getSheetByName('Members').appendRow([ownerMemberId, user.user_id, user.phone, user.name, '001', 1, 'owner', 'active', 'মূল শাখা', '{}', '', now, now]);
+  appendPlainTextRow_(ss.getSheetByName('Members'), [ownerMemberId, user.user_id, user.phone, user.name, '001', 1, 'owner', 'active', 'মূল শাখা', '{}', '', now, now, '{}', '{}', '{}'], [2, 4]);
   ss.getSheetByName('Policy_Acks').appendRow(['ACK_' + now, ownerMemberId, user.user_id, 1, now]);
   ['cash', 'bkash', 'nagad', 'bank'].forEach(function(acc) {
     ss.getSheetByName('Accounts_Summary').appendRow([acc, 0, now]);
@@ -99,9 +103,11 @@ function handleCreateSomity_(user, body) {
   ]);
   appendAudit_(ss, user, 'SOMITY_CREATE', somityId, { invite_code: inviteCode });
 
-  master.getSheetByName('Somities').appendRow([somityId, name, inviteCode, ss.getId(), somFolder.getId(), iconData.slice(0, 45000), user.user_id, 'active', now]);
-  master.getSheetByName('Memberships').appendRow(['MAP_' + now, user.phone, user.user_id, somityId, 'owner', 'active', now]);
+  var initStatus = (!isAppAdmin_(user) && gCfg.feature_flags && gCfg.feature_flags.require_somity_approval) ? 'pending' : 'active';
+  master.getSheetByName('Somities').appendRow([somityId, name, inviteCode, ss.getId(), somFolder.getId(), iconData.slice(0, 45000), user.user_id, initStatus, now]);
+  appendPlainTextRow_(master.getSheetByName('Memberships'), ['MAP_' + now, user.phone, user.user_id, somityId, 'owner', 'active', now], [1]);
 
+  try { rebuildHumanSheets_(ss, somityId); } catch (e) {}
   updatePingCache_(somityId, 'notice', user.name, name + ' চালু হয়েছে');
 
   return { ok: true, somity: settings, somities: listUserSomities_(master, user.user_id) };
@@ -118,7 +124,7 @@ function handleUpdateSomitySettings_(user, body) {
   var cur = loadSomitySettings_(ctx.ss);
   var patch = body.settings || {};
 
-  var allowedKeys = ['name', 'somity_type', 'installment_amount', 'due_day', 'late_fine', 'max_loan_multiplier', 'icon_data_url', 'seal_data_url', 'signature_data_url', 'modules'];
+  var allowedKeys = ['name', 'somity_type', 'installment_amount', 'due_day', 'late_fine', 'max_loan_multiplier', 'auto_decimal_shares', 'share_unit_value', 'opening_cash', 'fine_policy', 'committee', 'locked_years', 'icon_data_url', 'seal_data_url', 'signature_data_url', 'modules'];
   allowedKeys.forEach(function(k) {
     if (patch[k] !== undefined) {
       if (k.indexOf('_data_url') !== -1) cur[k] = String(patch[k]).slice(0, 45000);
@@ -202,9 +208,11 @@ function handleReviewJoinRequest_(user, body) {
     } else {
       var nextNo = String(mSh.getLastRow()).padStart(3, '0');
       memId = 'M_' + nextNo;
-      mSh.appendRow([memId, tUid, tPhone, tName, nextNo, 1, 'member', 'active', 'সাধারণ', '{}', '', now, now]);
-      master.getSheetByName('Memberships').appendRow(['MAP_' + now, tPhone, tUid, somityId, 'member', 'active', now]);
+      ensureMemberExtraCols_(mSh);
+      appendPlainTextRow_(mSh, [memId, tUid, tPhone, tName, nextNo, 1, 'member', 'active', 'সাধারণ', '{}', '', now, now, '{}', '{}', '{}'], [2, 4]);
+      appendPlainTextRow_(master.getSheetByName('Memberships'), ['MAP_' + now, tPhone, tUid, somityId, 'member', 'active', now], [1]);
     }
+    try { rebuildHumanSheets_(ctx.ss, somityId); } catch (e) {}
     appendAudit_(ctx.ss, user, 'MEMBER_APPROVE', memId, { name: tName, phone: tPhone });
     updatePingCache_(somityId, 'notice', user.name, tName + ' নতুন সদস্য হিসেবে যুক্ত হয়েছেন');
   }
@@ -231,14 +239,36 @@ function handleAddShadowMember_(user, body) {
   var nextNo = String(mSh.getLastRow()).padStart(3, '0');
   var memId = 'M_' + nextNo;
   var role = String(body.role || 'member');
-  if (['member', 'officer', 'cashier', 'admin'].indexOf(role) === -1) role = 'member';
+  if (['member', 'auditor', 'officer', 'cashier', 'admin'].indexOf(role) === -1) role = 'member';
+  if (role === 'admin' && perm.role !== 'owner') role = 'member';
   var area = String(body.area || 'সাধারণ').trim();
   var shares = Math.max(1, Number(body.shares || 1));
   var nominee = JSON.stringify(body.nominee || {});
   var photo = String(body.photo_url || '').slice(0, 45000);
+  var permsJson = JSON.stringify(body.perms || {});
 
-  mSh.appendRow([memId, linkedUid, phone, name, nextNo, shares, role, 'active', area, nominee, photo, now, now]);
-  master.getSheetByName('Memberships').appendRow(['MAP_' + now, phone, linkedUid, somityId, role, 'active', now]);
+  var kycJson = JSON.stringify(body.kyc || {});
+  var cfgObj = body.config || {};
+  var cfgJson = JSON.stringify({
+    legacy_deposit: Math.max(0, Number(cfgObj.legacy_deposit || 0)),
+    initial_onetime: Math.max(0, Number(cfgObj.initial_onetime || 0)),
+    start_month: cfgObj.start_month ? normalizePeriod_(cfgObj.start_month) : Utilities.formatDate(new Date(), 'Asia/Dhaka', 'yyyy-MM'),
+    monthly_rate: Number(cfgObj.monthly_rate || 0),
+    rate_history: Array.isArray(cfgObj.rate_history) ? cfgObj.rate_history : []
+  });
+  ensureMemberExtraCols_(mSh);
+  appendPlainTextRow_(mSh, [memId, linkedUid, phone, name, nextNo, shares, role, 'active', area, nominee, photo, now, now, permsJson, kycJson, cfgJson], [2, 4]);
+  appendPlainTextRow_(master.getSheetByName('Memberships'), ['MAP_' + now, phone, linkedUid, somityId, role, 'active', now], [1]);
+  if (Number(cfgObj.initial_onetime || 0) > 0) {
+    var initAmt = Number(cfgObj.initial_onetime);
+    var initPeriod = Utilities.formatDate(new Date(), 'Asia/Dhaka', 'yyyy-MM');
+    appendPlainTextRow_(ctx.ss.getSheetByName('Ledger'), [
+      'TX_INIT_' + now, 'INIT_' + memId + '_' + now, memId, 'onetime_capital', initAmt, 'cash', initPeriod, 'no',
+      'প্রাথমিক এককালীন মূলধন জমা', user.name, 'no', user.user_id, now, now
+    ], [6]);
+    recalcAccountsSummary_(ctx.ss);
+  }
+  try { rebuildHumanSheets_(ctx.ss, somityId); } catch (e) {}
   appendAudit_(ctx.ss, user, 'MEMBER_ADD_SHADOW', memId, { name: name, phone: phone, auto_linked: !!linkedUid });
   return { ok: true, member_id: memId, auto_linked: !!linkedUid };
 }
@@ -253,14 +283,21 @@ function handleUpdateMember_(user, body) {
   var rObj = findRowByCol_(mSh, 0, body.member_id);
   if (!rObj) return { ok: false, error: 'সদস্য পাওয়া যায়নি' };
 
+  ensureMemberExtraCols_(mSh);
   var vals = rObj.values.slice();
+  while (vals.length < 16) vals.push('');
   if (String(vals[6]) === 'owner' && body.status && body.status !== 'active') {
     return { ok: false, error: 'প্রতিষ্ঠাতা (Owner)-কে বাদ দেওয়া যাবে না। আগে Owner হস্তান্তর করুন।' };
   }
+  vals[2] = normalizePhone_(vals[2]);
+  vals[4] = padMemberNo_(vals[4]);
   if (body.name) vals[3] = String(body.name).trim();
   if (body.shares !== undefined) vals[5] = Math.max(1, Number(body.shares));
-  if (body.role && perm.role === 'owner' && String(vals[6]) !== 'owner' && ['member', 'officer', 'cashier', 'admin'].indexOf(body.role) !== -1) {
+  if (body.role && perm.role === 'owner' && String(vals[6]) !== 'owner' && ['member', 'auditor', 'officer', 'cashier', 'admin'].indexOf(body.role) !== -1) {
     vals[6] = String(body.role);
+  }
+  if (body.perms !== undefined && perm.role === 'owner' && String(vals[6]) !== 'owner') {
+    vals[13] = JSON.stringify(body.perms || {});
   }
   if (body.status && ['active', 'suspended', 'left'].indexOf(body.status) !== -1) {
     vals[7] = String(body.status);
@@ -269,7 +306,9 @@ function handleUpdateMember_(user, body) {
   if (body.nominee !== undefined) vals[9] = JSON.stringify(body.nominee);
   if (body.photo_url !== undefined) vals[10] = String(body.photo_url).slice(0, 45000);
   vals[12] = Date.now();
-  mSh.getRange(rObj.rowIndex, 1, 1, vals.length).setValues([vals]);
+  mSh.getRange(rObj.rowIndex, 3).setNumberFormat('@');
+  mSh.getRange(rObj.rowIndex, 5).setNumberFormat('@');
+  mSh.getRange(rObj.rowIndex, 1, 1, 16).setValues([vals.slice(0, 16)]);
 
   var master = getMasterSS_();
   updateMasterMembership_(master, String(vals[2]), somityId, String(vals[1]), String(vals[6]), String(vals[7]));
@@ -421,4 +460,11 @@ function upsertMetaRow_(sh, key, valStr, now, userId) {
   var row = findRowByCol_(sh, 0, key);
   if (row) sh.getRange(row.rowIndex, 2, 1, 3).setValues([[valStr, now, userId]]);
   else sh.appendRow([key, valStr, now, userId]);
+}
+
+function ensureMemberPermsCol_(mSh) {
+  if (!mSh) return;
+  if (mSh.getLastColumn() < 14 || String(mSh.getRange(1, 14).getValue()) !== 'perms_json') {
+    mSh.getRange(1, 14).setValue('perms_json');
+  }
 }

@@ -15,7 +15,7 @@ import android.print.PrintDocumentAdapter;
 import android.print.PrintManager;
 import android.provider.Settings;
 import android.util.Base64;
-import android.view.View;
+import android.view.ViewGroup;
 import android.view.Window;
 import android.webkit.JavascriptInterface;
 import android.webkit.ValueCallback;
@@ -25,6 +25,7 @@ import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.widget.FrameLayout;
 import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.appcompat.app.AppCompatActivity;
@@ -33,7 +34,9 @@ import androidx.core.content.ContextCompat;
 import androidx.core.content.FileProvider;
 import androidx.core.graphics.Insets;
 import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
+import androidx.core.view.WindowInsetsControllerCompat;
 import androidx.webkit.WebViewAssetLoader;
 import org.json.JSONObject;
 import java.io.File;
@@ -45,6 +48,7 @@ public class MainActivity extends AppCompatActivity {
     private static final String ASSET_ORIGIN = "https://appassets.androidplatform.net/";
     private static final String START_URL = "https://appassets.androidplatform.net/assets/index.html";
 
+    private FrameLayout rootContainer;
     private WebView webView;
     private WebViewAssetLoader assetLoader;
     private ValueCallback<Uri[]> filePathCallback;
@@ -70,17 +74,28 @@ public class MainActivity extends AppCompatActivity {
                 .addPathHandler("/assets/", new WebViewAssetLoader.AssetsPathHandler(this))
                 .build();
 
-        webView = new WebView(this);
-        setContentView(webView);
+        // Wrap WebView inside a FrameLayout container so system bar + IME insets physically bound the WebView viewport!
+        rootContainer = new FrameLayout(this);
+        rootContainer.setBackgroundColor(0xFFEAEFF5);
 
-        // Android 15 (API 35) Edge-to-Edge Safe Insets (prevents status bar, notch, nav bar & keyboard overlap)
-        ViewCompat.setOnApplyWindowInsetsListener(webView, (v, windowInsets) -> {
-            Insets insets = windowInsets.getInsets(
-                    WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.ime()
+        webView = new WebView(this);
+        webView.setLayoutParams(new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+        ));
+        rootContainer.addView(webView);
+        setContentView(rootContainer);
+
+        ViewCompat.setOnApplyWindowInsetsListener(rootContainer, (v, windowInsets) -> {
+            Insets sys = windowInsets.getInsets(
+                    WindowInsetsCompat.Type.systemBars()
+                            | WindowInsetsCompat.Type.displayCutout()
+                            | WindowInsetsCompat.Type.ime()
             );
-            v.setPadding(insets.left, insets.top, insets.right, insets.bottom);
+            v.setPadding(sys.left, sys.top, sys.right, sys.bottom);
             return WindowInsetsCompat.CONSUMED;
         });
+        ViewCompat.requestApplyInsets(rootContainer);
 
         WebSettings ws = webView.getSettings();
         ws.setJavaScriptEnabled(true);
@@ -225,13 +240,13 @@ public class MainActivity extends AppCompatActivity {
             runOnUiThread(() -> {
                 Window w = getWindow();
                 int color = dark ? 0xFF0B1220 : 0xFFEAEFF5;
+                if (rootContainer != null) rootContainer.setBackgroundColor(color);
                 w.setStatusBarColor(color);
                 w.setNavigationBarColor(color);
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                    int flags = w.getDecorView().getSystemUiVisibility();
-                    if (dark) flags &= ~View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
-                    else flags |= View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
-                    w.getDecorView().setSystemUiVisibility(flags);
+                WindowInsetsControllerCompat ctrl = WindowCompat.getInsetsController(w, w.getDecorView());
+                if (ctrl != null) {
+                    ctrl.setAppearanceLightStatusBars(!dark);
+                    ctrl.setAppearanceLightNavigationBars(!dark);
                 }
             });
         }
@@ -298,6 +313,16 @@ public class MainActivity extends AppCompatActivity {
         @JavascriptInterface
         public void scheduleInstallmentAlarm(String somityId, String somityName, int dueDay, int amount) {
             AlarmScheduler.scheduleAndPersist(MainActivity.this, somityId, somityName, dueDay, amount);
+        }
+
+        @JavascriptInterface
+        public void saveWidgetStyle(String bgHex, int opacityPct) {
+            int safeAlpha = Math.max(20, Math.min(100, opacityPct));
+            getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+                    .putString("w_bg_hex", bgHex == null ? "#EAEFF5" : bgHex.trim())
+                    .putInt("w_opacity", safeAlpha)
+                    .apply();
+            SomityGlassWidgetProvider.triggerUpdate(MainActivity.this);
         }
 
         @JavascriptInterface

@@ -5,6 +5,7 @@
   FS.App = {
     activeSomityId: null,
     activeTab: 'home',
+    inAppAdmin: false,
     chatPollTimer: null,
     lastKnownMsgCount: 0,
 
@@ -51,6 +52,10 @@
         navigator.serviceWorker.register('./sw.js').catch(function() {});
       }
 
+      if (FS.AppLock) {
+        FS.AppLock.initResumeGuard();
+        FS.AppLock.checkAndShowIfNeeded(false);
+      }
       FS.App.route();
     },
 
@@ -92,6 +97,31 @@
     afterAuth: function() {
       FS.App.stopChatPoll();
       FS.App.activeSomityId = null;
+      if (FS.AppLock) {
+        FS.AppLock.initResumeGuard();
+        FS.AppLock.checkAndShowIfNeeded(false);
+      }
+      FS.App.route();
+    },
+
+    openAppAdmin: function() {
+      if (!FS.Auth.isAppAdmin()) return;
+      FS.App.stopChatPoll();
+      FS.App.activeSomityId = null;
+      FS.App.inAppAdmin = true;
+      if (FS.AppLock) {
+        FS.AppLock.initResumeGuard();
+        FS.AppLock.checkAndShowIfNeeded(false);
+      }
+      FS.App.route();
+    },
+
+    exitAppAdmin: function() {
+      FS.App.inAppAdmin = false;
+      if (FS.AppLock) {
+        FS.AppLock.initResumeGuard();
+        FS.AppLock.checkAndShowIfNeeded(false);
+      }
       FS.App.route();
     },
 
@@ -99,26 +129,40 @@
       var session = FS.Auth.getSession();
       var vAuth = document.getElementById('view-auth');
       var vLn = document.getElementById('view-launcher');
+      var vSa = document.getElementById('view-app-admin');
       var vWs = document.getElementById('view-workspace');
 
       if (!session || !session.user) {
         FS.App.stopChatPoll();
+        FS.App.inAppAdmin = false;
         vAuth.classList.remove('hidden');
         vLn.classList.add('hidden');
+        if (vSa) vSa.classList.add('hidden');
         vWs.classList.add('hidden');
         FS.Launcher.renderAuth();
+        return;
+      }
+      if (FS.App.inAppAdmin && FS.Auth.isAppAdmin()) {
+        FS.App.stopChatPoll();
+        vAuth.classList.add('hidden');
+        vLn.classList.add('hidden');
+        if (vSa) vSa.classList.remove('hidden');
+        vWs.classList.add('hidden');
+        if (FS.AppAdmin) FS.AppAdmin.render(vSa);
         return;
       }
       if (!FS.App.activeSomityId) {
         FS.App.stopChatPoll();
         vAuth.classList.add('hidden');
         vLn.classList.remove('hidden');
+        if (vSa) vSa.classList.add('hidden');
         vWs.classList.add('hidden');
         FS.Launcher.renderLauncher();
         return;
       }
       vAuth.classList.add('hidden');
       vLn.classList.add('hidden');
+      if (vSa) vSa.classList.add('hidden');
       vWs.classList.remove('hidden');
       FS.App.renderCurrentTab();
     },

@@ -7,6 +7,10 @@
       var c = 2 * Math.PI * r;
       var dash = (pct / 100) * c;
       var gap = c - dash;
+      var progressCircle = pct > 0
+        ? ('<circle cx="88" cy="88" r="' + r + '" fill="none" stroke="url(#fsRingCoral)" stroke-width="22" stroke-linecap="round" ' +
+           'stroke-dasharray="' + dash.toFixed(1) + ' ' + gap.toFixed(1) + '" transform="rotate(-90 88 88)"/>')
+        : '';
       return (
         '<div class="neo-donut-shell">' +
           '<svg class="neo-donut-svg" viewBox="0 0 176 176">' +
@@ -17,8 +21,7 @@
               '</linearGradient>' +
             '</defs>' +
             '<circle cx="88" cy="88" r="' + r + '" fill="none" class="neo-donut-track" stroke-width="22"/>' +
-            '<circle cx="88" cy="88" r="' + r + '" fill="none" stroke="url(#fsRingCoral)" stroke-width="22" stroke-linecap="round" ' +
-              'stroke-dasharray="' + dash.toFixed(1) + ' ' + gap.toFixed(1) + '" transform="rotate(-90 88 88)"/>' +
+            progressCircle +
           '</svg>' +
           '<div class="neo-donut-center">' +
             '<div class="neo-donut-pct">' + (global.FS ? FS.toBn(pct) : pct) + '%</div>' +

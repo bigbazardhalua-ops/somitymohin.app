@@ -7,6 +7,7 @@ import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.graphics.Color;
 import android.widget.RemoteViews;
 
 public class SomityGlassWidgetProvider extends AppWidgetProvider {
@@ -17,6 +18,8 @@ public class SomityGlassWidgetProvider extends AppWidgetProvider {
         String bal = sp.getString("w_bal", "মোট তহবিল: ৳ ০");
         String st = sp.getString("w_status", "ট্যাপ করে সমিতি ও চ্যাট খুলুন");
         int unread = sp.getInt("w_unread", 0);
+        String bgHex = sp.getString("w_bg_hex", "");
+        int opacityPct = sp.getInt("w_opacity", 92);
 
         Intent open = new Intent(ctx, MainActivity.class);
         PendingIntent pi = PendingIntent.getActivity(ctx, 303, open,
@@ -28,6 +31,14 @@ public class SomityGlassWidgetProvider extends AppWidgetProvider {
             rv.setTextViewText(R.id.tv_widget_balance, bal);
             rv.setTextViewText(R.id.tv_widget_status, st);
             rv.setTextViewText(R.id.tv_widget_unread, toBnDigits(unread) + " নতুন");
+            if (bgHex != null && bgHex.startsWith("#") && (bgHex.length() == 7 || bgHex.length() == 9)) {
+                try {
+                    int base = Color.parseColor(bgHex);
+                    int alpha = Math.round((Math.max(20, Math.min(100, opacityPct)) / 100f) * 255f);
+                    int tinted = Color.argb(alpha, Color.red(base), Color.green(base), Color.blue(base));
+                    rv.setInt(R.id.widget_root, "setBackgroundColor", tinted);
+                } catch (Exception ignored) {}
+            }
             rv.setOnClickPendingIntent(R.id.widget_root, pi);
             mgr.updateAppWidget(id, rv);
         }

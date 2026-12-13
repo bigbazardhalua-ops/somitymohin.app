@@ -4,7 +4,10 @@
 
   FS.LedgerCalc = {
     compute: function(state, targetPeriod) {
-      var wallets = { cash: 0, bkash: 0, nagad: 0, bank: 0 };
+      var openingCash = Math.max(0, Number((state.settings || {}).opening_cash || 0));
+      var wallets = { cash: openingCash, bkash: 0, nagad: 0, bank: 0 };
+      var memberPrincipal = {};
+      var memberDividend = {};
       var memberSavings = {};
       var memberAdvanceCredit = {};
       var paidInPeriod = {};
@@ -12,12 +15,27 @@
       var totalFines = 0;
       var totalOfficeIn = 0;
       var totalOfficeOut = 0;
+      var totalInvestProfit = 0;
+      var totalInvestLoss = 0;
       var totalLoanDisbursed = 0;
       var totalLoanRepaid = 0;
+      var totalLoanTaken = 0;
+      var totalLoanTakenRepaid = 0;
+      var totalAssetInvestOut = 0;
+      var totalAssetReturnIn = 0;
       var totalDividend = 0;
-      var period = targetPeriod || FS.curPeriod();
+      var period = FS.normalizePeriod(targetPeriod || FS.curPeriod());
       var todayStr = FS.formatDateBn(Date.now());
       var todayCollected = 0;
+
+      // Include Legacy Deposits in memberPrincipal (separate from live wallet cash to avoid double counting)
+      (state.members || []).forEach(function(m) {
+        var cfg = FS.SmartPay ? FS.SmartPay.parseConfig(m) : { legacy_deposit: 0 };
+        if (cfg.legacy_deposit > 0) {
+          memberPrincipal[m.member_id] = (memberPrincipal[m.member_id] || 0) + cfg.legacy_deposit;
+          memberSavings[m.member_id] = (memberSavings[m.member_id] || 0) + cfg.legacy_deposit;
+        }
+      });
 
       (state.ledger || []).forEach(function(tx) {
         if (String(tx.is_voided) === 'yes') return;
@@ -30,8 +48,10 @@
           wallets[acc] += amt;
           totalSavings += amt;
           if (tx.member_id) {
+            memberPrincipal[tx.member_id] = (memberPrincipal[tx.member_id] || 0) + amt;
             memberSavings[tx.member_id] = (memberSavings[tx.member_id] || 0) + amt;
-            if (tx.period === period) {
+            var txPer = FS.normalizePeriod(tx.period);
+            if (txPer === period) {
               paidInPeriod[tx.member_id] = (paidInPeriod[tx.member_id] || 0) + amt;
               if (String(tx.is_advance) === 'yes') {
                 memberAdvanceCredit[tx.member_id] = (memberAdvanceCredit[tx.member_id] || 0) + amt;
@@ -39,10 +59,21 @@
             }
           }
           if (isToday) todayCollected += amt;
+        } else if (t === 'onetime_capital') {
+          wallets[acc] += amt;
+          totalSavings += amt;
+          if (tx.member_id) {
+            memberPrincipal[tx.member_id] = (memberPrincipal[tx.member_id] || 0) + amt;
+            memberSavings[tx.member_id] = (memberSavings[tx.member_id] || 0) + amt;
+          }
+          if (isToday) todayCollected += amt;
         } else if (t === 'withdraw') {
           wallets[acc] -= amt;
           totalSavings -= amt;
-          if (tx.member_id) memberSavings[tx.member_id] = (memberSavings[tx.member_id] || 0) - amt;
+          if (tx.member_id) {
+            memberPrincipal[tx.member_id] = (memberPrincipal[tx.member_id] || 0) - amt;
+            memberSavings[tx.member_id] = (memberSavings[tx.member_id] || 0) - amt;
+          }
         } else if (t === 'fine') {
           wallets[acc] += amt;
           totalFines += amt;
@@ -54,6 +85,12 @@
         } else if (t === 'office_expense') {
           wallets[acc] -= amt;
           totalOfficeOut += amt;
+        } else if (t === 'invest_profit') {
+          wallets[acc] += amt;
+          totalInvestProfit += amt;
+        } else if (t === 'invest_loss') {
+          wallets[acc] -= amt;
+          totalInvestLoss += amt;
         } else if (t === 'loan_disburse') {
           wallets[acc] -= amt;
           totalLoanDisbursed += amt;
@@ -61,38 +98,67 @@
           wallets[acc] += amt;
           totalLoanRepaid += amt;
           if (isToday) todayCollected += amt;
+        } else if (t === 'loan_taken') {
+          wallets[acc] += amt;
+          totalLoanTaken += amt;
+        } else if (t === 'loan_taken_repay') {
+          wallets[acc] -= amt;
+          totalLoanTakenRepaid += amt;
+        } else if (t === 'transfer_in') {
+          wallets[acc] += amt;
+        } else if (t === 'transfer_out') {
+          wallets[acc] -= amt;
+        } else if (t === 'asset_invest') {
+          wallets[acc] -= amt;
+          totalAssetInvestOut += amt;
+        } else if (t === 'asset_return') {
+          wallets[acc] += amt;
+          totalAssetReturnIn += amt;
         } else if (t === 'dividend') {
           totalDividend += amt;
-          if (tx.member_id) memberSavings[tx.member_id] = (memberSavings[tx.member_id] || 0) + amt;
+          if (tx.member_id) {
+            memberDividend[tx.member_id] = (memberDividend[tx.member_id] || 0) + amt;
+            memberSavings[tx.member_id] = (memberSavings[tx.member_id] || 0) + amt;
+          }
         }
       });
 
       var activeLoansCount = 0;
       var totalLoansReceivable = 0;
+      var totalLoansPayable = 0;
       (state.loans || []).forEach(function(ln) {
         if (ln.status === 'active') {
-          activeLoansCount++;
+          var lm = {}; try { lm = JSON.parse(ln.meta_json || '{}'); } catch (e) {}
           var totalDue = Number(ln.principal || 0) * (1 + Number(ln.profit_rate || 0) / 100);
-          totalLoansReceivable += Math.max(0, totalDue - Number(ln.paid_amount || 0));
+          var rem = Math.max(0, totalDue - Number(ln.paid_amount || 0));
+          if (lm.direction === 'taken') {
+            totalLoansPayable += rem;
+          } else {
+            activeLoansCount++;
+            totalLoansReceivable += rem;
+          }
         }
       });
 
       var liquidTotal = wallets.cash + wallets.bkash + wallets.nagad + wallets.bank;
       var loanCashNetOut = totalLoanDisbursed - totalLoanRepaid;
-      var netProfit = totalFines + totalOfficeIn - totalOfficeOut - totalDividend;
+      var payableCashNetIn = totalLoanTaken - totalLoanTakenRepaid;
+      var assetNetInvested = totalAssetInvestOut - totalAssetReturnIn;
+      var netProfit = totalFines + totalOfficeIn + totalInvestProfit - totalOfficeOut - totalInvestLoss - totalDividend;
 
       // Exact Double-Entry Identity:
-      // Assets (Liquid Wallets + Net Loan Cash Out) === Equities (Member Savings + Undistributed Net Profit)
-      var assetsSide = Math.round(liquidTotal + loanCashNetOut);
-      var equitySide = Math.round(totalSavings + totalDividend + netProfit);
+      // Assets (Liquid Wallets + Net Loan Out + Net Capital Invested in Assets) === Opening Cash + Payables + Member Savings + Dividends + Net Profit
+      var assetsSide = Math.round(liquidTotal + loanCashNetOut + assetNetInvested);
+      var equitySide = Math.round(openingCash + payableCashNetIn + totalSavings + totalDividend + netProfit);
       var doubleEntryDiff = Math.abs(assetsSide - equitySide);
       var doubleEntryOk = doubleEntryDiff === 0;
 
-      var totalFund = Math.round(liquidTotal + totalLoansReceivable);
+      var totalFund = Math.round(liquidTotal + totalLoansReceivable + Math.max(0, assetNetInvested));
       var activeMembers = (state.members || []).filter(function(m) { return m.status === 'active'; });
       var instAmt = Number((state.settings || {}).installment_amount || 500);
       var expectedMonthly = activeMembers.reduce(function(acc, m) {
-        return acc + (Math.max(1, Number(m.shares || 1)) * instAmt);
+        var r = FS.SmartPay ? FS.SmartPay.getRateForMonth(state, m, period) : (Math.max(1, Number(m.shares || 1)) * instAmt);
+        return acc + r;
       }, 0);
 
       var collectedMonthly = 0;
@@ -100,7 +166,7 @@
       var paidMembers = [];
 
       activeMembers.forEach(function(m) {
-        var req = Math.max(1, Number(m.shares || 1)) * instAmt;
+        var req = FS.SmartPay ? FS.SmartPay.getRateForMonth(state, m, period) : (Math.max(1, Number(m.shares || 1)) * instAmt);
         var effPaid = paidInPeriod[m.member_id] || 0;
         var advCredit = memberAdvanceCredit[m.member_id] || 0;
         collectedMonthly += Math.min(req, effPaid);
@@ -123,10 +189,17 @@
         totalOfficeIn: totalOfficeIn,
         totalOfficeOut: totalOfficeOut,
         totalDividend: totalDividend,
+        openingCash: openingCash,
         totalLoansReceivable: Math.round(totalLoansReceivable),
+        totalLoansPayable: Math.round(totalLoansPayable),
+        assetNetInvested: Math.round(Math.max(0, assetNetInvested)),
+        totalInvestProfit: Math.round(totalInvestProfit),
+        totalInvestLoss: Math.round(totalInvestLoss),
         activeLoansCount: activeLoansCount,
         netProfit: Math.round(netProfit),
         todayCollected: Math.round(todayCollected),
+        memberPrincipal: memberPrincipal,
+        memberDividend: memberDividend,
         memberSavings: memberSavings,
         paidInPeriod: paidInPeriod,
         expectedMonthly: expectedMonthly,
@@ -143,15 +216,19 @@
     }
   };
 
+  var dashPeriod = FS.curPeriod();
+  var BN_MONTHS_SHORT = ['জানু', 'ফেব্রু', 'মার্চ', 'এপ্রিল', 'মে', 'জুন', 'জুলাই', 'আগস্ট', 'সেপ্টে', 'অক্টো', 'নভে', 'ডিসে'];
+
   FS.SomityHome = {
     render: function(container, state) {
       var session = FS.Auth.getSession();
       var myUid = session && session.user ? session.user.user_id : '';
       var myMem = (state.members || []).find(function(m) { return m.user_id === myUid && m.status === 'active'; });
-      var c = FS.LedgerCalc.compute(state);
+      var c = FS.LedgerCalc.compute(state, dashPeriod);
       var mySavings = myMem ? (c.memberSavings[myMem.member_id] || 0) : 0;
-      var isStaff = ['owner', 'admin', 'cashier', 'officer'].indexOf(state.role) !== -1;
-      var isAdmin = ['owner', 'admin'].indexOf(state.role) !== -1;
+      var isStaff = FS.hasPerm(state, 'can_collect');
+      var isAdmin = FS.hasPerm(state, 'can_approve_members');
+      var isHubUser = state.role !== 'member';
       var isPro = FS.getUiMode() === 'pro';
 
       var pinned = (state.chat || []).filter(function(m) { return m.is_pinned === 'yes'; }).slice(-1)[0];
@@ -175,6 +252,13 @@
           '<button id="hm-go-pol" class="btn btn-sm btn-coral">দেখুন</button>' +
         '</div>';
       }
+      var pendingPayReqs = (state.payment_requests || []).filter(function(r) { return r.status === 'pending'; });
+      if (isStaff && pendingPayReqs.length > 0) {
+        html += '<div class="glass-card row-between" style="border-left:4px solid #10B981;padding:11px 14px;">' +
+          '<div><strong>' + FS.toBn(pendingPayReqs.length) + 'টি সেল্ফ পেমেন্ট রিকোয়েস্ট</strong><div class="muted">যাচাই করে ১-ক্লিকে অনুমোদন করুন</div></div>' +
+          '<button id="hm-go-payreqs" class="btn btn-sm btn-green">দেখুন</button>' +
+        '</div>';
+      }
       if (isAdmin && (state.join_requests || []).length > 0) {
         html += '<div class="glass-card row-between" style="padding:11px 14px;">' +
           '<div><strong>' + FS.toBn(state.join_requests.length) + ' জন নতুন যোগদানের আবেদন</strong><div class="muted">সদস্য ট্যাবে অ্যাপ্রুভ করুন</div></div>' +
@@ -187,8 +271,8 @@
         '<div class="neo-card">' +
           '<div class="row-between" style="margin-bottom:6px;">' +
             '<div>' +
-              '<div class="muted">চলতি মাস (' + FS.toBn(c.period) + ')</div>' +
-              '<div style="font-weight:700;font-size:16px;">মাসিক কিস্তি আদায়ের হার</div>' +
+              '<div class="row-gap" style="gap:6px;"><input id="hm-dash-month" type="month" class="neo-input" value="' + FS.esc(c.period) + '" style="width:138px;padding:4px 8px;font-size:12px;" /></div>' +
+              '<div style="font-weight:700;font-size:15.5px;margin-top:4px;">মাসিক কিস্তি আদায়ের হার</div>' +
             '</div>' +
             '<span class="badge ' + (c.doubleEntryOk ? 'badge-green' : 'badge-coral') + '">' +
               (c.doubleEntryOk ? 'ডাবল-এন্ট্রি মিল ✓' : 'অমিল: ' + FS.taka(c.doubleEntryDiff)) +
@@ -209,7 +293,9 @@
             '<div class="neo-inset" style="margin-top:10px;font-size:12.5px;">' +
               '<div class="row-between"><span class="muted">আজকের মোট আদায়</span><strong>' + FS.taka(c.todayCollected) + '</strong></div>' +
               '<div class="row-between" style="margin-top:4px;"><span class="muted">চলমান ঋণ (' + FS.toBn(c.activeLoansCount) + 'টি) বকেয়া</span><strong>' + FS.taka(c.totalLoansReceivable) + '</strong></div>' +
-              '<div class="row-between" style="margin-top:4px;"><span class="muted">নিট মুনাফা (জরিমানা + আয় - ব্যয়)</span><strong style="color:var(--accent-green);">' + FS.taka(c.netProfit) + '</strong></div>' +
+              '<div class="row-between" style="margin-top:4px;"><span class="muted">বিনিয়োগকৃত মূলধন (FDR/জমি/প্রকল্প)</span><strong>' + FS.taka(c.assetNetInvested) + '</strong></div>' +
+              '<div class="row-between" style="margin-top:4px;"><span class="muted">সমিতির দেনা (Loan Payable)</span><strong style="color:var(--accent);">' + FS.taka(c.totalLoansPayable) + '</strong></div>' +
+              '<div class="row-between" style="margin-top:4px;"><span class="muted">বণ্টনযোগ্য নিট মুনাফা</span><strong style="color:var(--accent-green);">' + FS.taka(c.netProfit) + '</strong></div>' +
             '</div>' : '') +
         '</div>';
 
@@ -230,13 +316,113 @@
           '</div>' +
         '</div>';
 
-      // 5. Staff Quick Actions
-      if (isStaff) {
+      // 4.5 Asset Allocation Bar + 12-Month Annual Deposit Chart + Collapsible Summary Hub
+      var allocParts = [
+        { label: 'হাতে নগদ', val: Math.max(0, c.wallets.cash), color: '#10B981' },
+        { label: 'মোবাইল ব্যাংকিং', val: Math.max(0, c.wallets.bkash + c.wallets.nagad), color: '#F59E0B' },
+        { label: 'ব্যাংক', val: Math.max(0, c.wallets.bank), color: '#3B82F6' },
+        { label: 'বিনিয়োগ/FDR/জমি', val: Math.max(0, c.assetNetInvested), color: '#7C3AED' },
+        { label: 'ঋণ পাওনা', val: Math.max(0, c.totalLoansReceivable), color: '#FA5238' }
+      ];
+      var allocTotal = allocParts.reduce(function(a, p) { return a + p.val; }, 0);
+      var selYear = String(c.period || FS.curPeriod()).slice(0, 4);
+      var monthlyTotals = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+      (state.ledger || []).forEach(function(tx) {
+        if (String(tx.is_voided) === 'yes') return;
+        if (['installment', 'deposit', 'onetime_capital'].indexOf(tx.type) === -1) return;
+        var tp = FS.normalizePeriod(tx.period);
+        if (tp.indexOf(selYear + '-') === 0) {
+          var mIdx = Math.max(0, Math.min(11, (parseInt(tp.slice(5, 7), 10) || 1) - 1));
+          monthlyTotals[mIdx] += Number(tx.amount || 0);
+        }
+      });
+      var maxMonthVal = Math.max.apply(null, monthlyTotals) || 1;
+
+      html +=
+        '<div class="neo-card">' +
+          '<div class="row-between"><span style="font-weight:700;">সম্পদের বণ্টন (Asset Allocation)</span><span class="badge badge-green">' + FS.taka(allocTotal) + '</span></div>' +
+          '<div class="alloc-bar">' +
+            (allocTotal > 0
+              ? allocParts.map(function(p) {
+                  var w = (p.val / allocTotal) * 100;
+                  return w > 0 ? '<div class="alloc-seg" style="width:' + w.toFixed(1) + '%;background:' + p.color + ';"></div>' : '';
+                }).join('')
+              : '') +
+          '</div>' +
+          '<div class="alloc-legend">' +
+            allocParts.map(function(p) {
+              return '<div class="alloc-leg-item"><span class="alloc-dot" style="background:' + p.color + ';"></span><span class="muted">' + p.label + '</span><strong style="margin-left:auto;">' + FS.taka(p.val) + '</strong></div>';
+            }).join('') +
+          '</div>' +
+        '</div>' +
+        '<div class="neo-card">' +
+          '<div class="row-between"><span style="font-weight:700;">১২ মাসের বার্ষিক জমা (' + FS.toBn(selYear) + ')</span><button id="hm-open-repcenter" class="btn btn-sm btn-gold">রিপোর্ট কেন্দ্র</button></div>' +
+          '<div class="year-bars">' +
+            monthlyTotals.map(function(v, idx) {
+              var h = v > 0 ? Math.max(10, Math.round((v / maxMonthVal) * 100)) : 4;
+              return '<div class="year-bar-col" title="' + BN_MONTHS_SHORT[idx] + ': ' + FS.taka(v) + '">' +
+                '<div class="year-bar-track"><div class="year-bar-fill" style="height:' + h + '%;opacity:' + (v > 0 ? '1' : '0.2') + ';"></div></div>' +
+                '<div class="year-bar-lbl">' + BN_MONTHS_SHORT[idx] + '</div>' +
+              '</div>';
+            }).join('') +
+          '</div>' +
+        '</div>' +
+        '<details class="neo-fold">' +
+          '<summary><span>আর্থিক সামারি হাব (বিনিয়োগ, লাভ-ক্ষতি ও ঋণ)</span><span class="muted">বিস্তারিত ▾</span></summary>' +
+          '<div class="fold-body" style="padding-top:10px;font-size:12.5px;">' +
+            '<div class="row-between" style="padding:4px 0;"><span class="muted">মোট বিনিয়োগ (প্রকল্প + FDR + জমি)</span><strong>' + FS.taka(c.assetNetInvested) + '</strong></div>' +
+            '<div class="row-between" style="padding:4px 0;"><span class="muted">সমিতির ঋণ পাওনা (Given)</span><strong style="color:var(--accent-blue);">' + FS.taka(c.totalLoansReceivable) + '</strong></div>' +
+            '<div class="row-between" style="padding:4px 0;"><span class="muted">সমিতির ঋণ দেনা (Taken)</span><strong style="color:var(--accent);">' + FS.taka(c.totalLoansPayable) + '</strong></div>' +
+            '<div class="row-between" style="padding:4px 0;"><span class="muted">বিনিয়োগ ও অন্যান্য আয়</span><strong style="color:var(--accent-green);">' + FS.taka(c.totalOfficeIn + c.totalInvestProfit + c.totalFines) + '</strong></div>' +
+            '<div class="row-between" style="padding:4px 0;"><span class="muted">অফিস ব্যয় ও ক্ষতি</span><strong style="color:var(--accent);">' + FS.taka(c.totalOfficeOut + c.totalInvestLoss) + '</strong></div>' +
+            '<div class="row-between" style="padding:4px 0;border-top:1px solid rgba(148,163,184,0.2);margin-top:4px;"><strong>বণ্টনযোগ্য নিট লাভ</strong><strong style="color:var(--accent-green);">' + FS.taka(c.netProfit) + '</strong></div>' +
+          '</div>' +
+        '</details>';
+
+      // 5. Role-Specific Quick Actions (Tier 2 Owner / Tier 3 Delegated Staff / Tier 4 Member)
+      var appCfg = FS.Auth.getAppConfig();
+      if (appCfg.broadcast_notice) {
+        html = '<div class="broadcast-strip"><strong>সিস্টেম নোটিশ: </strong>' + FS.esc(appCfg.broadcast_notice) + '</div>' + html;
+      }
+      if (isHubUser) {
         html +=
           '<div class="grid-2" style="margin-bottom:14px;">' +
-            '<button id="qa-collect" class="btn btn-coral">' + FSIcons.svg('plus', 16) + ' কিস্তি / জমা এন্ট্রি</button>' +
-            '<button id="qa-ledger" class="btn btn-gold">' + FSIcons.svg('ledger', 16) + ' পূর্ণ হিসাব ও রসিদ</button>' +
+            (isStaff
+              ? '<button id="qa-collect" class="btn btn-coral">' + FSIcons.svg('plus', 16) + ' কিস্তি / জমা এন্ট্রি</button>'
+              : '<button id="qa-ledger" class="btn btn-blue">' + FSIcons.svg('ledger', 16) + ' হিসাব ও অডিট</button>') +
+            '<button id="qa-hub" class="btn btn-gold">' + FSIcons.svg('settings', 16) + (state.role === 'owner' ? ' অ্যাডমিন হাব' : ' আমার দায়িত্ব') + '</button>' +
           '</div>';
+      } else {
+        html +=
+          '<div class="neo-card" style="padding:13px;">' +
+            '<div class="row-between" style="margin-bottom:10px;">' +
+              '<div><strong>আমার সদস্য পোর্টাল</strong><div class="muted">কিস্তি পাঠান, ID কার্ড, KYC ও পাসবই</div></div>' +
+              '<span class="badge badge-blue">স্তর ৪</span>' +
+            '</div>' +
+            '<button id="qa-self-pay" class="btn btn-coral" style="width:100%;margin-bottom:8px;">' + FSIcons.svg('plus', 15) + ' আমি কিস্তি পাঠিয়েছি (পেমেন্ট রিকোয়েস্ট)</button>' +
+            '<div class="grid-2">' +
+              '<button id="qa-my-idcard" class="btn btn-sm btn-gold">আমার ID কার্ড</button>' +
+              '<button id="qa-my-kyc" class="btn btn-sm btn-blue">আমার KYC ও পাসবই</button>' +
+            '</div>' +
+          '</div>';
+      }
+
+      // 5.5 High-Due Priority Alert (Multi-Month Arrears)
+      var highDues = FS.SmartPay ? FS.SmartPay.getHighDueList(state) : [];
+      if (isStaff && highDues.length > 0) {
+        html += '<div class="neo-card">' +
+          '<div class="row-between" style="margin-bottom:8px;">' +
+            '<strong>সর্বোচ্চ বকেয়া অগ্রাধিকার (High-Due)</strong>' +
+            '<span class="badge badge-coral">' + FS.toBn(highDues.length) + ' জন</span>' +
+          '</div>' +
+          highDues.slice(0, 4).map(function(x) {
+            return '<div class="matrix-row">' +
+              '<div><strong>' + FS.esc(x.member.name) + '</strong> <span class="muted">#' + FS.esc(FS.padMemberNo(x.member.member_no)) + '</span>' +
+              '<div class="muted">মোট বকেয়া: <strong style="color:var(--accent);">' + FS.taka(x.status.dueAmount) + '</strong> (' + FS.toBn(x.status.dueMonths) + ' মাস)</div></div>' +
+              '<button class="btn btn-sm btn-coral" data-qpay="' + FS.esc(x.member.member_id) + '" data-qamt="' + x.status.dueAmount + '">আদায়</button>' +
+            '</div>';
+          }).join('') +
+        '</div>';
       }
 
       // 6. Morning Daily Collection & Defaulter List with 1-Tap Collect + Free SMS/WhatsApp
@@ -247,7 +433,10 @@
               '<div style="font-weight:700;">আজকের আদায় ও বকেয়া তালিকা</div>' +
               '<div class="muted">পরিশোধিত: ' + FS.toBn(c.paidMembers.length) + ' • বাকি: ' + FS.toBn(c.defaulters.length) + ' জন</div>' +
             '</div>' +
-            '<span class="badge badge-coral">শেষ তারিখ: ' + FS.toBn((state.settings || {}).due_day || 10) + '</span>' +
+            '<div class="row-gap" style="gap:5px;">' +
+              (c.defaulters.length > 0 ? '<button id="btn-wa-all-due" class="btn btn-sm btn-green">বকেয়া WhatsApp</button>' : '') +
+              '<span class="badge badge-coral">তারিখ: ' + FS.toBn((state.settings || {}).due_day || 10) + '</span>' +
+            '</div>' +
           '</div>' +
           (c.defaulters.length === 0
             ? '<div class="neo-inset muted-center" style="color:var(--accent-green);font-weight:700;">সকল সদস্য চলতি মাসের কিস্তি পরিশোধ করেছেন ✓</div>'
@@ -255,7 +444,7 @@
                 var m = item.member;
                 return '<div class="matrix-row">' +
                   '<div>' +
-                    '<div style="font-weight:700;">' + FS.esc(m.name) + ' <span class="muted">#' + FS.esc(m.member_no) + '</span></div>' +
+                    '<div style="font-weight:700;">' + FS.esc(m.name) + ' <span class="muted">#' + FS.esc(FS.padMemberNo(m.member_no)) + '</span></div>' +
                     '<div class="muted">বকেয়া: <strong style="color:var(--accent);">' + FS.taka(item.due) + '</strong> • ' + FS.esc(m.area || 'সাধারণ') + '</div>' +
                   '</div>' +
                   '<div class="row-gap" style="gap:5px;">' +
@@ -269,6 +458,28 @@
 
       container.innerHTML = html;
 
+      if (document.getElementById('hm-dash-month')) {
+        document.getElementById('hm-dash-month').onchange = function(e) {
+          dashPeriod = e.target.value || FS.curPeriod();
+          FS.SomityHome.render(container, state);
+        };
+      }
+      if (document.getElementById('hm-open-repcenter')) {
+        document.getElementById('hm-open-repcenter').onclick = function() {
+          if (FS.Reports && FS.Reports.openReportCenterModal) FS.Reports.openReportCenterModal(state);
+        };
+      }
+      if (document.getElementById('btn-wa-all-due')) {
+        document.getElementById('btn-wa-all-due').onclick = function() {
+          var lines = ['*' + (state.settings.name || 'সমিতি') + ' — বকেয়া তালিকা (' + FS.toBn(c.period) + ')*'];
+          c.defaulters.forEach(function(item, i) {
+            lines.push(FS.toBn(i + 1) + '. ' + item.member.name + ' (#' + FS.padMemberNo(item.member.member_no) + ') — ' + FS.taka(item.due));
+          });
+          var totDue = c.defaulters.reduce(function(a, x) { return a + x.due; }, 0);
+          lines.push('মোট বকেয়া: ' + FS.taka(totDue));
+          FS.UI.sendFreeWhatsApp('', lines.join('\n'));
+        };
+      }
       if (document.getElementById('hm-go-pol')) {
         document.getElementById('hm-go-pol').onclick = function() { FS.MembersPolicy.setSubTab('policy'); FS.App.switchTab('somity'); };
       }
@@ -280,6 +491,21 @@
       }
       if (document.getElementById('qa-ledger')) {
         document.getElementById('qa-ledger').onclick = function() { FS.App.switchTab('ledger'); };
+      }
+      if (document.getElementById('qa-hub')) {
+        document.getElementById('qa-hub').onclick = function() { FS.MembersPolicy.setSubTab('hub'); FS.App.switchTab('somity'); };
+      }
+      if (document.getElementById('hm-go-payreqs')) {
+        document.getElementById('hm-go-payreqs').onclick = function() { FS.SmartPay.openAdminPayRequestsModal(state); };
+      }
+      if (document.getElementById('qa-self-pay')) {
+        document.getElementById('qa-self-pay').onclick = function() { FS.SmartPay.openSelfPayModal(state); };
+      }
+      if (document.getElementById('qa-my-idcard') && myMem && FS.KycIdCard) {
+        document.getElementById('qa-my-idcard').onclick = function() { FS.KycIdCard.openIdCardModal(state, myMem.member_id); };
+      }
+      if (document.getElementById('qa-my-kyc') && myMem && FS.KycIdCard) {
+        document.getElementById('qa-my-kyc').onclick = function() { FS.KycIdCard.openKycModal(state, myMem.member_id); };
       }
 
       container.querySelectorAll('[data-qpay]').forEach(function(btn) {

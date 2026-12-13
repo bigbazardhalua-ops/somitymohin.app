@@ -22,6 +22,14 @@
     getSession: function() {
       return FS.Store.getGlobal('session', null);
     },
+    isAppAdmin: function() {
+      var s = FS.Auth.getSession();
+      return !!(s && s.user && s.is_app_admin === true && FS.normalizePhone(s.user.phone) === FS.SUPER_ADMIN_PHONE);
+    },
+    getAppConfig: function() {
+      var s = FS.Auth.getSession();
+      return (s && s.app_config) || { feature_flags: {}, broadcast_notice: '', apk_update: {} };
+    },
     saveSession: function(data) {
       FS.Store.setGlobal('session', data);
       if (global.FriendsBridge && typeof global.FriendsBridge.saveUserSession === 'function') {
@@ -48,6 +56,8 @@
       if (res.ok) {
         FS.Auth.saveSession({
           user: res.user,
+          is_app_admin: !!res.is_app_admin,
+          app_config: res.app_config || {},
           session_token: res.session_token,
           offline_pin_hash: pinHash,
           somities: res.somities || [],
@@ -63,6 +73,8 @@
       if (res.ok) {
         FS.Auth.saveSession({
           user: res.user,
+          is_app_admin: !!res.is_app_admin,
+          app_config: res.app_config || {},
           session_token: res.session_token,
           offline_pin_hash: pinHash,
           somities: res.somities || [],
@@ -70,11 +82,10 @@
         });
         return res;
       }
-      // Offline PIN unlock fallback if this phone already has a verified cached session
       var cached = FS.Store.getGlobal('last_offline_auth', null);
       if (res.offline && cached && cached.user && cached.user.phone === ph && cached.offline_pin_hash === pinHash) {
         FS.Auth.saveSession(cached);
-        return { ok: true, offline_unlock: true, user: cached.user, somities: cached.somities || [] };
+        return { ok: true, offline_unlock: true, user: cached.user, is_app_admin: !!cached.is_app_admin, somities: cached.somities || [] };
       }
       return res;
     },

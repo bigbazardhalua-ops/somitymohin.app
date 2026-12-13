@@ -1,0 +1,66 @@
+/**
+ * WebPortal.gs - v1.5.0 Zero-Install Read-Only Member Web Portal (?a=portal)
+ */
+
+function renderReadOnlyWebPortal_(params) {
+  var html = [
+    '<!DOCTYPE html><html lang="bn"><head><meta charset="UTF-8" />',
+    '<meta name="viewport" content="width=device-width,initial-scale=1" />',
+    '<title>ফ্রেন্ডস সমবায় সমিতি — রিড-অনলি ওয়েব পোর্টাল</title>',
+    '<style>',
+    'body{margin:0;font-family:system-ui,sans-serif;background:#EAEFF5;color:#0F172A;padding:16px;}',
+    '.wrap{max-width:560px;margin:0 auto;}',
+    '.card{background:linear-gradient(145deg,#F4F8FC,#E3EBF3);border-radius:20px;padding:18px;margin-bottom:14px;box-shadow:8px 8px 18px #C9D4E1,-8px -8px 18px #FFFFFF;border:1px solid rgba(255,255,255,0.7);}',
+    'h1{margin:0 0 4px;font-size:20px;color:#0F5132;} h3{margin:0 0 8px;font-size:16px;}',
+    '.muted{color:#64748B;font-size:12.5px;}',
+    'input{width:100%;box-sizing:border-box;padding:11px 13px;border-radius:14px;border:1px solid #CBD5E1;margin:6px 0 10px;font-size:14px;background:#F8FAFC;}',
+    'button{width:100%;padding:12px;border:none;border-radius:14px;background:linear-gradient(135deg,#FF8E53,#FA5238);color:#fff;font-weight:700;font-size:14px;cursor:pointer;}',
+    '.row{display:flex;justify-content:space-between;padding:8px 0;border-bottom:1px solid rgba(148,163,184,0.22);font-size:13px;}',
+    '.row:last-child{border:none;} .grid{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px;}',
+    '.tile{background:#F1F5F9;border-radius:12px;padding:10px;} .hidden{display:none;}',
+    '</style></head><body><div class="wrap">',
+    '<div class="card" style="text-align:center;"><h1>ফ্রেন্ডস সমবায় সমিতি</h1><div class="muted">অ্যাপ ছাড়াই নিরাপদ রিড-অনলি মেম্বার ওয়েব পোর্টাল (v' + FS_VERSION_ + ')</div></div>',
+    '<div id="loginBox" class="card"><h3>সদস্য লগইন</h3>',
+    '<input id="ph" type="tel" placeholder="মোবাইল নম্বর (01XXXXXXXXX)" />',
+    '<input id="pin" type="password" placeholder="গোপন PIN" />',
+    '<button id="btnGo">লগইন করে হিসাব দেখুন</button><div id="err" class="muted" style="color:#DC2626;margin-top:8px;"></div></div>',
+    '<div id="portalBox" class="hidden"></div>',
+    '</div><script>',
+    'var API_URL = location.href.split("?")[0];',
+    'var session = null;',
+    'async function callApi(action, data){',
+    '  var body = Object.assign({action:action}, data||{});',
+    '  if(session){ body.user_id = session.user.user_id; body.session_token = session.session_token; }',
+    '  var r = await fetch(API_URL, {method:"POST", headers:{"Content-Type":"text/plain;charset=utf-8"}, body:JSON.stringify(body)});',
+    '  return await r.json();',
+    '}',
+    'document.getElementById("btnGo").onclick = async function(){',
+    '  document.getElementById("err").textContent = "যাচাই হচ্ছে...";',
+    '  var res = await callApi("login", {phone:document.getElementById("ph").value, pin:document.getElementById("pin").value});',
+    '  if(!res.ok){ document.getElementById("err").textContent = res.error || "লগইন ব্যর্থ"; return; }',
+    '  session = res; document.getElementById("loginBox").classList.add("hidden");',
+    '  var box = document.getElementById("portalBox"); box.classList.remove("hidden");',
+    '  var list = res.somities || [];',
+    '  box.innerHTML = "<div class=\"card\"><h3>স্বাগতম, " + res.user.name + "</h3><div class=\"muted\">আপনার সমিতিসমূহ (" + list.length + ") — ক্লিক করে হিসাব দেখুন</div></div>" +',
+    '    list.map(function(s){ return "<div class=\"card\" style=\"cursor:pointer\" data-sid=\"" + s.somity_id + "\" onclick=\"openSom(this.getAttribute(\'data-sid\'))\"><strong>" + s.name + "</strong><div class=\"muted\">কোড: " + s.invite_code + " • রোল: " + s.role + "</div></div>"; }).join("") + "<div id=\"somView\"></div>";',
+    '};',
+    'async function openSom(sid){',
+    '  var v = document.getElementById("somView"); v.innerHTML = "<div class=\"card muted\">হিসাব লোড হচ্ছে...</div>";',
+    '  var r = await callApi("sync_pull", {somity_id:sid, since_ts:0});',
+    '  if(!r.ok){ v.innerHTML = "<div class=\"card\">" + (r.error||"ব্যর্থ") + "</div>"; return; }',
+    '  var myM = (r.members||[]).find(function(m){ return m.user_id === session.user.user_id; });',
+    '  var txs = (r.ledger||[]).filter(function(t){ return String(t.is_voided)!=="yes" && myM && t.member_id===myM.member_id; });',
+    '  var mySum = txs.reduce(function(a,t){ return a + (["installment","deposit","onetime_capital","dividend"].indexOf(t.type)!==-1 ? Number(t.amount||0) : (t.type==="withdraw" ? -Number(t.amount||0) : 0)); }, 0);',
+    '  var wHtml = (r.accounts_summary||[]).map(function(w){ return "<div class=\"tile\"><div class=\"muted\">" + w.account_type + "</div><strong>৳ " + Math.round(Number(w.balance||0)) + "</strong></div>"; }).join("");',
+    '  v.innerHTML = "<div class=\"card\"><h3>" + (r.settings.name||"সমিতি") + " (রিড-অনলি)</h3>" +',
+    '    "<div class=\"row\"><span>আমার সঞ্চয় স্থিতি</span><strong>৳ " + Math.round(mySum) + "</strong></div>" +',
+    '    "<div class=\"grid\">" + wHtml + "</div></div>" +',
+    '    "<div class=\"card\"><h3>আমার সর্বশেষ লেনদেন (" + txs.length + ")</h3>" +',
+    '    txs.slice(-15).reverse().map(function(t){ return "<div class=\"row\"><span>" + t.type + " (" + (t.period||"-") + ")</span><strong>৳ " + t.amount + "</strong></div>"; }).join("") + "</div>";',
+    '}',
+    '</script></body></html>'
+  ].join('');
+  return HtmlService.createHtmlOutput(html)
+    .setTitle('ফ্রেন্ডস সমবায় সমিতি — ওয়েব পোর্টাল')
+    .setXFrameOptionsMode(HtmlService.XFrameOptionsMode.ALLOWALL);
+}

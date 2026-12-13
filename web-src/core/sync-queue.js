@@ -60,8 +60,13 @@
         });
         if (!pullRes.ok) return pullRes;
 
+        if (pullRes.app_config) {
+          s.app_config = pullRes.app_config;
+          FS.Auth.saveSession(s);
+        }
         var next = {
           role: pullRes.role || cur.role,
+          my_perms: pullRes.my_perms || cur.my_perms || FS.getDefaultRolePerms(pullRes.role || cur.role),
           settings: pullRes.settings || cur.settings,
           policies: pullRes.policies && pullRes.policies.length ? pullRes.policies : cur.policies,
           policy_acks: pullRes.policy_acks || cur.policy_acks,
@@ -72,10 +77,18 @@
           schemes: pullRes.is_delta ? mergeById(cur.schemes, pullRes.schemes, 'item_id') : (pullRes.schemes || []),
           chat: pullRes.is_delta ? mergeById(cur.chat, pullRes.chat, 'msg_id') : (pullRes.chat || []),
           audit: pullRes.is_delta ? mergeById(cur.audit, pullRes.audit, 'audit_id') : (pullRes.audit || []),
+          payment_channels: pullRes.payment_channels || cur.payment_channels || [],
+          payment_requests: pullRes.payment_requests || cur.payment_requests || [],
+          bank_requests: pullRes.bank_requests || cur.bank_requests || [],
+          bank_accounts: pullRes.bank_accounts || cur.bank_accounts || [],
+          bank_txns: pullRes.bank_txns || cur.bank_txns || [],
+          assets: pullRes.assets || cur.assets || [],
+          governance: pullRes.governance || cur.governance || [],
           join_requests: pullRes.join_requests || [],
           last_sync_ts: pullRes.server_ts || Date.now()
         };
         FS.Store.saveSomityState(uid, somityId, next);
+        FS.Sync.autoLocalSnapshotDaily(uid, somityId, next);
         FS.Sync.syncNativeBridge(somityId, next);
         if (FS.App && typeof FS.App.updateSyncIndicator === 'function') FS.App.updateSyncIndicator();
 
@@ -111,6 +124,34 @@
           );
         }
       } catch (e) {}
+    },
+
+    saveLocalSnapshot: function(uid, somityId, state, label) {
+      if (!uid || !somityId || !state) return null;
+      var list = FS.Store.getTenant(uid, somityId, 'device_auto_snapshots', []);
+      var snap = {
+        snap_id: FS.uuid('DSNAP'),
+        label: String(label || 'স্বয়ংক্রিয় স্ন্যাপশট'),
+        created_at: Date.now(),
+        size: JSON.stringify(state).length,
+        state: JSON.parse(JSON.stringify(state))
+      };
+      list.unshift(snap);
+      FS.Store.setTenant(uid, somityId, 'device_auto_snapshots', list.slice(0, 5));
+      return snap;
+    },
+
+    getLocalSnapshots: function(uid, somityId) {
+      if (!uid || !somityId) return [];
+      return FS.Store.getTenant(uid, somityId, 'device_auto_snapshots', []);
+    },
+
+    autoLocalSnapshotDaily: function(uid, somityId, state) {
+      var today = new Date().toISOString().slice(0, 10);
+      var last = FS.Store.getTenant(uid, somityId, 'last_device_snap_day', '');
+      if (last === today) return;
+      FS.Sync.saveLocalSnapshot(uid, somityId, state, 'দৈনিক অটো ব্যাকআপ (' + FS.toBn(today) + ')');
+      FS.Store.setTenant(uid, somityId, 'last_device_snap_day', today);
     },
 
     autoBackupDaily: async function(somityId) {

@@ -1,9 +1,11 @@
 /**
- * Friends Somity (com.somitymohin.app) - Step 2 Multi-Tenant Zero-API Backend Gateway
- * Security: Zero hardcoded Sheet/Folder IDs or secrets. Run setupMasterDatabase() once.
+ * Friends Somity (com.somitymohin.app) - v1.1.0 Multi-Tenant Zero-API Backend Gateway
+ * 4-Tier Architecture: App Super Admin -> Somity Owner -> Delegated Staff -> General Member
+ * Security: Zero hardcoded Sheet/Folder IDs or tokens. Run setupMasterDatabase() once.
  */
 
-var FS_VERSION_ = '1.0.1';
+var FS_VERSION_ = '1.5.1';
+var DEFAULT_SUPER_ADMIN_PHONE_ = '01820906716';
 var SESSION_TTL_MS_ = 30 * 86400000;
 var SESSION_REFRESH_THRESHOLD_MS_ = 7 * 86400000;
 
@@ -36,7 +38,9 @@ function setupMasterDatabase() {
     Somities: ['somity_id', 'name', 'invite_code', 'sheet_id', 'folder_id', 'icon_url', 'owner_id', 'status', 'created_at'],
     Memberships: ['map_id', 'phone', 'user_id', 'somity_id', 'role', 'status', 'joined_at'],
     Join_Requests: ['req_id', 'somity_id', 'user_id', 'phone', 'name', 'note', 'status', 'created_at'],
-    Pin_Resets: ['reset_id', 'phone', 'somity_id', 'code_hash', 'issued_by', 'expires_at', 'used']
+    Pin_Resets: ['reset_id', 'phone', 'somity_id', 'code_hash', 'issued_by', 'expires_at', 'used'],
+    App_Config: ['key', 'value_json', 'updated_at', 'updated_by'],
+    Sheet_Handovers: ['req_id', 'somity_id', 'somity_name', 'requester_id', 'requester_name', 'requester_phone', 'include_kyc', 'note', 'status', 'copy_url', 'xlsx_url', 'file_id', 'admin_note', 'reviewed_by', 'created_at', 'updated_at']
   };
 
   Object.keys(schema).forEach(function(tabName) {
@@ -54,8 +58,12 @@ function setupMasterDatabase() {
   if (!props.getProperty('FS_PEPPER')) {
     props.setProperty('FS_PEPPER', Utilities.getUuid() + '_' + Date.now());
   }
+  if (!props.getProperty('FS_SUPER_ADMIN_PHONE')) {
+    props.setProperty('FS_SUPER_ADMIN_PHONE', DEFAULT_SUPER_ADMIN_PHONE_);
+  }
 
-  Logger.log('Friends Somity Master DB Ready | Sheet: ' + ss.getId() + ' | Root Folder: ' + rootFolder.getId());
+  ensureGlobalAppConfig_(ss);
+  Logger.log('Friends Somity Master DB Ready v' + FS_VERSION_ + ' | Sheet: ' + ss.getId());
   return { ok: true, version: FS_VERSION_, master_id: ss.getId(), root_folder_id: rootFolder.getId() };
 }
 
@@ -72,9 +80,11 @@ function doGet(e) {
     var params = (e && e.parameter) ? e.parameter : {};
     var action = String(params.a || params.action || 'health');
 
-    // Ultra-fast ~50ms Zero-API Batch Ping (Reads CacheService/PropertiesService ONLY - Never opens Sheets)
     if (action === 'ping') {
       return jsonOut_(handleFastPing_(params));
+    }
+    if (action === 'portal') {
+      return renderReadOnlyWebPortal_(params);
     }
     if (action === 'health') {
       var configured = !!PropertiesService.getScriptProperties().getProperty('FS_MASTER_SHEET_ID');
@@ -92,14 +102,12 @@ function doPost(e) {
     var body = JSON.parse(raw);
     var action = String(body.action || '');
 
-    // Public endpoints (no session required)
     if (action === 'ping') return jsonOut_(handleFastPing_(body));
     if (action === 'health') return jsonOut_(verifyGasHealth());
     if (action === 'register') return jsonOut_(withLock_(function() { return handleRegister_(body); }));
     if (action === 'login') return jsonOut_(handleLogin_(body));
     if (action === 'reset_pin_confirm') return jsonOut_(withLock_(function() { return handleConfirmPinReset_(body); }));
 
-    // Authenticated endpoints
     var auth = requireAuth_(body);
     if (!auth.ok) return jsonOut_(auth);
     var user = auth.user;
@@ -141,6 +149,70 @@ function doPost(e) {
         return jsonOut_(handleBackupList_(user, body));
       case 'backup_restore':
         return jsonOut_(withLock_(function() { return handleBackupRestore_(user, body); }));
+      case 'admin_overview':
+        return jsonOut_(handleAppAdminOverview_(user));
+      case 'admin_update_config':
+        return jsonOut_(withLock_(function() { return handleAppAdminUpdateConfig_(user, body); }));
+      case 'admin_set_somity_status':
+        return jsonOut_(withLock_(function() { return handleAppAdminSetSomityStatus_(user, body); }));
+      case 'admin_sheet_fixer':
+        return jsonOut_(withLock_(function() { return handleAppAdminSheetFixer_(user); }));
+      case 'admin_global_backup':
+        return jsonOut_(withLock_(function() { return handleAppAdminGlobalBackup_(user, body); }));
+      case 'sheet_rebuild':
+        return jsonOut_(withLock_(function() { return handleSheetRebuild_(user, body); }));
+      case 'sheet_handover_request':
+        return jsonOut_(withLock_(function() { return handleSheetHandoverRequest_(user, body); }));
+      case 'sheet_handover_status':
+        return jsonOut_(handleSheetHandoverStatus_(user, body));
+      case 'admin_handover_review':
+        return jsonOut_(withLock_(function() { return handleAdminHandoverReview_(user, body); }));
+      case 'pay_channel_save':
+        return jsonOut_(withLock_(function() { return handlePayChannelSave_(user, body); }));
+      case 'pay_channel_delete':
+        return jsonOut_(withLock_(function() { return handlePayChannelDelete_(user, body); }));
+      case 'pay_req_submit':
+        return jsonOut_(withLock_(function() { return handlePayReqSubmit_(user, body); }));
+      case 'pay_req_review':
+        return jsonOut_(withLock_(function() { return handlePayReqReview_(user, body); }));
+      case 'bank_req_submit':
+        return jsonOut_(withLock_(function() { return handleBankReqSubmit_(user, body); }));
+      case 'bank_req_review':
+        return jsonOut_(withLock_(function() { return handleBankReqReview_(user, body); }));
+      case 'member_rate_update':
+        return jsonOut_(withLock_(function() { return handleMemberRateUpdate_(user, body); }));
+      case 'member_kyc_save':
+        return jsonOut_(withLock_(function() { return handleMemberKycSave_(user, body); }));
+      case 'bank_account_save':
+        return jsonOut_(withLock_(function() { return handleBankAccountSave_(user, body); }));
+      case 'bank_txn_add':
+        return jsonOut_(withLock_(function() { return handleBankTxnAdd_(user, body); }));
+      case 'asset_save':
+        return jsonOut_(withLock_(function() { return handleAssetSave_(user, body); }));
+      case 'land_payment_add':
+        return jsonOut_(withLock_(function() { return handleLandPaymentAdd_(user, body); }));
+      case 'asset_sell':
+        return jsonOut_(withLock_(function() { return handleAssetSell_(user, body); }));
+      case 'loan_advanced_create':
+        return jsonOut_(withLock_(function() { return handleLoanAdvancedCreate_(user, body); }));
+      case 'loan_advanced_repay':
+        return jsonOut_(withLock_(function() { return handleLoanAdvancedRepay_(user, body); }));
+      case 'fine_waiver_add':
+        return jsonOut_(withLock_(function() { return handleFineWaiverAdd_(user, body); }));
+      case 'meeting_save':
+        return jsonOut_(withLock_(function() { return handleMeetingSave_(user, body); }));
+      case 'share_transfer_save':
+        return jsonOut_(withLock_(function() { return handleShareTransferSave_(user, body); }));
+      case 'committee_save':
+        return jsonOut_(withLock_(function() { return handleCommitteeSave_(user, body); }));
+      case 'exit_settlement_execute':
+        return jsonOut_(withLock_(function() { return handleExitSettlementExecute_(user, body); }));
+      case 'fiscal_year_close':
+        return jsonOut_(withLock_(function() { return handleFiscalYearClose_(user, body); }));
+      case 'ledger_edit_safe':
+        return jsonOut_(withLock_(function() { return handleLedgerEditSafe_(user, body); }));
+      case 'fraud_scan':
+        return jsonOut_(handleRunFraudScan_(user, body));
       default:
         return jsonOut_({ ok: false, error: 'অজানা অ্যাকশন: ' + action });
     }
@@ -149,11 +221,10 @@ function doPost(e) {
   }
 }
 
-/* ==================== 50ms ZERO-API BATCH PING ENGINE ==================== */
 function handleFastPing_(params) {
   var idsRaw = String(params.ids || '');
   if (!idsRaw) return { ok: true, pings: {}, server_ts: Date.now() };
-  var ids = idsRaw.split(',').map(function(x) { return x.trim(); }).filter(Boolean).slice(0, 25);
+  var ids = idsRaw.split(',').map(function(s) { return s.trim(); }).filter(Boolean).slice(0, 30);
   var cache = CacheService.getScriptCache();
   var keys = ids.map(function(id) { return 'ping_' + id; });
   var cached = cache.getAll(keys);
@@ -164,10 +235,10 @@ function handleFastPing_(params) {
     var k = 'ping_' + id;
     var val = cached[k] || props.getProperty(k);
     if (val) {
+      try { result[id] = JSON.parse(val); } catch (e) {}
       if (!cached[k]) {
         try { cache.put(k, val, 21600); } catch (e) {}
       }
-      try { result[id] = JSON.parse(val); } catch (e) {}
     }
   });
   return { ok: true, pings: result, server_ts: Date.now() };
@@ -176,33 +247,33 @@ function handleFastPing_(params) {
 function updatePingCache_(somityId, type, byName, summaryText) {
   var payload = JSON.stringify({
     ts: Date.now(),
-    type: String(type || 'update'),
-    by: String(byName || '').slice(0, 40),
-    msg: String(summaryText || '').slice(0, 120)
+    type: String(type || 'chat'),
+    by: String(byName || 'সমিতি'),
+    msg: String(summaryText || '').slice(0, 90)
   });
   var key = 'ping_' + somityId;
   try { CacheService.getScriptCache().put(key, payload, 21600); } catch (e) {}
   try { PropertiesService.getScriptProperties().setProperty(key, payload); } catch (e) {}
 }
 
-/* ==================== GLOBAL AUTH, RATE LIMIT & SHADOW AUTO-LINK ==================== */
 function checkLoginThrottle_(phone) {
   var cache = CacheService.getScriptCache();
-  var key = 'fail_' + phone;
-  var tries = Number(cache.get(key) || 0);
-  if (tries >= 10) return { ok: false, error: 'অনেকবার ভুল চেষ্টা হয়েছে। ১৫ মিনিট পর আবার চেষ্টা করুন।' };
-  return { ok: true, tries: tries, key: key };
+  var tries = Number(cache.get('lfail_' + phone) || 0);
+  if (tries >= 10) {
+    return { ok: false, error: 'অতিরিক্ত ভুল চেষ্টার কারণে ১৫ মিনিটের জন্য লক করা হয়েছে। পরে চেষ্টা করুন।' };
+  }
+  return { ok: true };
 }
 
 function recordLoginFailure_(phone) {
   var cache = CacheService.getScriptCache();
-  var key = 'fail_' + phone;
-  var next = Number(cache.get(key) || 0) + 1;
-  cache.put(key, String(next), 900);
+  var key = 'lfail_' + phone;
+  var tries = Number(cache.get(key) || 0) + 1;
+  cache.put(key, String(tries), 900);
 }
 
 function clearLoginFailure_(phone) {
-  try { CacheService.getScriptCache().remove('fail_' + phone); } catch (e) {}
+  CacheService.getScriptCache().remove('lfail_' + phone);
 }
 
 function handleRegister_(body) {
@@ -211,18 +282,18 @@ function handleRegister_(body) {
   var pin = String(body.pin || '').trim();
   var recovery = String(body.recovery_answer || '').trim().toLowerCase();
 
-  if (!phone || phone.length < 10 || phone.length > 15) return { ok: false, error: 'সঠিক মোবাইল নম্বর দিন' };
+  if (!phone || phone.length < 10) return { ok: false, error: 'সঠিক মোবাইল নম্বর দিন (১১ ডিজিট)' };
   if (name.length < 2) return { ok: false, error: 'আপনার পূর্ণ নাম দিন' };
   if (pin.length < 4) return { ok: false, error: 'কমপক্ষে ৪ ডিজিটের PIN/পাসওয়ার্ড দিন' };
 
   var master = getMasterSS_();
   var usersSh = master.getSheetByName('Users');
   if (findRowByCol_(usersSh, 1, phone)) {
-    return { ok: false, error: 'এই নম্বরে ইতিমধ্যেই অ্যাকাউন্ট আছে, অনুগ্রহ করে লগইন করুন' };
+    return { ok: false, error: 'এই নম্বরে ইতিমধ্যেই অ্যাকাউন্ট আছে। অনুগ্রহ করে লগইন করুন।' };
   }
 
   var userId = 'U_' + Utilities.getUuid().slice(0, 8).toUpperCase();
-  var salt = Utilities.getUuid().replace(/-/g, '').slice(0, 16);
+  var salt = Utilities.getUuid().slice(0, 12);
   var passHash = sha256Hex_(pin + ':' + salt + ':' + getPepper_());
   var recHash = recovery ? sha256Hex_(recovery + ':' + salt + ':' + getPepper_()) : '';
   var rawToken = Utilities.getUuid() + Utilities.getUuid();
@@ -230,14 +301,16 @@ function handleRegister_(body) {
   var now = Date.now();
   var tokenExp = now + SESSION_TTL_MS_;
 
-  usersSh.appendRow([userId, phone, name, passHash, salt, recHash, tokenHash, tokenExp, now]);
+  appendPlainTextRow_(usersSh, [userId, phone, name, passHash, salt, recHash, tokenHash, tokenExp, now], [1]);
 
-  // Auto-Link any Shadow / Offline Member entries matching this phone number across all somities
   var linkedCount = autoLinkShadowMembers_(master, phone, userId);
+  var userObj = { user_id: userId, phone: phone, name: name };
 
   return {
     ok: true,
-    user: { user_id: userId, phone: phone, name: name },
+    user: userObj,
+    is_app_admin: isAppAdmin_(userObj),
+    app_config: getPublicAppConfig_(master),
     session_token: rawToken,
     linked_somities: linkedCount,
     somities: listUserSomities_(master, userId)
@@ -274,11 +347,15 @@ function handleLogin_(body) {
   usersSh.getRange(rowObj.rowIndex, 7, 1, 2).setValues([[tokenHash, tokenExp]]);
 
   var uid = String(r[0]);
-  autoLinkShadowMembers_(master, phone, uid);
+  var normPh = normalizePhone_(r[1]);
+  autoLinkShadowMembers_(master, normPh, uid);
+  var userObj = { user_id: uid, phone: normPh, name: String(r[2]) };
 
   return {
     ok: true,
-    user: { user_id: uid, phone: String(r[1]), name: String(r[2]) },
+    user: userObj,
+    is_app_admin: isAppAdmin_(userObj),
+    app_config: getPublicAppConfig_(master),
     session_token: rawToken,
     somities: listUserSomities_(master, uid)
   };
@@ -289,6 +366,8 @@ function handleMe_(user) {
   return {
     ok: true,
     user: { user_id: user.user_id, phone: user.phone, name: user.name },
+    is_app_admin: isAppAdmin_(user),
+    app_config: getPublicAppConfig_(master),
     somities: listUserSomities_(master, user.user_id)
   };
 }
@@ -304,7 +383,7 @@ function handleLogout_(user) {
 function handleChangePin_(user, body) {
   var oldPin = String(body.old_pin || '').trim();
   var newPin = String(body.new_pin || '').trim();
-  if (newPin.length < 4) return { ok: false, error: 'নতুন PIN কমপক্ষে ৪ ডিজিটের হতে হবে' };
+  if (newPin.length < 4) return { ok: false, error: 'নতুন PIN কমপক্ষে ৪ ডিজিটের দিন' };
 
   var master = getMasterSS_();
   var usersSh = master.getSheetByName('Users');
@@ -315,110 +394,119 @@ function handleChangePin_(user, body) {
   if (sha256Hex_(oldPin + ':' + r[4] + ':' + getPepper_()) !== String(r[3])) {
     return { ok: false, error: 'বর্তমান PIN সঠিক নয়' };
   }
-  var newSalt = Utilities.getUuid().replace(/-/g, '').slice(0, 16);
-  var newHash = sha256Hex_(newPin + ':' + newSalt + ':' + getPepper_());
-  usersSh.getRange(rowObj.rowIndex, 4, 1, 2).setValues([[newHash, newSalt]]);
+  var newHash = sha256Hex_(newPin + ':' + r[4] + ':' + getPepper_());
+  usersSh.getRange(rowObj.rowIndex, 4).setValue(newHash);
   return { ok: true, message: 'PIN সফলভাবে পরিবর্তন হয়েছে' };
 }
 
 function handleIssuePinReset_(adminUser, body) {
   var somityId = String(body.somity_id || '');
   var targetPhone = normalizePhone_(body.target_phone);
-  if (!targetPhone) return { ok: false, error: 'সঠিক মোবাইল নম্বর দিন' };
-
   var perm = requireRole_(adminUser.user_id, somityId, ['owner', 'admin']);
   if (!perm.ok) return perm;
 
   var code = String(Math.floor(100000 + Math.random() * 900000));
+  var codeHash = sha256Hex_(code + ':' + targetPhone + ':' + getPepper_());
   var master = getMasterSS_();
-  master.getSheetByName('Pin_Resets').appendRow([
-    'RST_' + Date.now(),
-    targetPhone,
-    somityId,
-    sha256Hex_(code + ':' + getPepper_()),
-    adminUser.user_id,
-    Date.now() + 3600000,
-    'no'
-  ]);
+  appendPlainTextRow_(master.getSheetByName('Pin_Resets'), [
+    'RST_' + Date.now(), targetPhone, somityId, codeHash, adminUser.user_id, Date.now() + 3600000, 'no'
+  ], [1]);
+
   return { ok: true, reset_code: code, expires_in_min: 60 };
 }
 
 function handleConfirmPinReset_(body) {
   var phone = normalizePhone_(body.phone);
   var newPin = String(body.new_pin || '').trim();
+  var recoveryAnswer = String(body.recovery_answer || '').trim().toLowerCase();
   var resetCode = String(body.reset_code || '').trim();
-  var recoveryAns = String(body.recovery_answer || '').trim().toLowerCase();
+
   if (!phone || newPin.length < 4) return { ok: false, error: 'সঠিক নম্বর ও নতুন PIN দিন' };
   var throttle = checkLoginThrottle_(phone);
   if (!throttle.ok) return throttle;
 
   var master = getMasterSS_();
   var usersSh = master.getSheetByName('Users');
-  var userRow = findRowByCol_(usersSh, 1, phone);
-  if (!userRow) return { ok: false, error: 'অ্যাকাউন্ট পাওয়া যায়নি' };
+  var uRow = findRowByCol_(usersSh, 1, phone);
+  if (!uRow) return { ok: false, error: 'অ্যাকাউন্ট পাওয়া যায়নি' };
 
+  var r = uRow.values;
   var verified = false;
-  if (recoveryAns && userRow.values[5]) {
-    var recCheck = sha256Hex_(recoveryAns + ':' + userRow.values[4] + ':' + getPepper_());
-    if (recCheck === String(userRow.values[5])) verified = true;
+  if (recoveryAnswer && String(r[5])) {
+    if (sha256Hex_(recoveryAnswer + ':' + r[4] + ':' + getPepper_()) === String(r[5])) {
+      verified = true;
+    }
   }
   if (!verified && resetCode) {
     var rstSh = master.getSheetByName('Pin_Resets');
-    var data = rstSh.getDataRange().getValues();
-    var targetHash = sha256Hex_(resetCode + ':' + getPepper_());
-    for (var i = data.length - 1; i >= 1; i--) {
-      if (String(data[i][1]) === phone && String(data[i][3]) === targetHash && String(data[i][6]) === 'no' && Number(data[i][5]) > Date.now()) {
+    var rows = rstSh.getDataRange().getValues();
+    var targetHash = sha256Hex_(resetCode + ':' + phone + ':' + getPepper_());
+    var now = Date.now();
+    for (var i = rows.length - 1; i >= 1; i--) {
+      if (normalizePhone_(rows[i][1]) === phone && String(rows[i][6]) === 'no' && Number(rows[i][5]) > now && String(rows[i][3]) === targetHash) {
         rstSh.getRange(i + 1, 7).setValue('yes');
         verified = true;
         break;
       }
     }
   }
-  if (!verified) { recordLoginFailure_(phone); return { ok: false, error: 'রিকভারি উত্তর বা এডমিন রিসেট কোড মেলেনি' }; }
 
-  var newSalt = Utilities.getUuid().replace(/-/g, '').slice(0, 16);
-  var newHash = sha256Hex_(newPin + ':' + newSalt + ':' + getPepper_());
-  usersSh.getRange(userRow.rowIndex, 4, 1, 2).setValues([[newHash, newSalt]]);
+  if (!verified) { recordLoginFailure_(phone); return { ok: false, error: 'রিকভারি উত্তর বা এডমিন রিসেট কোড মেলেনি' }; }
   clearLoginFailure_(phone);
-  return { ok: true, message: 'PIN সফলভাবে রিসেট হয়েছে। এখন নতুন PIN দিয়ে লগইন করুন।' };
+  var newHash = sha256Hex_(newPin + ':' + r[4] + ':' + getPepper_());
+  usersSh.getRange(uRow.rowIndex, 4).setValue(newHash);
+  return { ok: true, message: 'PIN সফলভাবে রিসেট হয়েছে। এখন লগইন করুন।' };
 }
 
 function autoLinkShadowMembers_(master, phone, userId) {
   var memSh = master.getSheetByName('Memberships');
-  var data = memSh.getDataRange().getValues();
-  var count = 0;
-  for (var i = 1; i < data.length; i++) {
-    if (String(data[i][1]) === phone && !String(data[i][2])) {
+  var rows = memSh.getDataRange().getValues();
+  var linked = 0;
+  for (var i = 1; i < rows.length; i++) {
+    if (normalizePhone_(rows[i][1]) === phone && !String(rows[i][2])) {
+      var somityId = String(rows[i][3]);
       memSh.getRange(i + 1, 3).setValue(userId);
-      var somityId = String(data[i][3]);
       try {
-        var sCtx = openSomityById_(somityId);
-        if (sCtx) {
-          var mSh = sCtx.ss.getSheetByName('Members');
-          var mRows = mSh.getDataRange().getValues();
-          for (var j = 1; j < mRows.length; j++) {
-            if (String(mRows[j][2]) === phone && !String(mRows[j][1])) {
-              mSh.getRange(j + 1, 2).setValue(userId);
-              mSh.getRange(j + 1, 13).setValue(Date.now());
-            }
+        var ctx = openSomityById_(somityId);
+        if (ctx && ctx.ss) {
+          var mSh = ctx.ss.getSheetByName('Members');
+          var mRow = findRowByCol_(mSh, 2, phone);
+          if (mRow && !String(mRow.values[1])) {
+            mSh.getRange(mRow.rowIndex, 2).setValue(userId);
+            mSh.getRange(mRow.rowIndex, 13).setValue(Date.now());
           }
         }
       } catch (e) {}
-      count++;
+      linked++;
     }
   }
-  return count;
+  return linked;
 }
 
-/* ==================== SHARED INFRASTRUCTURE HELPERS ==================== */
 function getMasterSS_() {
   var id = PropertiesService.getScriptProperties().getProperty('FS_MASTER_SHEET_ID');
-  if (!id) throw new Error('Master DB not initialized. Run setupMasterDatabase() once in Apps Script.');
+  if (!id) throw new Error('Master DB সেটআপ করা হয়নি। GAS এডিটরে setupMasterDatabase() রান করুন।');
   return SpreadsheetApp.openById(id);
 }
 
 function getPepper_() {
-  return PropertiesService.getScriptProperties().getProperty('FS_PEPPER') || 'fs_fallback_pepper';
+  return PropertiesService.getScriptProperties().getProperty('FS_PEPPER') || 'fs_default_pepper';
+}
+
+function getSuperAdminPhone_() {
+  return normalizePhone_(PropertiesService.getScriptProperties().getProperty('FS_SUPER_ADMIN_PHONE') || DEFAULT_SUPER_ADMIN_PHONE_);
+}
+
+function isAppAdmin_(user) {
+  if (!user || !user.phone) return false;
+  return normalizePhone_(user.phone) === getSuperAdminPhone_();
+}
+
+function requireAppAdmin_(user) {
+  if (!isAppAdmin_(user)) {
+    return { ok: false, error: 'শুধু অ্যাপ অ্যাডমিন (Super Admin) এই অপারেশন চালাতে পারবেন।', code: 'FORBIDDEN' };
+  }
+  return { ok: true };
 }
 
 function requireAuth_(body) {
@@ -429,34 +517,79 @@ function requireAuth_(body) {
   var master = getMasterSS_();
   var usersSh = master.getSheetByName('Users');
   var rowObj = findRowByCol_(usersSh, 0, userId);
-  if (!rowObj) return { ok: false, error: 'ইউজার পাওয়া যায়নি', code: 'UNAUTH' };
+  if (!rowObj) return { ok: false, error: 'অবৈধ সেশন', code: 'UNAUTH' };
 
   var r = rowObj.values;
   var now = Date.now();
   if (sha256Hex_(token) !== String(r[6]) || Number(r[7]) < now) {
-    return { ok: false, error: 'সেশনের মেয়াদ শেষ, পুনরায় লগইন করুন', code: 'UNAUTH' };
+    return { ok: false, error: 'সেশনের মেয়াদ শেষ হয়েছে, আবার লগইন করুন', code: 'UNAUTH' };
   }
-  // Sliding session refresh if expiring within 7 days
   if (Number(r[7]) - now < SESSION_REFRESH_THRESHOLD_MS_) {
-    try { usersSh.getRange(rowObj.rowIndex, 8).setValue(now + SESSION_TTL_MS_); } catch (e) {}
+    usersSh.getRange(rowObj.rowIndex, 8).setValue(now + SESSION_TTL_MS_);
   }
-  return { ok: true, user: { user_id: String(r[0]), phone: String(r[1]), name: String(r[2]) } };
+  return {
+    ok: true,
+    user: { user_id: String(r[0]), phone: normalizePhone_(r[1]), name: String(r[2]) }
+  };
 }
 
 function requireRole_(userId, somityId, allowedRoles) {
   if (!somityId) return { ok: false, error: 'সমিতি আইডি দেওয়া হয়নি' };
   var master = getMasterSS_();
+  var somRow = findRowByCol_(master.getSheetByName('Somities'), 0, somityId);
+  if (!somRow) return { ok: false, error: 'সমিতি পাওয়া যায়নি' };
+  var somStatus = String(somRow.values[7] || 'active');
+  if (somStatus === 'suspended') {
+    return { ok: false, error: 'এই সমিতিটি সাময়িকভাবে স্থগিত করা হয়েছে। অ্যাপ অ্যাডমিনের সাথে যোগাযোগ করুন।' };
+  }
+
   var rows = master.getSheetByName('Memberships').getDataRange().getValues();
   for (var i = 1; i < rows.length; i++) {
     if (String(rows[i][2]) === userId && String(rows[i][3]) === somityId && String(rows[i][5]) === 'active') {
       var role = String(rows[i][4]);
       if (!allowedRoles || allowedRoles.indexOf(role) !== -1) {
-        return { ok: true, role: role };
+        return { ok: true, role: role, somity_status: somStatus };
       }
       return { ok: false, error: 'এই কাজের জন্য আপনার অনুমতি নেই (' + role + ')' };
     }
   }
   return { ok: false, error: 'আপনি এই সমিতির সক্রিয় সদস্য নন' };
+}
+
+function getDefaultRolePerms_(role) {
+  var r = String(role || 'member');
+  if (r === 'owner') {
+    return { can_collect: true, can_approve_members: true, can_manage_loans: true, can_post_notice: true, can_manage_policy: true, can_view_audit: true, can_export_reports: true, can_manage_settings: true, can_void_ledger: true };
+  }
+  if (r === 'admin') {
+    return { can_collect: true, can_approve_members: true, can_manage_loans: true, can_post_notice: true, can_manage_policy: true, can_view_audit: true, can_export_reports: true, can_manage_settings: true, can_void_ledger: true };
+  }
+  if (r === 'cashier') {
+    return { can_collect: true, can_approve_members: false, can_manage_loans: true, can_post_notice: false, can_manage_policy: false, can_view_audit: true, can_export_reports: true, can_manage_settings: false, can_void_ledger: false };
+  }
+  if (r === 'officer') {
+    return { can_collect: true, can_approve_members: false, can_manage_loans: false, can_post_notice: false, can_manage_policy: false, can_view_audit: false, can_export_reports: false, can_manage_settings: false, can_void_ledger: false };
+  }
+  if (r === 'auditor') {
+    return { can_collect: false, can_approve_members: false, can_manage_loans: false, can_post_notice: false, can_manage_policy: false, can_view_audit: true, can_export_reports: true, can_manage_settings: false, can_void_ledger: false };
+  }
+  return { can_collect: false, can_approve_members: false, can_manage_loans: false, can_post_notice: false, can_manage_policy: false, can_view_audit: false, can_export_reports: false, can_manage_settings: false, can_void_ledger: false };
+}
+
+function resolveMemberPerms_(ss, userId, role) {
+  var base = getDefaultRolePerms_(role);
+  if (role === 'owner' || role === 'auditor') return base;
+  try {
+    var mSh = ss.getSheetByName('Members');
+    var row = findRowByCol_(mSh, 1, userId);
+    if (row && row.values.length >= 14 && row.values[13]) {
+      var custom = JSON.parse(String(row.values[13]) || '{}');
+      Object.keys(base).forEach(function(k) {
+        if (typeof custom[k] === 'boolean') base[k] = custom[k];
+      });
+    }
+  } catch (e) {}
+  return base;
 }
 
 function openSomityById_(somityId) {
@@ -495,13 +628,14 @@ function listUserSomities_(master, userId) {
   for (var j = 1; j < memRows.length; j++) {
     if (String(memRows[j][2]) === userId && String(memRows[j][5]) === 'active') {
       var s = somMap[String(memRows[j][3])];
-      if (s && s.status === 'active') {
+      if (s && s.status !== 'deleted') {
         out.push({
           somity_id: s.somity_id,
           name: s.name,
           invite_code: s.invite_code,
           icon_url: s.icon_url,
           role: String(memRows[j][4]),
+          status: s.status,
           joined_at: Number(memRows[j][6] || 0)
         });
       }
@@ -513,17 +647,58 @@ function listUserSomities_(master, userId) {
 function findRowByCol_(sheet, colIdx, value) {
   var data = sheet.getDataRange().getValues();
   var target = String(value);
+  var normTarget = normalizePhone_(target);
   for (var i = 1; i < data.length; i++) {
-    if (String(data[i][colIdx]) === target) {
+    var cell = String(data[i][colIdx]);
+    if (cell === target) {
+      return { rowIndex: i + 1, values: data[i] };
+    }
+    if (normTarget.length >= 10 && normalizePhone_(cell) === normTarget) {
       return { rowIndex: i + 1, values: data[i] };
     }
   }
   return null;
 }
 
+function appendPlainTextRow_(sheet, rowValues, textColIndices) {
+  var nextRow = sheet.getLastRow() + 1;
+  var range = sheet.getRange(nextRow, 1, 1, rowValues.length);
+  if (Array.isArray(textColIndices) && textColIndices.length) {
+    textColIndices.forEach(function(idx) {
+      if (idx >= 0 && idx < rowValues.length) {
+        sheet.getRange(nextRow, idx + 1).setNumberFormat('@');
+      }
+    });
+  }
+  range.setValues([rowValues]);
+}
+
+function normalizePeriod_(val) {
+  if (val === null || val === undefined || val === '') return '';
+  if (Object.prototype.toString.call(val) === '[object Date]' && !isNaN(val.getTime())) {
+    return Utilities.formatDate(val, 'Asia/Dhaka', 'yyyy-MM');
+  }
+  var s = String(val).trim().replace(/^'/, '');
+  var m = s.match(/^(\d{4})-(\d{1,2})/);
+  if (m) return m[1] + '-' + String(Number(m[2])).padStart(2, '0');
+  var d = new Date(s);
+  if (!isNaN(d.getTime())) {
+    return Utilities.formatDate(d, 'Asia/Dhaka', 'yyyy-MM');
+  }
+  return s;
+}
+
+function padMemberNo_(val) {
+  var raw = String(val === null || val === undefined ? '' : val).trim().replace(/^'/, '');
+  if (!raw) return '001';
+  if (/^\d+$/.test(raw)) return raw.padStart(3, '0');
+  return raw;
+}
+
 function normalizePhone_(p) {
   var d = String(p || '').replace(/[^0-9]/g, '');
   if (d.length === 13 && d.indexOf('880') === 0) d = '0' + d.slice(3);
+  if (d.length === 10 && d.indexOf('1') === 0) d = '0' + d;
   return d;
 }
 

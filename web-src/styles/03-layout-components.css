@@ -9,13 +9,13 @@
 }
 
 .app-main {
-  padding: 14px 14px calc(var(--nav-h) + 24px);
+  padding: 14px 14px calc(var(--nav-h) + 34px + env(safe-area-inset-bottom));
   max-width: 660px;
   margin: 0 auto;
 }
 
 .bottom-nav {
-  position: fixed; left: 10px; right: 10px; bottom: 10px;
+  position: fixed; left: 10px; right: 10px; bottom: max(12px, env(safe-area-inset-bottom));
   height: 64px; max-width: 640px; margin: 0 auto;
   display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px;
   padding: 7px; border-radius: 24px;

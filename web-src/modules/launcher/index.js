@@ -25,12 +25,11 @@
   FS.Launcher = {
     renderAuth: function() {
       var el = document.getElementById('view-auth');
-      var apiUrl = FS.getApiUrl();
       el.innerHTML =
-        '<div style="text-align:center;margin:18px 0 16px;">' +
-          '<img src="./icon-192.png" width="76" height="76" style="border-radius:22px;box-shadow:var(--shadow-out);" alt="লোগো" />' +
-          '<h1 style="margin:10px 0 2px;font-size:21px;">ফ্রেন্ডস সমবায় সমিতি</h1>' +
-          '<div class="muted">পাবলিক মাল্টি-সমিতি হিসাব, নীতিমালা ও চ্যাট</div>' +
+        '<div style="text-align:center;margin:22px 0 18px;">' +
+          '<img src="./icon-192.png" width="78" height="78" style="border-radius:22px;box-shadow:var(--shadow-out);" alt="লোগো" />' +
+          '<h1 style="margin:12px 0 3px;font-size:22px;">ফ্রেন্ডস সমবায় সমিতি</h1>' +
+          '<div class="muted">নিরাপদ সমবায় সমিতি হিসাব, নীতিমালা ও চ্যাট</div>' +
         '</div>' +
         '<div class="neo-card">' +
           '<div class="seg-tabs">' +
@@ -39,16 +38,6 @@
             '<button class="seg-tab" data-auth-tab="forgot">PIN ভুলে গেছি</button>' +
           '</div>' +
           '<div id="auth-form-slot"></div>' +
-        '</div>' +
-        '<div class="glass-card row-between">' +
-          '<div class="row-gap">' +
-            '<span class="status-dot ' + (apiUrl ? '' : 'offline') + '"></span>' +
-            '<div>' +
-              '<div style="font-weight:700;font-size:13px;">' + (apiUrl ? 'ক্লাউড সিঙ্ক যুক্ত আছে' : 'লোকাল অফলাইন মোড') + '</div>' +
-              '<div class="muted">' + (apiUrl ? 'Google Apps Script সক্রিয়' : 'এখনই শুরু করুন, পরে GAS URL যোগ করা যাবে') + '</div>' +
-            '</div>' +
-          '</div>' +
-          '<button class="btn btn-sm" id="btn-cfg-server">সার্ভার</button>' +
         '</div>';
 
       function showTab(tab) {
@@ -130,7 +119,6 @@
       el.querySelectorAll('[data-auth-tab]').forEach(function(b) {
         b.onclick = function() { showTab(b.getAttribute('data-auth-tab')); };
       });
-      document.getElementById('btn-cfg-server').onclick = FS.Launcher.openServerConfigModal;
       showTab('login');
     },
 
@@ -191,22 +179,64 @@
         '<label class="field-lbl">বর্তমান PIN</label><input id="cp-old" type="password" class="neo-input" />' +
         '<label class="field-lbl">নতুন PIN (কমপক্ষে ৪ ডিজিট)</label><input id="cp-new" type="password" class="neo-input" />' +
         '<button id="btn-cp-save" class="btn btn-gold" style="width:100%;margin-top:12px;">PIN পরিবর্তন করুন</button>' +
-        '<div class="grid-2" style="margin-top:12px;">' +
-          '<button id="btn-acc-srv" class="btn btn-sm">সার্ভার সেটআপ</button>' +
-          '<button id="btn-acc-out" class="btn btn-sm btn-danger">লগআউট</button>' +
-        '</div>',
+        '<div class="neo-inset" style="margin-top:12px;">' +
+          '<div class="row-between" style="margin-bottom:6px;"><strong>৪-ডিজিট কুইক অ্যাপ লক</strong>' +
+            '<span class="badge ' + (FS.AppLock && FS.AppLock.isEnabled() ? 'badge-green' : '') + '">' + (FS.AppLock && FS.AppLock.isEnabled() ? 'চালু ✓' : 'বন্ধ') + '</span></div>' +
+          '<div class="row-gap" style="flex-wrap:nowrap;">' +
+            '<input id="al-set-pin" type="password" inputmode="numeric" maxlength="4" class="neo-input" placeholder="৪ ডিজিট PIN" />' +
+            '<button id="btn-al-save" class="btn btn-sm btn-blue">' + (FS.AppLock && FS.AppLock.isEnabled() ? 'বদলান' : 'চালু') + '</button>' +
+            (FS.AppLock && FS.AppLock.isEnabled() ? '<button id="btn-al-off" class="btn btn-sm btn-danger">বন্ধ</button>' : '') +
+          '</div>' +
+        '</div>' +
+        '<button id="btn-acc-out" class="btn btn-danger" style="width:100%;margin-top:12px;">নিরাপদ লগআউট</button>',
         function() {
           document.getElementById('btn-cp-save').onclick = async function() {
             var res = await FS.Auth.changePin(document.getElementById('cp-old').value, document.getElementById('cp-new').value);
             FS.UI.toast(res.ok ? res.message : (res.error || 'ব্যর্থ'));
             if (res.ok) FS.UI.closeModal();
           };
-          document.getElementById('btn-acc-srv').onclick = function() { FS.UI.closeModal(); FS.Launcher.openServerConfigModal(); };
-          document.getElementById('btn-acc-out').onclick = async function() {
-            FS.UI.closeModal();
-            await FS.Auth.logout();
-            FS.App.activeSomityId = null;
-            FS.App.route();
+          if (document.getElementById('btn-al-save')) {
+            document.getElementById('btn-al-save').onclick = async function() {
+              var r = await FS.AppLock.enable(document.getElementById('al-set-pin').value);
+              FS.UI.toast(r.ok ? '৪-ডিজিট কুইক অ্যাপ লক চালু হয়েছে ✓' : (r.error || 'ব্যর্থ'));
+              if (r.ok) { FS.UI.closeModal(); FS.Launcher.openAccountModal(); }
+            };
+          }
+          if (document.getElementById('btn-al-off')) {
+            document.getElementById('btn-al-off').onclick = function() {
+              FS.AppLock.disable();
+              FS.UI.toast('অ্যাপ লক বন্ধ করা হয়েছে');
+              FS.UI.closeModal();
+              FS.Launcher.openAccountModal();
+            };
+          }
+          document.getElementById('btn-acc-out').onclick = function() {
+            FS.UI.openModal('লগআউটের আগে সেফটি ব্যাকআপ',
+              '<div class="neo-inset" style="margin-bottom:12px;">লগআউট করার আগে আপনার বর্তমান সমিতির ডেটার একটি নিরাপদ ব্যাকআপ ফোনে বা পার্সোনাল ড্রাইভে সেভ করে রাখতে চান?</div>' +
+              '<button id="btn-lo-bk" class="btn btn-green" style="width:100%;margin-bottom:8px;">ব্যাকআপ সেভ করে লগআউট করুন ✓</button>' +
+              '<button id="btn-lo-now" class="btn btn-danger" style="width:100%;">সরাসরি লগআউট করুন</button>',
+              function() {
+                document.getElementById('btn-lo-bk').onclick = async function() {
+                  var sid = FS.App.activeSomityId || (session.somities && session.somities[0] && session.somities[0].somity_id);
+                  if (sid) {
+                    var st = FS.Store.getSomityState(session.user.user_id, sid);
+                    FS.Sync.saveLocalSnapshot(session.user.user_id, sid, st, 'লগআউট পূর্ববর্তী সেফটি ব্যাকআপ');
+                    try { await FS.Api.call('backup_create', { somity_id: sid }); } catch (e) {}
+                  }
+                  FS.UI.closeModal();
+                  await FS.Auth.logout();
+                  FS.App.activeSomityId = null;
+                  FS.App.route();
+                  FS.UI.toast('ব্যাকআপ সংরক্ষণ করে লগআউট সম্পন্ন ✓');
+                };
+                document.getElementById('btn-lo-now').onclick = async function() {
+                  FS.UI.closeModal();
+                  await FS.Auth.logout();
+                  FS.App.activeSomityId = null;
+                  FS.App.route();
+                };
+              }
+            );
           };
         }
       );
@@ -217,14 +247,45 @@
       if (!session || !session.user) return FS.App.route();
       var el = document.getElementById('view-launcher');
 
-      // Silently refresh membership list
+      // Silently refresh membership list, Super Admin status & global app config
       var meRes = await FS.Api.call('me', {});
       if (meRes.ok && Array.isArray(meRes.somities)) {
         session.somities = meRes.somities;
+        if (meRes.is_app_admin !== undefined) session.is_app_admin = !!meRes.is_app_admin;
+        if (meRes.app_config) session.app_config = meRes.app_config;
         FS.Auth.saveSession(session);
       }
 
+      var isSuperAdmin = FS.Auth.isAppAdmin();
+      var appCfg = FS.Auth.getAppConfig();
+      var fFlags = appCfg.feature_flags || {};
+      var canCreateSomity = isSuperAdmin || fFlags.allow_somity_create !== false;
       var list = session.somities || [];
+
+      var broadcastHtml = appCfg.broadcast_notice
+        ? ('<div class="broadcast-strip"><strong>সিস্টেম নোটিশ: </strong>' + FS.esc(appCfg.broadcast_notice) + '</div>')
+        : '';
+
+      var apk = appCfg.apk_update || {};
+      var hasApkUpdate = apk.latest_version && FS.compareVersions(apk.latest_version, FS.APP_VERSION) > 0;
+      var apkHtml = hasApkUpdate ? (
+        '<div class="glass-card row-between" style="border-left:4px solid var(--accent-blue);padding:11px 14px;">' +
+          '<div><strong>নতুন আপডেট (v' + FS.esc(apk.latest_version) + ')</strong>' +
+          '<div class="muted">' + FS.esc(apk.changelog || 'নতুন ফিচার ও বাগ ফিক্স যুক্ত হয়েছে') + '</div></div>' +
+          (apk.download_url ? '<button id="btn-apk-dl" class="btn btn-sm btn-blue">আপডেট</button>' : '') +
+        '</div>'
+      ) : '';
+
+      var superAdminBanner = isSuperAdmin ? (
+        '<div class="super-admin-banner row-between">' +
+          '<div>' +
+            '<span class="badge badge-coral">SUPER ADMIN • স্তর ১</span>' +
+            '<div style="font-weight:700;font-size:15px;margin-top:4px;">অ্যাপ কন্ট্রোল সেন্টার</div>' +
+            '<div class="muted">ফিচার ফ্ল্যাগ, সব সমিতি/ব্রাঞ্চ, শিট ফিক্সার ও সার্ভার</div>' +
+          '</div>' +
+          '<button id="btn-open-sa" class="btn btn-sm btn-coral">প্রবেশ →</button>' +
+        '</div>'
+      ) : '';
       var cardsHtml = list.length ? list.map(function(s) {
         var ico = s.icon_url || './icon-192.png';
         return '<div class="neo-card somity-card-item row-between" data-open-somity="' + FS.esc(s.somity_id) + '">' +
@@ -235,6 +296,8 @@
               '<div class="row-gap" style="margin-top:5px;">' +
                 '<span class="badge badge-blue">' + FS.esc(FS.ROLE_LABELS[s.role] || s.role) + '</span>' +
                 '<span class="badge">কোড: ' + FS.esc(s.invite_code) + '</span>' +
+                (s.status === 'pending' ? '<span class="badge badge-coral">অনুমোদন বাকি</span>' : '') +
+                (s.status === 'suspended' ? '<span class="badge badge-coral">স্থগিত</span>' : '') +
               '</div>' +
             '</div>' +
           '</div>' +
@@ -251,18 +314,20 @@
       el.innerHTML =
         '<div class="row-between" style="margin-bottom:14px;">' +
           '<div>' +
-            '<div class="row-gap" style="gap:6px;"><span class="status-dot ' + (FS.Api.isCloudMode() ? '' : 'offline') + '"></span><span class="muted">' + (FS.Api.isCloudMode() ? 'ক্লাউড সিঙ্ক সক্রিয়' : 'অফলাইন লোকাল মোড') + '</span></div>' +
-            '<h2 style="margin:2px 0 0;font-size:20px;">' + FS.esc(session.user.name) + '</h2>' +
-            '<div class="muted">' + FS.toBn(session.user.phone) + '</div>' +
+            '<h2 style="margin:0;font-size:20px;">' + FS.esc(session.user.name) + '</h2>' +
+            '<div class="muted">' + FS.toBn(session.user.phone) + ' • v' + FS.toBn(FS.APP_VERSION) + '</div>' +
           '</div>' +
           '<div class="row-gap">' +
             '<button id="btn-ln-theme" class="btn btn-icon" title="থিম">' + FSIcons.svg(FS.getTheme() === 'dark-glass' ? 'sun' : 'moon', 18) + '</button>' +
             '<button id="btn-ln-acc" class="btn btn-icon" title="অ্যাকাউন্ট">' + FSIcons.svg('settings', 18) + '</button>' +
           '</div>' +
         '</div>' +
+        broadcastHtml +
+        apkHtml +
+        superAdminBanner +
         '<div class="grid-2" style="margin-bottom:16px;">' +
-          '<button id="btn-create-somity" class="btn btn-coral">' + FSIcons.svg('plus', 18) + ' নতুন সমিতি খুলুন</button>' +
-          '<button id="btn-join-code" class="btn btn-gold">' + FSIcons.svg('key', 18) + ' কোড দিয়ে যোগ দিন</button>' +
+          (canCreateSomity ? '<button id="btn-create-somity" class="btn btn-coral">' + FSIcons.svg('plus', 18) + ' নতুন সমিতি খুলুন</button>' : '') +
+          '<button id="btn-join-code" class="btn btn-gold" ' + (canCreateSomity ? '' : 'style="grid-column:span 2;"') + '>' + FSIcons.svg('key', 18) + ' কোড দিয়ে যোগ দিন</button>' +
         '</div>' +
         '<div class="row-between" style="margin:8px 0 10px;">' +
           '<span style="font-weight:700;color:var(--text-sub);">আমার সমিতিসমূহ (' + FS.toBn(list.length) + ')</span>' +
@@ -273,7 +338,12 @@
       el.querySelectorAll('[data-open-somity]').forEach(function(c) {
         c.onclick = function() { FS.App.openSomity(c.getAttribute('data-open-somity')); };
       });
-      document.getElementById('btn-create-somity').onclick = FS.Launcher.openCreateWizard;
+      if (document.getElementById('btn-create-somity')) document.getElementById('btn-create-somity').onclick = FS.Launcher.openCreateWizard;
+      if (document.getElementById('btn-open-sa')) document.getElementById('btn-open-sa').onclick = function() { FS.App.openAppAdmin(); };
+      if (document.getElementById('btn-apk-dl')) document.getElementById('btn-apk-dl').onclick = function() {
+        if (global.FriendsBridge && typeof global.FriendsBridge.openExternalUrl === 'function') global.FriendsBridge.openExternalUrl(apk.download_url);
+        else window.open(apk.download_url, '_blank');
+      };
       document.getElementById('btn-join-code').onclick = FS.Launcher.openJoinModal;
       document.getElementById('btn-ln-acc').onclick = FS.Launcher.openAccountModal;
       document.getElementById('btn-ln-refresh').onclick = function() { FS.UI.toast('আপডেট হচ্ছে...'); FS.Launcher.renderLauncher(); };

@@ -13,12 +13,21 @@ const JS_ORDER = [
   'core/auth-session.js',
   'core/sync-queue.js',
   'core/ui-dialogs.js',
+  'core/app-lock.js',
+  'core/error-logger.js',
   'modules/launcher/index.js',
+  'modules/app-admin/index.js',
+  'modules/admin-hub/index.js',
   'modules/somity-home/index.js',
+  'modules/smart-pay/index.js',
+  'modules/kyc-idcard/index.js',
   'modules/members-policy/index.js',
+  'modules/bank-invest/index.js',
+  'modules/governance/index.js',
   'modules/ledger/index.js',
   'modules/chat/index.js',
   'modules/reports/index.js',
+  'modules/pro-tools/index.js',
   'entries/runtime.entry.js'
 ];
 

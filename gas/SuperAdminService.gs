@@ -1,0 +1,288 @@
+/**
+ * SuperAdminService.gs - Tier 1 App Super Admin Control Center (01820906716)
+ */
+
+function defaultGlobalAppConfig_() {
+  return {
+    feature_flags: {
+      allow_somity_create: true,
+      require_somity_approval: false,
+      enable_chat: true,
+      enable_tan_somity: true,
+      enable_dps_fdr: true,
+      enable_officer_mode: true,
+      enable_investments: true,
+      maintenance_mode: false
+    },
+    broadcast_notice: '',
+    apk_update: {
+      latest_version: FS_VERSION_,
+      min_version: '1.0.0',
+      update_mode: 'optional',
+      download_url: '',
+      changelog: ''
+    }
+  };
+}
+
+function ensureGlobalAppConfig_(master) {
+  var sh = master.getSheetByName('App_Config');
+  if (!sh) {
+    sh = master.insertSheet('App_Config');
+    sh.appendRow(['key', 'value_json', 'updated_at', 'updated_by']);
+    sh.setFrozenRows(1);
+  }
+  var row = findRowByCol_(sh, 0, 'global_config');
+  if (!row) {
+    var def = defaultGlobalAppConfig_();
+    sh.appendRow(['global_config', JSON.stringify(def), Date.now(), 'system']);
+    return def;
+  }
+  try {
+    var parsed = JSON.parse(String(row.values[1] || '{}'));
+    var base = defaultGlobalAppConfig_();
+    return {
+      feature_flags: Object.assign(base.feature_flags, parsed.feature_flags || {}),
+      broadcast_notice: String(parsed.broadcast_notice || ''),
+      apk_update: Object.assign(base.apk_update, parsed.apk_update || {})
+    };
+  } catch (e) {
+    return defaultGlobalAppConfig_();
+  }
+}
+
+function getPublicAppConfig_(master) {
+  var cfg = ensureGlobalAppConfig_(master);
+  return {
+    feature_flags: cfg.feature_flags,
+    broadcast_notice: cfg.broadcast_notice,
+    apk_update: cfg.apk_update
+  };
+}
+
+function handleAppAdminOverview_(user) {
+  var gate = requireAppAdmin_(user);
+  if (!gate.ok) return gate;
+
+  var master = getMasterSS_();
+  var uRows = master.getSheetByName('Users').getDataRange().getValues();
+  var sRows = master.getSheetByName('Somities').getDataRange().getValues();
+  var mRows = master.getSheetByName('Memberships').getDataRange().getValues();
+
+  var ownerNameMap = {};
+  for (var u = 1; u < uRows.length; u++) {
+    ownerNameMap[String(uRows[u][0])] = String(uRows[u][2]) + ' (' + normalizePhone_(uRows[u][1]) + ')';
+  }
+  var memCountBySom = {};
+  for (var m = 1; m < mRows.length; m++) {
+    if (String(mRows[m][5]) === 'active') {
+      var sid = String(mRows[m][3]);
+      memCountBySom[sid] = (memCountBySom[sid] || 0) + 1;
+    }
+  }
+
+  var somities = [];
+  var activeCount = 0, pendingCount = 0, suspendedCount = 0;
+  for (var i = 1; i < sRows.length; i++) {
+    var st = String(sRows[i][7] || 'active');
+    if (st === 'active') activeCount++;
+    else if (st === 'pending') pendingCount++;
+    else if (st === 'suspended') suspendedCount++;
+    var id = String(sRows[i][0]);
+    somities.push({
+      somity_id: id,
+      name: String(sRows[i][1]),
+      invite_code: String(sRows[i][2]),
+      owner_id: String(sRows[i][6]),
+      owner_label: ownerNameMap[String(sRows[i][6])] || String(sRows[i][6]),
+      member_count: memCountBySom[id] || 0,
+      status: st,
+      created_at: Number(sRows[i][8] || 0)
+    });
+  }
+
+  var handovers = listAllHandoverRequests_(master);
+  var pendingHo = handovers.filter(function(h) { return h.status === 'pending'; }).length;
+
+  return {
+    ok: true,
+    version: FS_VERSION_,
+    stats: {
+      total_users: Math.max(0, uRows.length - 1),
+      total_somities: somities.length,
+      active_somities: activeCount,
+      pending_somities: pendingCount,
+      suspended_somities: suspendedCount,
+      pending_handovers: pendingHo
+    },
+    app_config: ensureGlobalAppConfig_(master),
+    somities: somities,
+    handover_requests: handovers
+  };
+}
+
+function handleAppAdminUpdateConfig_(user, body) {
+  var gate = requireAppAdmin_(user);
+  if (!gate.ok) return gate;
+
+  var master = getMasterSS_();
+  var cur = ensureGlobalAppConfig_(master);
+  var patch = body.app_config || {};
+
+  if (patch.feature_flags && typeof patch.feature_flags === 'object') {
+    cur.feature_flags = Object.assign(cur.feature_flags, patch.feature_flags);
+  }
+  if (patch.broadcast_notice !== undefined) {
+    cur.broadcast_notice = String(patch.broadcast_notice || '').slice(0, 500);
+  }
+  if (patch.apk_update && typeof patch.apk_update === 'object') {
+    cur.apk_update = Object.assign(cur.apk_update, {
+      latest_version: String(patch.apk_update.latest_version || cur.apk_update.latest_version).trim(),
+      min_version: String(patch.apk_update.min_version || cur.apk_update.min_version).trim(),
+      update_mode: patch.apk_update.update_mode === 'mandatory' ? 'mandatory' : 'optional',
+      download_url: String(patch.apk_update.download_url || '').trim(),
+      changelog: String(patch.apk_update.changelog || '').slice(0, 400)
+    });
+  }
+
+  var sh = master.getSheetByName('App_Config');
+  var row = findRowByCol_(sh, 0, 'global_config');
+  var now = Date.now();
+  if (row) sh.getRange(row.rowIndex, 2, 1, 3).setValues([[JSON.stringify(cur), now, user.user_id]]);
+  else sh.appendRow(['global_config', JSON.stringify(cur), now, user.user_id]);
+
+  return { ok: true, app_config: cur, message: 'গ্লোবাল অ্যাপ কনফিগারেশন সেভ হয়েছে ✓' };
+}
+
+function handleAppAdminSetSomityStatus_(user, body) {
+  var gate = requireAppAdmin_(user);
+  if (!gate.ok) return gate;
+
+  var somityId = String(body.somity_id || '');
+  var nextStatus = String(body.status || 'active');
+  if (['active', 'pending', 'suspended'].indexOf(nextStatus) === -1) {
+    return { ok: false, error: 'অবৈধ স্ট্যাটাস' };
+  }
+  var master = getMasterSS_();
+  var sSh = master.getSheetByName('Somities');
+  var row = findRowByCol_(sSh, 0, somityId);
+  if (!row) return { ok: false, error: 'সমিতি পাওয়া যায়নি' };
+  sSh.getRange(row.rowIndex, 8).setValue(nextStatus);
+  return { ok: true, somity_id: somityId, status: nextStatus, message: 'সমিতির স্ট্যাটাস আপডেট হয়েছে (' + nextStatus + ')' };
+}
+
+function handleAppAdminSheetFixer_(user) {
+  var gate = requireAppAdmin_(user);
+  if (!gate.ok) return gate;
+
+  var master = getMasterSS_();
+  ensureGlobalAppConfig_(master);
+
+  var fixedSomities = 0;
+  var fixedLedgerCells = 0;
+  var fixedMemberCells = 0;
+
+  var uSh = master.getSheetByName('Users');
+  if (uSh && uSh.getLastRow() >= 2) {
+    var uVals = uSh.getRange(2, 2, uSh.getLastRow() - 1, 1).getValues();
+    uSh.getRange(2, 2, uVals.length, 1).setNumberFormat('@');
+    var fixedPhones = uVals.map(function(r) { return [normalizePhone_(r[0])]; });
+    uSh.getRange(2, 2, fixedPhones.length, 1).setValues(fixedPhones);
+  }
+
+  var sRows = master.getSheetByName('Somities').getDataRange().getValues();
+  for (var i = 1; i < sRows.length; i++) {
+    var sheetId = String(sRows[i][3] || '');
+    if (!sheetId) continue;
+    try {
+      var ss = SpreadsheetApp.openById(sheetId);
+
+      var mSh = ss.getSheetByName('Members');
+      if (mSh && mSh.getLastRow() >= 1) {
+        if (mSh.getLastColumn() < 14 || String(mSh.getRange(1, 14).getValue()) !== 'perms_json') {
+          mSh.getRange(1, 14).setValue('perms_json');
+        }
+        if (mSh.getLastRow() >= 2) {
+          var mCount = mSh.getLastRow() - 1;
+          mSh.getRange(2, 3, mCount, 1).setNumberFormat('@');
+          mSh.getRange(2, 5, mCount, 1).setNumberFormat('@');
+          var phones = mSh.getRange(2, 3, mCount, 1).getValues();
+          var mNos = mSh.getRange(2, 5, mCount, 1).getValues();
+          mSh.getRange(2, 3, mCount, 1).setValues(phones.map(function(r) { return [normalizePhone_(r[0])]; }));
+          mSh.getRange(2, 5, mCount, 1).setValues(mNos.map(function(r) { fixedMemberCells++; return [padMemberNo_(r[0])]; }));
+        }
+      }
+
+      var lSh = ss.getSheetByName('Ledger');
+      if (lSh && lSh.getLastRow() >= 2) {
+        var lCount = lSh.getLastRow() - 1;
+        var pRange = lSh.getRange(2, 7, lCount, 1);
+        var pVals = pRange.getValues();
+        pRange.setNumberFormat('@');
+        var outPeriods = pVals.map(function(r) {
+          var norm = normalizePeriod_(r[0]);
+          if (norm !== String(r[0])) fixedLedgerCells++;
+          return [norm];
+        });
+        pRange.setValues(outPeriods);
+      }
+
+      fixedSomities++;
+    } catch (e) {}
+  }
+
+  return {
+    ok: true,
+    fixed_somities: fixedSomities,
+    fixed_ledger_periods: fixedLedgerCells,
+    fixed_member_nos: fixedMemberCells,
+    message: 'শিট ফিক্সার সম্পন্ন: ' + fixedSomities + 'টি সমিতির শিট যাচাই ও ফরম্যাট ঠিক করা হয়েছে ✓'
+  };
+}
+
+function handleAppAdminGlobalBackup_(user, body) {
+  var gate = requireAppAdmin_(user);
+  if (!gate.ok) return gate;
+
+  if (body && body.somity_id) {
+    var ctx = openSomityById_(String(body.somity_id));
+    if (!ctx) return { ok: false, error: 'সমিতি পাওয়া যায়নি' };
+    var somFolder = DriveApp.getFolderById(ctx.folder_id);
+    var sbIter = somFolder.getFoldersByName('Backups');
+    var sbFolder = sbIter.hasNext() ? sbIter.next() : somFolder.createFolder('Backups');
+    var sSnap = buildSnapshotObject_(ctx.ss, ctx.somity_id, user);
+    var sStamp = Utilities.formatDate(new Date(), 'Asia/Dhaka', 'yyyyMMdd_HHmmss');
+    var sFileName = 'admin_backup_' + sStamp + '.json';
+    var sFile = sbFolder.createFile(sFileName, JSON.stringify(sSnap), MimeType.PLAIN_TEXT);
+    return { ok: true, file_id: sFile.getId(), file_name: sFileName, message: 'সমিতি ব্যাকআপ সেভ হয়েছে: ' + sFileName };
+  }
+
+  var master = getMasterSS_();
+  var rootId = PropertiesService.getScriptProperties().getProperty('FS_ROOT_FOLDER_ID');
+  var rootFolder = DriveApp.getFolderById(rootId);
+  var bkIter = rootFolder.getFoldersByName('Master_Backups');
+  var bkFolder = bkIter.hasNext() ? bkIter.next() : rootFolder.createFolder('Master_Backups');
+
+  var snap = { version: FS_VERSION_, exported_at: Date.now(), exported_by: user.name, tabs: {} };
+  ['Users', 'Somities', 'Memberships', 'Join_Requests', 'App_Config'].forEach(function(t) {
+    var sh = master.getSheetByName(t);
+    snap.tabs[t] = sh ? sh.getDataRange().getValues() : [];
+  });
+
+  var stamp = Utilities.formatDate(new Date(), 'Asia/Dhaka', 'yyyyMMdd_HHmmss');
+  var fileName = 'master_backup_' + stamp + '.json';
+  var file = bkFolder.createFile(fileName, JSON.stringify(snap), MimeType.PLAIN_TEXT);
+
+  var files = [];
+  var it = bkFolder.getFiles();
+  while (it.hasNext()) {
+    var f = it.next();
+    if (f.getName().indexOf('master_backup_') === 0) files.push(f);
+  }
+  files.sort(function(a, b) { return b.getDateCreated().getTime() - a.getDateCreated().getTime(); });
+  for (var k = 7; k < files.length; k++) {
+    try { files[k].setTrashed(true); } catch (e) {}
+  }
+
+  return { ok: true, file_id: file.getId(), file_name: fileName, message: 'মাস্টার ডাটাবেস ব্যাকআপ সেভ হয়েছে: ' + fileName };
+}

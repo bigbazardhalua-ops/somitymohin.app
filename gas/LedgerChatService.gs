@@ -12,6 +12,8 @@ function handleSyncPull_(user, body) {
   if (!ctx) return { ok: false, error: 'সমিতি পাওয়া যায়নি' };
   var ss = ctx.ss;
 
+  ensurePaymentTabs_(ss);
+  ensureFinanceGovTabs_(ss);
   var settings = loadSomitySettings_(ss);
 
   var policies = sheetToObjects_(ss.getSheetByName('Policies'), 0);
@@ -23,15 +25,38 @@ function handleSyncPull_(user, body) {
   var schemes = sheetToObjects_(ss.getSheetByName('Schemes_And_Tan'), since, 'updated_at');
   var chat = sheetToObjects_(ss.getSheetByName('Chat_Messages'), since, 'updated_at');
   var audit = sheetToObjects_(ss.getSheetByName('Audit_Log'), since, 'created_at');
+  var payChannels = sheetToObjects_(ss.getSheetByName('Payment_Channels'), 0);
+  var payReqs = sheetToObjects_(ss.getSheetByName('Payment_Requests'), 0);
+  var bankReqs = sheetToObjects_(ss.getSheetByName('Bank_Requests'), 0);
+  var bankAccounts = sheetToObjects_(ss.getSheetByName('Bank_Accounts'), 0);
+  var bankTxns = sheetToObjects_(ss.getSheetByName('Bank_Txns'), 0);
+  var assets = sheetToObjects_(ss.getSheetByName('Investments_And_Land'), 0);
+  var governance = sheetToObjects_(ss.getSheetByName('Governance_Records'), 0);
 
-  // Filter admin_room messages for non-staff
-  var isCommittee = ['owner', 'admin', 'cashier'].indexOf(perm.role) !== -1;
-  if (!isCommittee) {
-    chat = chat.filter(function(m) { return String(m.channel) !== 'admin_room'; });
+  var myPerms = resolveMemberPerms_(ss, user.user_id, perm.role);
+  var publicConfig = getPublicAppConfig_(getMasterSS_());
+
+  var isCommittee = ['owner', 'admin', 'cashier', 'auditor'].indexOf(perm.role) !== -1 || myPerms.can_view_audit;
+  chat = chat.filter(function(m) {
+    var chName = String(m.channel || 'general');
+    if (chName === 'admin_room' && !isCommittee) return false;
+    if (chName.indexOf('dm::') === 0 || chName.indexOf('dm_') === 0) {
+      // Strictly isolate 1-to-1 DMs to the two participants ONLY (handles U_XXXX user IDs safely)
+      var parts = chName.indexOf('dm::') === 0 ? chName.split('::') : [];
+      var inPair = parts.length === 3
+        ? (parts[1] === user.user_id || parts[2] === user.user_id)
+        : (chName.indexOf(user.user_id) !== -1);
+      if (!inPair && String(m.sender_id) !== user.user_id) return false;
+    }
+    return true;
+  });
+  if (!myPerms.can_collect) {
+    payReqs = payReqs.filter(function(pr) { return String(pr.user_id) === user.user_id; });
+    bankReqs = bankReqs.filter(function(br) { return String(br.member_name) === user.name; });
   }
 
   var joinReqs = [];
-  if (perm.role === 'owner' || perm.role === 'admin') {
+  if (myPerms.can_approve_members) {
     var jrRows = getMasterSS_().getSheetByName('Join_Requests').getDataRange().getValues();
     for (var i = 1; i < jrRows.length; i++) {
       if (String(jrRows[i][1]) === somityId && String(jrRows[i][6]) === 'pending') {
@@ -48,6 +73,8 @@ function handleSyncPull_(user, body) {
     ok: true,
     server_ts: Date.now(),
     role: perm.role,
+    my_perms: myPerms,
+    app_config: publicConfig,
     settings: settings,
     policies: policies,
     policy_acks: acks,
@@ -58,6 +85,13 @@ function handleSyncPull_(user, body) {
     schemes: schemes,
     chat: chat,
     audit: audit,
+    payment_channels: payChannels,
+    payment_requests: payReqs,
+    bank_requests: bankReqs,
+    bank_accounts: bankAccounts,
+    bank_txns: bankTxns,
+    assets: assets,
+    governance: governance,
     join_requests: joinReqs,
     is_delta: since > 0
   };
@@ -72,6 +106,7 @@ function handleSyncPushQueue_(user, body) {
   var ctx = openSomityById_(somityId);
   if (!ctx) return { ok: false, error: 'সমিতি পাওয়া যায়নি' };
   var ss = ctx.ss;
+  var myPerms = resolveMemberPerms_(ss, user.user_id, perm.role);
   var applied = [];
   var ledgerTouched = false;
 
@@ -83,36 +118,39 @@ function handleSyncPushQueue_(user, body) {
     var now = Date.now();
 
     if (kind === 'ledger_add') {
-      if (['owner', 'admin', 'cashier', 'officer'].indexOf(perm.role) === -1) continue;
+      if (!myPerms.can_collect) continue;
       var amt = Number(p.amount || 0);
       if (amt <= 0) { applied.push(uuid); continue; }
+      if (isPeriodLocked_(ss, p.period || '')) { applied.push(uuid); continue; }
       var lSh = ss.getSheetByName('Ledger');
       if (uuid && findRowByCol_(lSh, 1, uuid)) { applied.push(uuid); continue; }
       var acc = ['cash', 'bkash', 'nagad', 'bank'].indexOf(p.account_type) !== -1 ? p.account_type : 'cash';
       var txId = 'TX_' + now + '_' + i;
-      lSh.appendRow([
+      appendPlainTextRow_(lSh, [
         txId, uuid, String(p.member_id || ''), String(p.type || 'installment'),
-        amt, acc, String(p.period || ''), p.is_advance ? 'yes' : 'no',
+        amt, acc, normalizePeriod_(p.period || ''), p.is_advance ? 'yes' : 'no',
         String(p.note || '').slice(0, 200), String(p.collected_by || user.name),
         'no', user.user_id, now, now
-      ]);
+      ], [6]);
+      try { appendTxToMemberSheet_(ss, String(p.member_id || ''), { tx_id: txId, type: String(p.type || 'installment'), amount: amt, account_type: acc, period: normalizePeriod_(p.period || ''), note: String(p.note || ''), created_at: now }); } catch (e) {}
       ledgerTouched = true;
       applied.push(uuid);
 
     } else if (kind === 'ledger_void') {
-      if (['owner', 'admin'].indexOf(perm.role) === -1) continue;
+      if (!myPerms.can_void_ledger) continue;
       var lSh2 = ss.getSheetByName('Ledger');
       var found = findRowByCol_(lSh2, 0, p.tx_id);
-      if (found && String(found.values[10]) !== 'yes') {
+      if (found && String(found.values[10]) !== 'yes' && !isPeriodLocked_(ss, found.values[6])) {
         lSh2.getRange(found.rowIndex, 11).setValue('yes');
         lSh2.getRange(found.rowIndex, 14).setValue(now);
         appendAudit_(ss, user, 'LEDGER_VOID', p.tx_id, { reason: p.reason || '', amount: found.values[4] });
+        try { rebuildHumanSheets_(ss, somityId); } catch (e) {}
         ledgerTouched = true;
       }
       applied.push(uuid);
 
     } else if (kind === 'loan_create') {
-      if (['owner', 'admin', 'cashier'].indexOf(perm.role) === -1) continue;
+      if (!myPerms.can_manage_loans) continue;
       var lnSh = ss.getSheetByName('Loans');
       if (uuid && findRowByCol_(lnSh, 1, uuid)) { applied.push(uuid); continue; }
       lnSh.appendRow([
@@ -124,7 +162,7 @@ function handleSyncPushQueue_(user, body) {
       applied.push(uuid);
 
     } else if (kind === 'loan_repay') {
-      if (['owner', 'admin', 'cashier', 'officer'].indexOf(perm.role) === -1) continue;
+      if (!myPerms.can_collect) continue;
       var lnSh2 = ss.getSheetByName('Loans');
       var lRow = findRowByCol_(lnSh2, 0, p.loan_id);
       if (lRow) {
@@ -160,7 +198,7 @@ function handleSyncPushQueue_(user, body) {
       applied.push(uuid);
 
     } else if (kind === 'scheme_upsert') {
-      if (['owner', 'admin', 'cashier', 'officer'].indexOf(perm.role) === -1) continue;
+      if (!myPerms.can_collect) continue;
       var scSh = ss.getSheetByName('Schemes_And_Tan');
       scSh.appendRow([
         String(p.item_id || ('SC_' + now + '_' + i)), String(p.kind || 'dps'), String(p.title || ''),
@@ -171,16 +209,48 @@ function handleSyncPushQueue_(user, body) {
 
     } else if (kind === 'chat_send') {
       var ch = String(p.channel || 'general');
-      if (ch === 'announcements' && ['owner', 'admin'].indexOf(perm.role) === -1) continue;
-      if (ch === 'admin_room' && ['owner', 'admin', 'cashier'].indexOf(perm.role) === -1) continue;
+      if (ch === 'announcements' && !myPerms.can_post_notice) continue;
+      if (ch === 'admin_room' && ['owner', 'admin', 'cashier', 'auditor'].indexOf(perm.role) === -1 && !myPerms.can_view_audit) continue;
       var cSh = ss.getSheetByName('Chat_Messages');
+      if (cSh.getLastColumn() < 12 || String(cSh.getRange(1, 12).getValue()) !== 'meta_json') {
+        cSh.getRange(1, 12).setValue('meta_json');
+      }
       if (uuid && findRowByCol_(cSh, 1, uuid)) { applied.push(uuid); continue; }
+      var cMeta = {};
+      if (p.media_type && p.media_url) {
+        cMeta.media_type = String(p.media_type);
+        cMeta.media_url = String(p.media_url).slice(0, 44000);
+      }
+      if (p.dm_to_id) { cMeta.dm_to_id = String(p.dm_to_id); cMeta.dm_to_name = String(p.dm_to_name || ''); }
+      cMeta.reactions = {};
       cSh.appendRow([
         'MSG_' + now + '_' + i, uuid, ch, user.user_id, user.name,
         String(p.text || '').slice(0, 1200), String(p.reply_to || ''),
-        p.poll ? JSON.stringify(p.poll) : '', p.is_pinned ? 'yes' : 'no', now, now
+        p.poll ? JSON.stringify(p.poll) : '', p.is_pinned ? 'yes' : 'no', now, now, JSON.stringify(cMeta)
       ]);
-      updatePingCache_(somityId, ch === 'announcements' ? 'notice' : 'chat', user.name, String(p.text || 'নতুন বার্তা'));
+      var pingPreview = String(p.text || (cMeta.media_type === 'audio' ? '🎤 ভয়েস মেসেজ' : (cMeta.media_type === 'image' ? '📷 ছবি পাঠিয়েছেন' : 'নতুন বার্তা')));
+      updatePingCache_(somityId, ch === 'announcements' ? 'notice' : 'chat', user.name, pingPreview);
+      applied.push(uuid);
+
+    } else if (kind === 'chat_react') {
+      var cShR = ss.getSheetByName('Chat_Messages');
+      if (cShR.getLastColumn() < 12 || String(cShR.getRange(1, 12).getValue()) !== 'meta_json') {
+        cShR.getRange(1, 12).setValue('meta_json');
+      }
+      var rRow = findRowByCol_(cShR, 0, p.msg_id);
+      if (rRow) {
+        var rMeta = {};
+        try { rMeta = JSON.parse(String(rRow.values[11] || '{}')); } catch (e) {}
+        rMeta.reactions = rMeta.reactions || {};
+        var emo = String(p.emoji || '👍').slice(0, 8);
+        var arr = Array.isArray(rMeta.reactions[emo]) ? rMeta.reactions[emo] : [];
+        var eIdx = arr.indexOf(user.user_id);
+        if (eIdx === -1) arr.push(user.user_id);
+        else arr.splice(eIdx, 1);
+        if (arr.length) rMeta.reactions[emo] = arr;
+        else delete rMeta.reactions[emo];
+        cShR.getRange(rRow.rowIndex, 11, 1, 2).setValues([[now, JSON.stringify(rMeta)]]);
+      }
       applied.push(uuid);
 
     } else if (kind === 'chat_pin') {
@@ -223,9 +293,9 @@ function recalcAccountsSummary_(ss) {
     var amt = Number(rows[i][4] || 0);
     var acc = wallets.hasOwnProperty(String(rows[i][5])) ? String(rows[i][5]) : 'cash';
 
-    if (t === 'installment' || t === 'deposit' || t === 'fine' || t === 'office_income' || t === 'loan_repay') {
+    if (['installment', 'deposit', 'onetime_capital', 'fine', 'office_income', 'loan_repay', 'loan_taken', 'transfer_in', 'asset_return', 'invest_profit'].indexOf(t) !== -1) {
       wallets[acc] += amt;
-    } else if (t === 'withdraw' || t === 'office_expense' || t === 'loan_disburse') {
+    } else if (['withdraw', 'office_expense', 'loan_disburse', 'loan_taken_repay', 'transfer_out', 'asset_invest', 'invest_loss'].indexOf(t) !== -1) {
       wallets[acc] -= amt;
     }
   }
@@ -252,7 +322,12 @@ function sheetToObjects_(sheet, sinceTs, tsColName) {
     if (sinceTs > 0 && tsIdx !== -1 && Number(data[i][tsIdx] || 0) <= sinceTs) continue;
     var obj = {};
     for (var c = 0; c < headers.length; c++) {
-      obj[headers[c]] = data[i][c];
+      var hName = headers[c];
+      var cellVal = data[i][c];
+      if (hName === 'period') obj[hName] = normalizePeriod_(cellVal);
+      else if (hName === 'member_no') obj[hName] = padMemberNo_(cellVal);
+      else if (hName === 'phone') obj[hName] = normalizePhone_(cellVal);
+      else obj[hName] = cellVal;
     }
     out.push(obj);
   }

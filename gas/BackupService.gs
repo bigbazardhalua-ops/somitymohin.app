@@ -4,7 +4,9 @@
 
 var BACKUP_TABS_ = [
   'Meta_Settings', 'Policies', 'Policy_Acks', 'Members', 'Ledger',
-  'Loans', 'Accounts_Summary', 'Schemes_And_Tan', 'Chat_Messages', 'Audit_Log'
+  'Loans', 'Accounts_Summary', 'Schemes_And_Tan', 'Chat_Messages', 'Audit_Log',
+  'Payment_Channels', 'Payment_Requests', 'Bank_Requests',
+  'Bank_Accounts', 'Bank_Txns', 'Investments_And_Land', 'Governance_Records'
 ];
 
 function handleBackupCreate_(user, body) {
@@ -147,7 +149,7 @@ function convertClientStateToTabs_(st, user) {
     ],
     Policies: objListToRows(['version', 'rules_json', 'clauses_bn', 'updated_by', 'updated_at'], st.policies),
     Policy_Acks: objListToRows(['ack_id', 'member_id', 'user_id', 'policy_version', 'acked_at'], st.policy_acks),
-    Members: objListToRows(['member_id', 'user_id', 'phone', 'name', 'member_no', 'shares', 'role', 'status', 'area', 'nominee_json', 'photo_url', 'joined_at', 'updated_at'], st.members),
+    Members: objListToRows(['member_id', 'user_id', 'phone', 'name', 'member_no', 'shares', 'role', 'status', 'area', 'nominee_json', 'photo_url', 'joined_at', 'updated_at', 'perms_json', 'kyc_json', 'config_json'], st.members),
     Ledger: objListToRows(['tx_id', 'client_uuid', 'member_id', 'type', 'amount', 'account_type', 'period', 'is_advance', 'note', 'collected_by', 'is_voided', 'created_by', 'created_at', 'updated_at'], st.ledger),
     Loans: objListToRows(['loan_id', 'client_uuid', 'member_id', 'principal', 'profit_rate', 'emi_count', 'paid_amount', 'status', 'due_day', 'disbursed_at', 'updated_at'], st.loans),
     Schemes_And_Tan: objListToRows(['item_id', 'kind', 'title', 'member_id', 'amount', 'meta_json', 'status', 'created_at', 'updated_at'], st.schemes),
