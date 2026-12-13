@@ -81,11 +81,11 @@ public class ApkUpdateManager {
         if (html == null || html.isEmpty()) return null;
         try {
             String actionUrl = "https://drive.usercontent.google.com/download";
-            Matcher fm = Pattern.compile("<form[^>]+id=["']download-form["'][^>]+action=["']([^"']+)["']", Pattern.CASE_INSENSITIVE).matcher(html);
+            Matcher fm = Pattern.compile("<form[^>]+id=[\"']download-form[\"'][^>]+action=[\"']([^\"']+)[\"']", Pattern.CASE_INSENSITIVE).matcher(html);
             if (fm.find()) {
                 actionUrl = fm.group(1).replace("&amp;", "&");
             } else {
-                Matcher fm2 = Pattern.compile("<form[^>]+action=["']([^"']*download[^"']*)["']", Pattern.CASE_INSENSITIVE).matcher(html);
+                Matcher fm2 = Pattern.compile("<form[^>]+action=[\"']([^\"']*download[^\"']*)[\"']", Pattern.CASE_INSENSITIVE).matcher(html);
                 if (fm2.find()) actionUrl = fm2.group(1).replace("&amp;", "&");
             }
             if (actionUrl.startsWith("/")) {
@@ -93,12 +93,12 @@ public class ApkUpdateManager {
             }
 
             StringBuilder query = new StringBuilder();
-            Matcher im = Pattern.compile("<input[^>]+type=["']hidden["'][^>]*>", Pattern.CASE_INSENSITIVE).matcher(html);
+            Matcher im = Pattern.compile("<input[^>]+type=[\"']hidden[\"'][^>]*>", Pattern.CASE_INSENSITIVE).matcher(html);
             int foundFields = 0;
             while (im.find()) {
                 String tag = im.group(0);
-                Matcher nm = Pattern.compile("name=["']([^"']+)["']", Pattern.CASE_INSENSITIVE).matcher(tag);
-                Matcher vm = Pattern.compile("value=["']([^"']*)["']", Pattern.CASE_INSENSITIVE).matcher(tag);
+                Matcher nm = Pattern.compile("name=[\"']([^\"']+)[\"']", Pattern.CASE_INSENSITIVE).matcher(tag);
+                Matcher vm = Pattern.compile("value=[\"']([^\"']*)[\"']", Pattern.CASE_INSENSITIVE).matcher(tag);
                 if (nm.find() && vm.find()) {
                     if (query.length() > 0) query.append("&");
                     query.append(URLEncoder.encode(nm.group(1), "UTF-8"))
@@ -110,7 +110,7 @@ public class ApkUpdateManager {
             if (foundFields > 0) {
                 return actionUrl + (actionUrl.contains("?") ? "&" : "?") + query.toString();
             }
-            Matcher am = Pattern.compile("href=["']([^"']*confirm=[^"']+)["']", Pattern.CASE_INSENSITIVE).matcher(html);
+            Matcher am = Pattern.compile("href=[\"']([^\"']*confirm=[^\"']+)[\"']", Pattern.CASE_INSENSITIVE).matcher(html);
             if (am.find()) {
                 String href = am.group(1).replace("&amp;", "&");
                 if (href.startsWith("/")) href = "https://drive.google.com" + href;

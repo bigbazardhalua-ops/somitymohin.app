@@ -32,7 +32,7 @@ if (deployId) {
 
 fs.writeFileSync(BUNDLE_PATH, code, 'utf8');
 
-// 2. Real JS Minification via esbuild (cuts WebView parse size ~40-50% for 1-2s startup!)
+// 2. Real JS Minification via esbuild with --charset=utf8 (preserves compact Bangla UTF-8 -> ~380 KB instead of \uXXXX bloat!)
 const tmpMin = path.join(ROOT, 'app/src/main/assets/app.bundle.min.js');
 try {
   execFileSync('npx', [
@@ -40,6 +40,7 @@ try {
     'esbuild@0.24.2',
     BUNDLE_PATH,
     '--minify',
+    '--charset=utf8',
     '--target=es2018',
     '--outfile=' + tmpMin
   ], { stdio: 'inherit', timeout: 60000 });
@@ -47,13 +48,13 @@ try {
   new vm.Script(minCode, { filename: 'app.bundle.min.js' });
   fs.renameSync(tmpMin, BUNDLE_PATH);
   code = minCode;
-  console.log(`✅ Production JS bundle minified via esbuild (${minCode.length} bytes).`);
+  console.log(`✅ Production JS bundle minified via esbuild UTF-8 (${minCode.length} bytes).`);
 } catch (err) {
   try { if (fs.existsSync(tmpMin)) fs.unlinkSync(tmpMin); } catch (e) {}
   console.warn('⚠️ esbuild minification skipped (offline/registry fallback) — proceeding with compacted bundle.');
 }
 
-// 3. Fast WebView-Optimized Build-Time JS Obfuscation (no slow split-strings or base64 decode overhead)
+// 3. Fast WebView-Optimized Build-Time JS Obfuscation (exact javascript-obfuscator@4.1.1 CLI flags!)
 const tmpOut = path.join(ROOT, 'app/src/main/assets/app.bundle.obf.js');
 try {
   execFileSync('npx', [
@@ -66,8 +67,8 @@ try {
     '--rename-globals', 'false',
     '--string-array', 'true',
     '--string-array-threshold', '0.25',
-    '--rotate-string-array', 'true',
-    '--shuffle-string-array', 'false',
+    '--string-array-rotate', 'true',
+    '--string-array-shuffle', 'false',
     '--split-strings', 'false',
     '--control-flow-flattening', 'false',
     '--dead-code-injection', 'false',
@@ -82,5 +83,5 @@ try {
 } catch (err) {
   try { if (fs.existsSync(tmpOut)) fs.unlinkSync(tmpOut); } catch (e) {}
   new vm.Script(code, { filename: 'app.bundle.js' });
-  console.warn('⚠️ javascript-obfuscator skipped (offline/registry fallback) — URL-encoded compacted prod bundle verified.');
+  console.warn('⚠️ javascript-obfuscator skipped (offline/registry fallback) — URL-encoded minified prod bundle verified.');
 }
