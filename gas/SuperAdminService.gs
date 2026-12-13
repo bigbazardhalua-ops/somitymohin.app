@@ -124,6 +124,9 @@ function handleAppAdminOverview_(user) {
   var pendingRst = restores.filter(function(r) { return r.status === 'pending'; }).length;
   var quotas = listAllQuotaRequests_(master);
   var pendingQta = quotas.filter(function(q) { return q.status === 'pending'; }).length;
+  var phoneReqs = listAllPhoneChangeRequests_(master);
+  var pendingPh = phoneReqs.filter(function(p) { return p.status === 'pending'; }).length;
+  var crashLogs = listRecentCrashLogs_(master, 25);
 
   var payload = {
     ok: true,
@@ -136,13 +139,17 @@ function handleAppAdminOverview_(user) {
       suspended_somities: suspendedCount,
       pending_handovers: pendingHo,
       pending_restores: pendingRst,
-      pending_quotas: pendingQta
+      pending_quotas: pendingQta,
+      pending_phone_changes: pendingPh,
+      crash_logs_count: crashLogs.length
     },
     app_config: ensureGlobalAppConfig_(master),
     somities: somities,
     handover_requests: handovers,
     restore_requests: restores,
-    quota_requests: quotas
+    quota_requests: quotas,
+    phone_change_requests: phoneReqs,
+    crash_logs: crashLogs
   };
   try {
     var jsonStr = JSON.stringify(payload);
@@ -204,31 +211,52 @@ function handleAppAdminSetSomityStatus_(user, body) {
   return { ok: true, somity_id: somityId, status: nextStatus, message: 'সমিতির স্ট্যাটাস আপডেট হয়েছে (' + nextStatus + ')' };
 }
 
-function handleAppAdminSheetFixer_(user) {
+function handleAppAdminSheetFixer_(user, body) {
   var gate = requireAppAdmin_(user);
   if (!gate.ok) return gate;
 
+  var t0 = Date.now();
+  var offset = Math.max(0, Number((body && body.offset) || 0));
+  var limit = Math.max(1, Math.min(25, Number((body && body.limit) || 10)));
   var master = getMasterSS_();
-  ensureGlobalAppConfig_(master);
 
   var fixedSomities = 0;
   var fixedLedgerCells = 0;
   var fixedMemberCells = 0;
+  var pruneRes = { pruned: 0, bytes: 0 };
 
-  var uSh = master.getSheetByName('Users');
-  if (uSh && uSh.getLastRow() >= 2) {
-    var uVals = uSh.getRange(2, 2, uSh.getLastRow() - 1, 1).getValues();
-    uSh.getRange(2, 2, uVals.length, 1).setNumberFormat('@');
-    var fixedPhones = uVals.map(function(r) { return [normalizePhone_(r[0])]; });
-    uSh.getRange(2, 2, fixedPhones.length, 1).setValues(fixedPhones);
+  // Run master-level migrations & ScriptProperties cleanup only on the first batch (offset === 0)
+  if (offset === 0) {
+    ensureGlobalAppConfig_(master);
+    ensureMemberInvitesSheet_(master);
+    ensureCrashLogsSheet_(master);
+    ensurePhoneChangeReqSheet_(master);
+    var uSh = master.getSheetByName('Users');
+    if (uSh) ensureUsersMustChangePinCol_(uSh);
+    if (uSh && uSh.getLastRow() >= 2) {
+      var uVals = uSh.getRange(2, 2, uSh.getLastRow() - 1, 1).getValues();
+      uSh.getRange(2, 2, uVals.length, 1).setNumberFormat('@');
+      var fixedPhones = uVals.map(function(r) { return [normalizePhone_(r[0])]; });
+      uSh.getRange(2, 2, fixedPhones.length, 1).setValues(fixedPhones);
+    }
+    pruneRes = pruneStalePingProperties_(true);
   }
 
   var sRows = master.getSheetByName('Somities').getDataRange().getValues();
-  for (var i = 1; i < sRows.length; i++) {
+  var totalSomities = Math.max(0, sRows.length - 1);
+  var startIdx = 1 + offset;
+  var endIdx = Math.min(sRows.length, startIdx + limit);
+  var processed = 0;
+
+  for (var i = startIdx; i < endIdx; i++) {
+    // Hard 210s time guard -> NEVER hits GAS 6-minute execution timeout even on 200+ somities!
+    if (Date.now() - t0 > 210000) break;
+    processed++;
     var sheetId = String(sRows[i][3] || '');
     if (!sheetId) continue;
     try {
       var ss = SpreadsheetApp.openById(sheetId);
+      ensureFinanceGovTabs_(ss);
 
       var mSh = ss.getSheetByName('Members');
       if (mSh && mSh.getLastRow() >= 1) {
@@ -264,12 +292,24 @@ function handleAppAdminSheetFixer_(user) {
     } catch (e) {}
   }
 
+  var nextOffset = offset + processed;
+  var hasMore = nextOffset < totalSomities;
+  if (!hasMore) clearAdminOverviewCache_();
+
   return {
     ok: true,
+    offset: offset,
+    next_offset: nextOffset,
+    total_somities: totalSomities,
+    has_more: hasMore,
+    pruned_ping_keys: pruneRes.pruned,
+    ping_storage_kb: Math.round((pruneRes.bytes || 0) / 1024),
     fixed_somities: fixedSomities,
     fixed_ledger_periods: fixedLedgerCells,
     fixed_member_nos: fixedMemberCells,
-    message: 'শিট ফিক্সার সম্পন্ন: ' + fixedSomities + 'টি সমিতির শিট যাচাই ও ফরম্যাট ঠিক করা হয়েছে ✓'
+    message: hasMore
+      ? ('ব্যাচ সম্পন্ন (' + nextOffset + '/' + totalSomities + 'টি সমিতি)...')
+      : ('শিট ফিক্সার সম্পন্ন: ' + totalSomities + 'টি সমিতির শিট যাচাই ও ফরম্যাট ঠিক করা হয়েছে ✓')
   };
 }
 
@@ -402,4 +442,87 @@ function handleCiPublishApk_(body) {
     file_name: fileName,
     message: 'v' + rawVer + ' APK ড্রাইভে পাবলিশ ও ইন-অ্যাপ আপডেট সক্রিয় হয়েছে ✓'
   };
+}
+
+/* ==================== REMOTE CRASH & ERROR LOGGING (v2.0.7) ==================== */
+
+function ensureCrashLogsSheet_(master) {
+  var sh = master.getSheetByName('Crash_Logs');
+  if (!sh) {
+    sh = master.insertSheet('Crash_Logs');
+    sh.appendRow(['log_id', 'ts', 'user_id', 'app_version', 'source', 'message', 'stack']);
+    sh.setFrozenRows(1);
+  }
+  return sh;
+}
+
+function listRecentCrashLogs_(master, limit) {
+  var sh = ensureCrashLogsSheet_(master);
+  var rows = sh.getDataRange().getValues();
+  var out = [];
+  var maxN = Math.max(1, Number(limit || 25));
+  for (var i = rows.length - 1; i >= 1 && out.length < maxN; i--) {
+    out.push({
+      log_id: String(rows[i][0] || ''),
+      ts: Number(rows[i][1] || 0),
+      user_id: String(rows[i][2] || ''),
+      app_version: String(rows[i][3] || ''),
+      source: String(rows[i][4] || 'runtime'),
+      message: String(rows[i][5] || ''),
+      stack: String(rows[i][6] || '')
+    });
+  }
+  return out;
+}
+
+function handleClientErrorReport_(user, body) {
+  var cache = CacheService.getScriptCache();
+  var rKey = 'err_rl_' + user.user_id;
+  var sent = Number(cache.get(rKey) || 0);
+  if (sent >= 15) return { ok: false, error: 'অতিরিক্ত রিপোর্ট সীমা পূর্ণ হয়েছে, পরে চেষ্টা করুন' };
+  cache.put(rKey, String(sent + 1), 3600);
+
+  var items = Array.isArray(body.logs) ? body.logs.slice(0, 10) : [{
+    source: body.source || 'runtime',
+    message: body.message || 'Unknown error',
+    stack: body.stack || '',
+    ts: Date.now()
+  }];
+  var master = getMasterSS_();
+  var sh = ensureCrashLogsSheet_(master);
+  var appVer = String(body.app_version || FS_VERSION_).slice(0, 20);
+  var added = 0;
+  items.forEach(function(it) {
+    if (!it || !it.message) return;
+    // Zero-PII sanitization: strip 11-digit BD phone numbers from error traces
+    var safeMsg = String(it.message || '').replace(/01[3-9]\d{8}/g, '[PHONE]').slice(0, 260);
+    var safeStack = String(it.stack || '').replace(/01[3-9]\d{8}/g, '[PHONE]').slice(0, 360);
+    sh.appendRow([
+      'CL_' + Date.now() + '_' + added,
+      Number(it.ts || Date.now()),
+      user.user_id,
+      appVer,
+      String(it.source || 'runtime').slice(0, 50),
+      safeMsg,
+      safeStack
+    ]);
+    added++;
+  });
+  if (sh.getLastRow() > 501) {
+    sh.deleteRows(2, sh.getLastRow() - 501);
+  }
+  clearAdminOverviewCache_();
+  return { ok: true, saved: added, message: added + 'টি এরর লগ সার্ভারে পাঠানো হয়েছে ✓' };
+}
+
+function handleAdminClearCrashLogs_(user) {
+  var gate = requireAppAdmin_(user);
+  if (!gate.ok) return gate;
+  var master = getMasterSS_();
+  var sh = ensureCrashLogsSheet_(master);
+  if (sh.getLastRow() > 1) {
+    sh.deleteRows(2, sh.getLastRow() - 1);
+  }
+  clearAdminOverviewCache_();
+  return { ok: true, message: 'সব ক্র্যাশ লগ পরিষ্কার করা হয়েছে ✓' };
 }

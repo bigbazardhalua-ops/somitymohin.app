@@ -104,12 +104,12 @@ const handoffMd = `# AI HANDOFF — Friends Somity (\`com.somitymohin.app\`)
 
 ## 1. Snapshot & Stack
 - **App:** ফ্রেন্ডস সমবায় সমিতি (\`com.somitymohin.app\`) — **v${verName}** (\`versionCode ${verCode}\`)
-- **Frontend:** Android WebView (\`https://appassets.androidplatform.net/assets/index.html\`), Vanilla modular JS (\`web-src/\`), IndexedDB-backed \`TenantStore\`, Hybrid Smart Auto-Routing + 5-Tap Hidden Logo Shortcut + Admin/Member View Toggle, Smart Back Button navigation (\`OnBackPressedCallback\` -> \`FS.App.handleBackPress\`), Neo-Glass CSS, offline Bangla fonts/charts/icons/XLSX.
+- **Frontend:** Android WebView (\`https://appassets.androidplatform.net/assets/index.html\`), Vanilla modular JS (\`web-src/\`), IndexedDB-backed \`TenantStore\`, Hybrid Smart Auto-Routing + Admin/Member View Toggle, Smart Back Button navigation (\`OnBackPressedCallback\` -> \`FS.App.handleBackPress\`), Neo-Glass CSS, offline Bangla fonts/charts/icons/XLSX.
 - **Backend:** Multi-tenant sharded Google Apps Script (\`gas/*.gs\`, ${gasFiles.length} files, ${gasFnCount} functions) + Google Sheets (${sheetTabs.length} tabs per Somity) + Google Drive 8-slot smart backups + 1-Somity Default Quota (\`Somity_Quota_Requests\`) + Server-side Member Privacy-Transparency Filter (\`loan_summary\`, \`public_period_stats\`, anonymized \`__OTHER_MEMBER__\` ledger rows).
 - **Production Bundle:** \`app/src/main/assets/app.bundle.js\` (${Math.round(bundleBytes / 1024)} KB, \`local-simulator.js\` stripped in \`--prod\`, obfuscated at CI build time).
 
 ## 2. Role Hierarchy & Hybrid Panel Architecture
-1. **Clean Unified Login:** Single phone + PIN login screen with zero visible Admin icons; rapid 5-tap on the login logo opens the hidden Admin/Server shortcut modal.
+1. **Clean Unified Login:** Single clean phone + PIN login screen (zero visible Admin icons, 5-tap shortcut removed); Admin-created accounts enforce zero-bypass mandatory first-login PIN change.
 2. **App Super Admin (Server-side configured in \`gas/Code.gs\`):** Auto-routes directly into App Control Center after login; manages feature flags, somity approvals, somity creation quota approvals (\`কোটা\`), handover approvals, backup restore approvals, 1-click sheet fixer, APK updates.
 3. **Somity Owner & Delegated Staff:** Inside a somity, use the top **\`অ্যাডমিন প্যানেল\` ↔ \`আমার সদস্য ভিউ\`** switch (\`FS.getWorkspaceView()\`/\`FS.setWorkspaceView()\`) to separate administration from personal member view across Home, Ledger, Chat, and Members tabs.
 4. **Auditor:** Strict 100% Read-Only (audit logs, fraud scan, 5-point checks, reports).

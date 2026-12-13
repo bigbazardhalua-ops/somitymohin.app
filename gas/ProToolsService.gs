@@ -81,7 +81,7 @@ function handleLedgerEditSafe_(user, body) {
     next: { amount: newAmt, account: newAcc, period: newPeriod, voided: setVoid },
     reason: String(body.reason || 'অ্যাডমিন সংশোধন')
   });
-  try { rebuildHumanSheets_(ctx.ss, somityId); } catch (e) {}
+  markHumanSheetsDirty_(somityId);
 
   return { ok: true, wallets: simWallets, message: 'এন্ট্রি নিরাপদে সংশোধন ও ব্যালেন্স যাচাই সম্পন্ন ✓' };
 }

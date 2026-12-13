@@ -10,6 +10,7 @@
 -keep class com.somitymohin.app.BuildConfig { *; }
 -keep class com.somitymohin.app.BootSyncWorker { *; }
 -keep class com.somitymohin.app.VoiceNotifier { *; }
+-keep class com.somitymohin.app.ApkUpdateManager { *; }
 -keep class com.somitymohin.app.AlarmReceiver { *; }
 -keep class com.somitymohin.app.BootReceiver { *; }
 -keep class com.somitymohin.app.SomityGlassWidgetProvider { *; }

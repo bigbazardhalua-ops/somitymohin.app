@@ -350,12 +350,7 @@
               '<option value="loan_repay">ঋণের কিস্তি</option>' +
             '</select></div>' +
           '<div><label class="field-lbl">মাধ্যম</label>' +
-            '<select id="sp-method" class="neo-select">' +
-              '<option value="bkash">বিকাশ (bKash)</option>' +
-              '<option value="nagad">নগদ (Nagad)</option>' +
-              '<option value="bank">ব্যাংক (Bank)</option>' +
-              '<option value="cash">নগদ হাতে (Cash)</option>' +
-            '</select></div>' +
+            '<select id="sp-method" class="neo-select">' + FS.UI.walletOptionsHtml('bkash', ['bkash', 'nagad', 'bank', 'cash']) + '</select></div>' +
         '</div>' +
         '<label class="field-lbl">টাকার পরিমাণ (৳)</label>' +
         '<input id="sp-amt" type="number" class="neo-input" value="' + defAmt + '" />' +

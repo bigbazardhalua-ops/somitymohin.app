@@ -4,11 +4,15 @@
   var activeSub = 'tx';
   var txViewMode = 'history'; // 'history' | 'matrix'
   var walletFilter = 'all';
+  var txSearchQuery = '';
+  var txYearFilter = 'all';
+  var txPageLimit = 80;
   var selectedPeriod = FS.curPeriod();
-  var selectedCalDay = null;
 
   FS.Ledger = {
     setSubTab: function(sub) { activeSub = sub || 'tx'; },
+    getSelectedPeriod: function() { return selectedPeriod; },
+    setSelectedPeriod: function(p) { selectedPeriod = p || FS.curPeriod(); },
 
     render: function(container, state) {
       // Clean 2-Tab Personal View for Regular Members OR Admins in 'আমার সদস্য ভিউ'
@@ -40,8 +44,8 @@
           };
         });
         var mSlot = document.getElementById('ledger-slot');
-        if (activeSub === 'my_loans') renderMemberOwnLoans(mSlot, state);
-        else renderMemberOwnPassbook(mSlot, state);
+        if (activeSub === 'my_loans') FS._LedgerLoans.renderMemberOwnLoans(mSlot, state);
+        else FS._LedgerSchemes.renderMemberOwnPassbook(mSlot, state);
         return;
       }
 
@@ -86,14 +90,14 @@
 
       var slot = document.getElementById('ledger-slot');
       if (activeSub === 'tx') renderTransactionsAndMatrix(slot, state, isStaff, isAdmin);
-      else if (activeSub === 'loans') renderLoans(slot, state, isStaff, isCashierPlus);
+      else if (activeSub === 'loans') FS._LedgerLoans.renderLoans(slot, state, isStaff, isCashierPlus);
       else if (activeSub === 'bankinvest' && FS.BankInvest) FS.BankInvest.render(slot, state);
       else if (activeSub === 'gov' && FS.Governance) FS.Governance.render(slot, state);
-      else if (activeSub === 'calendar') renderCalendarAndReports(slot, state);
-      else if (activeSub === 'tan') renderTanSomity(slot, state, isAdmin);
-      else if (activeSub === 'dpsfdr') renderDpsFdr(slot, state, isStaff);
-      else if (activeSub === 'officer') renderOfficerHandover(slot, state, isStaff);
-      else renderDividendAndAudit(slot, state, isAdmin);
+      else if (activeSub === 'calendar') FS._LedgerSchemes.renderCalendarAndReports(slot, state);
+      else if (activeSub === 'tan') FS._LedgerSchemes.renderTanSomity(slot, state, isAdmin);
+      else if (activeSub === 'dpsfdr') FS._LedgerSchemes.renderDpsFdr(slot, state, isStaff);
+      else if (activeSub === 'officer') FS._LedgerSchemes.renderOfficerHandover(slot, state, isStaff);
+      else FS._LedgerSchemes.renderDividendAndAudit(slot, state, isAdmin);
     },
 
     openBulkCollectModal: function(state, prePeriod) {
@@ -106,7 +110,7 @@
       FS.UI.openModal('বাল্ক কিস্তি আদায় (মিটিং কালেকশন)',
         '<div class="grid-2">' +
           '<div><label class="field-lbl">আদায়ের মাস</label><input id="bkc-per" type="month" class="neo-input" value="' + FS.esc(per) + '" /></div>' +
-          '<div><label class="field-lbl">ওয়ালেট মাধ্যম</label><select id="bkc-acc" class="neo-select"><option value="cash">নগদ (Cash)</option><option value="bkash">বিকাশ</option><option value="nagad">নগদ অ্যাপ</option><option value="bank">ব্যাংক</option></select></div>' +
+          '<div><label class="field-lbl">ওয়ালেট মাধ্যম</label><select id="bkc-acc" class="neo-select">' + FS.UI.walletOptionsHtml('cash') + '</select></div>' +
         '</div>' +
         '<div class="row-between" style="margin:10px 0 6px;">' +
           '<label class="row-gap" style="cursor:pointer;font-weight:700;font-size:12.5px;"><input type="checkbox" id="bkc-all" checked /> <span>বকেয়া সবাইকে সিলেক্ট করুন</span></label>' +
@@ -238,12 +242,7 @@
         '<div class="grid-2">' +
           '<div><label class="field-lbl">টাকার পরিমাণ (৳)</label><input id="tx-amt" type="number" class="neo-input" value="' + defAmt + '" /></div>' +
           '<div><label class="field-lbl">মাধ্যম (ওয়ালেট)</label>' +
-            '<select id="tx-acc" class="neo-select">' +
-              '<option value="cash">নগদ (Cash)</option>' +
-              '<option value="bkash">বিকাশ (bKash)</option>' +
-              '<option value="nagad">নগদ অ্যাপ (Nagad)</option>' +
-              '<option value="bank">ব্যাংক (Bank)</option>' +
-            '</select></div>' +
+            '<select id="tx-acc" class="neo-select">' + FS.UI.walletOptionsHtml('cash') + '</select></div>' +
         '</div>' +
         '<div class="grid-2">' +
           '<div><label class="field-lbl">মাস / পিরিয়ড (YYYY-MM)</label><input id="tx-period" class="neo-input" value="' + FS.esc(selectedPeriod || FS.curPeriod()) + '" /></div>' +
@@ -363,19 +362,47 @@
           }).join('') +
         '</div>';
     } else {
-      var list = (state.ledger || []).slice().sort(function(a, b) { return Number(b.created_at) - Number(a.created_at); });
-      if (walletFilter !== 'all') {
-        list = list.filter(function(t) { return t.account_type === walletFilter; });
-      }
+      var allSorted = (state.ledger || []).slice().sort(function(a, b) { return Number(b.created_at) - Number(a.created_at); });
+      var availYears = [];
+      allSorted.forEach(function(t) {
+        var y = FS.normalizePeriod(t.period || '').slice(0, 4);
+        if (y && y.length === 4 && availYears.indexOf(y) === -1) availYears.push(y);
+      });
+      availYears.sort().reverse();
+      if (txYearFilter !== 'all' && availYears.indexOf(txYearFilter) === -1) txYearFilter = 'all';
+
+      var qTx = txSearchQuery.trim().toLowerCase();
+      var list = allSorted.filter(function(t) {
+        if (walletFilter !== 'all' && t.account_type !== walletFilter) return false;
+        if (txYearFilter !== 'all' && FS.normalizePeriod(t.period || '').slice(0, 4) !== txYearFilter) return false;
+        if (!qTx) return true;
+        var tm = memMap[t.member_id];
+        var mName = tm ? String(tm.name || '').toLowerCase() : 'সমিতি অফিস';
+        var mNo = tm ? String(tm.member_no || '') : '';
+        var tLbl = String(FS.TX_TYPE_LABELS[t.type] || t.type || '').toLowerCase();
+        return mName.indexOf(qTx) !== -1 || mNo.indexOf(qTx) !== -1 || tLbl.indexOf(qTx) !== -1 ||
+               String(t.note || '').toLowerCase().indexOf(qTx) !== -1 || String(t.period || '').indexOf(qTx) !== -1;
+      });
+      var visibleTx = list.slice(0, txPageLimit);
+
       html +=
+        '<div class="row-gap" style="margin-bottom:8px;flex-wrap:nowrap;">' +
+          '<input id="tx-search" class="neo-input" value="' + FS.esc(txSearchQuery) + '" placeholder="সদস্য, নোট, খাত বা মাস খুঁজুন..." style="flex:1;" />' +
+          (availYears.length > 0
+            ? '<select id="tx-year-filter" class="neo-select" style="width:104px;padding:9px 8px;font-size:12px;">' +
+                '<option value="all">সব বছর</option>' +
+                availYears.map(function(y) { return '<option value="' + FS.esc(y) + '" ' + (txYearFilter === y ? 'selected' : '') + '>' + FS.toBn(y) + '</option>'; }).join('') +
+              '</select>'
+            : '') +
+        '</div>' +
         '<div class="chip-bar">' +
           [['all', 'সব মাধ্যম'], ['cash', 'নগদ'], ['bkash', 'বিকাশ'], ['nagad', 'নগদ অ্যাপ'], ['bank', 'ব্যাংক']].map(function(w) {
             return '<button class="chip-btn ' + (walletFilter === w[0] ? 'active' : '') + '" data-wf="' + w[0] + '">' + w[1] + '</button>';
           }).join('') +
         '</div>' +
         (list.length === 0
-          ? '<div class="glass-card muted-center">এই ফিল্টারে এখনো কোনো লেনদেন এন্ট্রি হয়নি।</div>'
-          : list.slice(0, 80).map(function(tx) {
+          ? '<div class="glass-card muted-center">এই ফিল্টারে কোনো লেনদেন পাওয়া যায়নি।</div>'
+          : visibleTx.map(function(tx) {
               var m = memMap[tx.member_id];
               var isVoid = String(tx.is_voided) === 'yes';
               var isOut = ['withdraw', 'office_expense', 'loan_disburse'].indexOf(tx.type) !== -1;
@@ -398,7 +425,9 @@
                   '</div>' +
                 '</div>' +
               '</div>';
-            }).join('')
+            }).join('') + (list.length > visibleTx.length
+              ? '<button id="btn-tx-more" class="btn btn-sm btn-blue" style="width:100%;margin-top:6px;">আরও লেনদেন দেখুন (বাকি ' + FS.toBn(list.length - visibleTx.length) + 'টি)</button>'
+              : '')
         );
     }
 
@@ -408,8 +437,32 @@
       b.onclick = function() { txViewMode = b.getAttribute('data-txm'); renderTransactionsAndMatrix(slot, state, isStaff, isAdmin); };
     });
     slot.querySelectorAll('[data-wf]').forEach(function(b) {
-      b.onclick = function() { walletFilter = b.getAttribute('data-wf'); renderTransactionsAndMatrix(slot, state, isStaff, isAdmin); };
+      b.onclick = function() { walletFilter = b.getAttribute('data-wf'); txPageLimit = 80; renderTransactionsAndMatrix(slot, state, isStaff, isAdmin); };
     });
+    if (document.getElementById('tx-search')) {
+      var txS = document.getElementById('tx-search');
+      txS.oninput = function(e) {
+        txSearchQuery = e.target.value;
+        txPageLimit = 80;
+        var pos = txS.selectionStart || txSearchQuery.length;
+        renderTransactionsAndMatrix(slot, state, isStaff, isAdmin);
+        var nextS = document.getElementById('tx-search');
+        if (nextS) { nextS.focus(); try { nextS.setSelectionRange(pos, pos); } catch (er) {} }
+      };
+    }
+    if (document.getElementById('tx-year-filter')) {
+      document.getElementById('tx-year-filter').onchange = function(e) {
+        txYearFilter = e.target.value || 'all';
+        txPageLimit = 80;
+        renderTransactionsAndMatrix(slot, state, isStaff, isAdmin);
+      };
+    }
+    if (document.getElementById('btn-tx-more')) {
+      document.getElementById('btn-tx-more').onclick = function() {
+        txPageLimit += 80;
+        renderTransactionsAndMatrix(slot, state, isStaff, isAdmin);
+      };
+    }
     if (document.getElementById('mat-period')) {
       document.getElementById('mat-period').onchange = function(e) {
         selectedPeriod = e.target.value || FS.curPeriod();
@@ -445,648 +498,5 @@
         );
       };
     });
-  }
-
-  /* ==================== 2. TWO-WAY LOANS (GIVEN & TAKEN), GUARANTORS & EMI CHECKLIST ==================== */
-  function renderLoans(slot, state, isStaff, isCashierPlus) {
-    var calc = FS.LedgerCalc.compute(state);
-    var memMap = {};
-    (state.members || []).forEach(function(m) { memMap[m.member_id] = m; });
-    var loans = (state.loans || []).slice().sort(function(a, b) { return Number(b.disbursed_at) - Number(a.disbursed_at); });
-
-    slot.innerHTML =
-      '<div class="neo-card" style="padding:13px;">' +
-        '<div class="row-between" style="margin-bottom:8px;">' +
-          '<strong>দ্বিমুখী ঋণ ও হাওলাত (' + FS.toBn(loans.length) + ')</strong>' +
-          (isCashierPlus ? '<div class="row-gap" style="gap:6px;"><button id="btn-new-loan-out" class="btn btn-sm btn-coral">+ ঋণ প্রদান</button><button id="btn-new-loan-in" class="btn btn-sm btn-gold">+ ঋণ গ্রহণ</button></div>' : '') +
-        '</div>' +
-        '<div class="grid-2">' +
-          '<div class="neo-inset" style="padding:9px;"><div class="muted">সমিতির পাওনা (Given)</div><strong style="color:var(--accent-blue);">' + FS.taka(calc.totalLoansReceivable) + '</strong></div>' +
-          '<div class="neo-inset" style="padding:9px;"><div class="muted">সমিতির দেনা (Taken)</div><strong style="color:var(--accent);">' + FS.taka(calc.totalLoansPayable) + '</strong></div>' +
-        '</div>' +
-      '</div>' +
-      (loans.length === 0
-        ? '<div class="glass-card muted-center">এখনো কোনো ঋণ বা হাওলাত রেকর্ড হয়নি।</div>'
-        : loans.map(function(ln) {
-            var lm = {}; try { lm = JSON.parse(ln.meta_json || '{}'); } catch (e) {}
-            var isTaken = lm.direction === 'taken';
-            var m = memMap[ln.member_id];
-            var displayName = m ? m.name : (lm.party_name || ln.member_id || 'বহিরাগত');
-            var totalDue = Math.round(Number(ln.principal || 0) * (1 + Number(ln.profit_rate || 0) / 100));
-            var emiCount = Math.max(1, Number(ln.emi_count || 1));
-            var emi = Math.round(totalDue / emiCount);
-            var paid = Math.round(Number(ln.paid_amount || 0));
-            var rem = Math.max(0, totalDue - paid);
-            var pct = totalDue > 0 ? Math.min(100, Math.round((paid / totalDue) * 100)) : 0;
-
-            var gIds = Array.isArray(lm.guarantors) ? lm.guarantors : [];
-            var gHtml = '';
-            if (!isTaken && gIds.length) {
-              var gNames = gIds.map(function(gid) { return memMap[gid] ? memMap[gid].name : gid; });
-              var gCover = gIds.reduce(function(acc, gid) { return acc + (calc.memberPrincipal[gid] || 0); }, 0);
-              var isRisk = gCover < rem;
-              gHtml = '<div class="guarantor-box ' + (isRisk ? 'risk' : '') + '">জামিনদার: <strong>' + FS.esc(gNames.join(', ')) + '</strong> • সঞ্চয় কভারেজ: <strong>' + FS.taka(gCover) + '</strong> ' + (isRisk ? '(ঝুঁকি: বকেয়ার চেয়ে কম)' : '(সুরক্ষিত ✓)') + '</div>';
-            }
-
-            var marks = Array.isArray(lm.emi_marks) ? lm.emi_marks : [];
-            var emiHtml = '';
-            if (emiCount > 1 && emiCount <= 24) {
-              var pills = '';
-              for (var ei = 1; ei <= emiCount; ei++) {
-                var isP = marks.indexOf(ei) !== -1 || (paid >= ei * emi);
-                pills += '<button type="button" class="emi-pill ' + (isP ? 'paid' : '') + '" data-emi-repay="' + FS.esc(ln.loan_id) + '" data-emi-idx="' + ei + '" data-emi-amt="' + Math.min(emi, rem) + '">' + (isP ? '✓ ' : '') + FS.toBn(ei) + '</button>';
-              }
-              emiHtml = '<div class="emi-grid">' + pills + '</div>';
-            }
-
-            return '<div class="neo-card" style="border-left:4px solid ' + (isTaken ? '#DC2626' : '#3B82F6') + ';">' +
-              '<div class="row-between">' +
-                '<div><strong>' + FS.esc(displayName) + '</strong> <span class="badge ' + (isTaken ? 'badge-coral' : 'badge-blue') + '">' + (isTaken ? 'সমিতির দেনা' : 'সমিতির পাওনা') + '</span></div>' +
-                '<span class="badge ' + (ln.status === 'closed' ? 'badge-green' : 'badge-coral') + '">' + (ln.status === 'closed' ? 'পরিশোধিত ✓' : 'চলমান') + '</span>' +
-              '</div>' +
-              '<div class="muted" style="margin:5px 0 6px;">আসল: ' + FS.taka(ln.principal) + ' • হার: ' + FS.toBn(ln.profit_rate) + '% • মোট: ' + FS.taka(totalDue) + ' • কিস্তি: <strong>' + FS.taka(emi) + '</strong></div>' +
-              (lm.principal_paid || lm.interest_paid ? '<div class="muted" style="margin-bottom:6px;">আসল পরিশোধ: ' + FS.taka(lm.principal_paid || 0) + ' • সুদ/চার্জ: ' + FS.taka(lm.interest_paid || 0) + '</div>' : '') +
-              '<div class="neo-prog-track"><div class="neo-prog-fill" style="width:' + pct + '%;"></div></div>' +
-              gHtml +
-              emiHtml +
-              '<div class="row-between" style="margin-top:9px;">' +
-                '<span class="muted">মোট পরিশোধ: ' + FS.taka(paid) + ' • বাকি: <strong style="color:var(--accent);">' + FS.taka(rem) + '</strong></span>' +
-                (isStaff && ln.status === 'active'
-                  ? '<button class="btn btn-sm btn-green" data-adv-repay="' + FS.esc(ln.loan_id) + '" data-emi="' + Math.min(emi, rem) + '">আসল ও সুদ পরিশোধ</button>'
-                  : '') +
-              '</div>' +
-            '</div>';
-          }).join('')
-      );
-
-    function openAdvLoanModal(direction) {
-      var isTaken = direction === 'taken';
-      var activeMems = (state.members || []).filter(function(m) { return m.status === 'active'; });
-      var mult = Number((state.settings || {}).max_loan_multiplier || 3);
-      var mOpts = activeMems.map(function(m) {
-        var sav = calc.memberPrincipal[m.member_id] || 0;
-        return '<option value="' + FS.esc(m.member_id) + '">' + FS.esc(m.name) + ' (সঞ্চয়: ' + FS.taka(sav) + ' | সীমা: ' + FS.taka(sav * mult) + ')</option>';
-      }).join('');
-
-      FS.UI.openModal(isTaken ? 'সমিতি ঋণ/হাওলাত গ্রহণ (দেনা)' : 'ঋণ/হাওলাত প্রদান ও জামিনদার',
-        '<label class="field-lbl">পক্ষের ধরন</label>' +
-        '<select id="al-ptype" class="neo-select">' +
-          '<option value="member" ' + (!isTaken ? 'selected' : '') + '>সমিতির সদস্য</option>' +
-          '<option value="external" ' + (isTaken ? 'selected' : '') + '>বহিরাগত ব্যক্তি / প্রতিষ্ঠান</option>' +
-        '</select>' +
-        '<div id="al-mem-wrap" class="' + (isTaken ? 'hidden' : '') + '"><label class="field-lbl">সদস্য নির্বাচন</label><select id="al-mem" class="neo-select">' + mOpts + '</select></div>' +
-        '<div id="al-ext-wrap" class="' + (!isTaken ? 'hidden' : '') + '"><label class="field-lbl">' + (isTaken ? 'ঋণদাতার নাম *' : 'ঋণগ্রহীতার নাম *') + '</label><input id="al-pname" class="neo-input" placeholder="পূর্ণ নাম লিখুন" /></div>' +
-        '<div class="grid-2">' +
-          '<div><label class="field-lbl">আসল টাকা (৳) *</label><input id="al-prin" type="number" class="neo-input" value="10000" /></div>' +
-          '<div><label class="field-lbl">সুদ / মুনাফার হার (%)</label><input id="al-rate" type="number" class="neo-input" value="' + (isTaken ? '0' : '10') + '" /></div>' +
-        '</div>' +
-        '<div class="grid-2">' +
-          '<div><label class="field-lbl">কিস্তির সংখ্যা (EMI)</label><input id="al-emi" type="number" class="neo-input" value="' + (isTaken ? '1' : '10') + '" /></div>' +
-          '<div><label class="field-lbl">অ্যাকাউন্ট মাধ্যম</label><select id="al-acc" class="neo-select"><option value="cash">নগদ</option><option value="bkash">বিকাশ</option><option value="nagad">নগদ অ্যাপ</option><option value="bank">ব্যাংক</option></select></div>' +
-        '</div>' +
-        (!isTaken ?
-          '<div class="grid-2">' +
-            '<div><label class="field-lbl">জামিনদার ১ (ঐচ্ছিক)</label><select id="al-g1" class="neo-select"><option value="">-- নেই --</option>' + mOpts + '</select></div>' +
-            '<div><label class="field-lbl">জামিনদার ২ (ঐচ্ছিক)</label><select id="al-g2" class="neo-select"><option value="">-- নেই --</option>' + mOpts + '</select></div>' +
-          '</div>' +
-          '<div id="al-risk-box" class="guarantor-box"></div>' : '') +
-        '<label class="field-lbl">বিবরণ / নোট</label><input id="al-note" class="neo-input" />' +
-        '<button id="btn-al-go" class="btn btn-coral" style="width:100%;margin-top:14px;">' + (isTaken ? 'ঋণ গ্রহণ (দেনা) সেভ করুন' : 'ঋণ অনুমোদন ও বিতরণ করুন') + '</button>',
-        function() {
-          document.getElementById('al-ptype').onchange = function(e) {
-            var ext = e.target.value === 'external';
-            document.getElementById('al-mem-wrap').classList.toggle('hidden', ext);
-            document.getElementById('al-ext-wrap').classList.toggle('hidden', !ext);
-          };
-          function updRisk() {
-            var box = document.getElementById('al-risk-box');
-            if (!box) return;
-            var p = Number(document.getElementById('al-prin').value || 0);
-            var g1 = document.getElementById('al-g1').value;
-            var g2 = document.getElementById('al-g2').value;
-            var cov = (g1 ? (calc.memberPrincipal[g1] || 0) : 0) + (g2 && g2 !== g1 ? (calc.memberPrincipal[g2] || 0) : 0);
-            var isR = (g1 || g2) && cov < p;
-            box.className = 'guarantor-box' + (isR ? ' risk' : '');
-            box.textContent = (g1 || g2)
-              ? ('জামিনদারদের মোট সঞ্চয় কভারেজ: ' + FS.taka(cov) + (isR ? ' — সতর্কতা: ঋণের চেয়ে কম!' : ' — ঋণ কভার করে ✓'))
-              : 'জামিনদার সিলেক্ট করলে সঞ্চয় কভারেজ ঝুঁকি চেক দেখাবে।';
-          }
-          ['al-prin', 'al-g1', 'al-g2'].forEach(function(id) {
-            var el = document.getElementById(id);
-            if (el) el.oninput = el.onchange = updRisk;
-          });
-          updRisk();
-
-          document.getElementById('btn-al-go').onclick = async function() {
-            var pType = document.getElementById('al-ptype').value;
-            var mid = pType === 'member' ? document.getElementById('al-mem').value : '';
-            var mem = activeMems.find(function(x) { return x.member_id === mid; });
-            var pName = pType === 'external' ? document.getElementById('al-pname').value.trim() : (mem ? mem.name : '');
-            var gs = [];
-            if (!isTaken) {
-              var g1v = document.getElementById('al-g1').value;
-              var g2v = document.getElementById('al-g2').value;
-              if (g1v) gs.push(g1v);
-              if (g2v && g2v !== g1v) gs.push(g2v);
-            }
-            var r = await FS.Api.call('loan_advanced_create', {
-              somity_id: FS.App.activeSomityId,
-              direction: direction, party_type: pType, member_id: mid, party_name: pName,
-              principal: Number(document.getElementById('al-prin').value || 0),
-              profit_rate: Number(document.getElementById('al-rate').value || 0),
-              emi_count: Math.max(1, Number(document.getElementById('al-emi').value || 1)),
-              account_type: document.getElementById('al-acc').value,
-              guarantors: gs,
-              note: document.getElementById('al-note').value.trim()
-            });
-            FS.UI.toast(r.ok ? r.message : (r.error || 'ব্যর্থ'));
-            if (r.ok) { FS.UI.closeModal(); FS.App.refreshActive(true); }
-          };
-        }
-      );
-    }
-
-    function openAdvRepayModal(loanId, defAmt, emiIdx) {
-      FS.UI.openModal('ঋণ পরিশোধ (আসল ও সুদ আলাদা)' + (emiIdx ? ' — কিস্তি #' + FS.toBn(emiIdx) : ''),
-        '<div class="grid-2">' +
-          '<div><label class="field-lbl">মূল/আসল পরিশোধ (৳)</label><input id="ar-prin" type="number" class="neo-input" value="' + defAmt + '" /></div>' +
-          '<div><label class="field-lbl">সুদ / মুনাফা / চার্জ (৳)</label><input id="ar-int" type="number" class="neo-input" value="0" /></div>' +
-        '</div>' +
-        '<div class="muted" style="margin-top:6px;">সুদ/চার্জের অংশ আলাদাভাবে সমিতির আয় বা খরচে হিসাব হবে।</div>' +
-        '<label class="field-lbl">মাধ্যম</label><select id="ar-acc" class="neo-select"><option value="cash">নগদ</option><option value="bkash">বিকাশ</option><option value="nagad">নগদ অ্যাপ</option><option value="bank">ব্যাংক</option></select>' +
-        '<button id="btn-ar-save" class="btn btn-green" style="width:100%;margin-top:14px;">পরিশোধ সংরক্ষণ করুন</button>',
-        function() {
-          document.getElementById('btn-ar-save').onclick = async function() {
-            var r = await FS.Api.call('loan_advanced_repay', {
-              somity_id: FS.App.activeSomityId, loan_id: loanId,
-              principal_amount: Number(document.getElementById('ar-prin').value || 0),
-              interest_amount: Number(document.getElementById('ar-int').value || 0),
-              account_type: document.getElementById('ar-acc').value,
-              emi_index: emiIdx || 0
-            });
-            FS.UI.toast(r.ok ? r.message : (r.error || 'ব্যর্থ'));
-            if (r.ok) { FS.UI.closeModal(); FS.App.refreshActive(true); }
-          };
-        }
-      );
-    }
-
-    if (document.getElementById('btn-new-loan-out')) document.getElementById('btn-new-loan-out').onclick = function() { openAdvLoanModal('given'); };
-    if (document.getElementById('btn-new-loan-in')) document.getElementById('btn-new-loan-in').onclick = function() { openAdvLoanModal('taken'); };
-    slot.querySelectorAll('[data-adv-repay]').forEach(function(b) {
-      b.onclick = function() { openAdvRepayModal(b.getAttribute('data-adv-repay'), Number(b.getAttribute('data-emi') || 0), 0); };
-    });
-    slot.querySelectorAll('[data-emi-repay]').forEach(function(b) {
-      b.onclick = function() {
-        if (!isStaff || b.classList.contains('paid')) return;
-        openAdvRepayModal(b.getAttribute('data-emi-repay'), Number(b.getAttribute('data-emi-amt') || 0), Number(b.getAttribute('data-emi-idx') || 0));
-      };
-    });
-  }
-
-  /* ==================== 3. CALENDAR REPORT & EXCEL / PDF EXPORTS ==================== */
-  function renderCalendarAndReports(slot, state) {
-    var parts = (selectedPeriod || FS.curPeriod()).split('-');
-    var yr = Number(parts[0]) || new Date().getFullYear();
-    var mo = Number(parts[1]) || (new Date().getMonth() + 1);
-    var daysInMonth = new Date(yr, mo, 0).getDate();
-    var firstDow = new Date(yr, mo - 1, 1).getDay();
-
-    var dayTotals = {};
-    var dayTxs = {};
-    (state.ledger || []).forEach(function(t) {
-      if (String(t.is_voided) === 'yes') return;
-      var d = new Date(Number(t.created_at));
-      if (d.getFullYear() === yr && (d.getMonth() + 1) === mo) {
-        var dn = d.getDate();
-        var isOut = ['withdraw', 'office_expense', 'loan_disburse'].indexOf(t.type) !== -1;
-        dayTotals[dn] = (dayTotals[dn] || 0) + (isOut ? -Number(t.amount || 0) : Number(t.amount || 0));
-        dayTxs[dn] = dayTxs[dn] || [];
-        dayTxs[dn].push(t);
-      }
-    });
-
-    var dayHeaders = ['রবি', 'সোম', 'মঙ্গল', 'বুধ', 'বৃহ', 'শুক্র', 'শনি'].map(function(h) {
-      return '<div class="cal-hdr">' + h + '</div>';
-    }).join('');
-    var blanks = '';
-    for (var b = 0; b < firstDow; b++) blanks += '<div></div>';
-
-    var cells = '';
-    for (var day = 1; day <= daysInMonth; day++) {
-      var has = !!dayTxs[day];
-      var amt = dayTotals[day] || 0;
-      cells += '<button type="button" class="cal-cell ' + (has ? 'has-tx' : '') + (selectedCalDay === day ? ' selected' : '') + '" data-cal-day="' + day + '">' +
-        '<span class="cal-day-num">' + FS.toBn(day) + '</span>' +
-        (has ? '<span class="cal-day-amt" style="color:' + (amt < 0 ? 'var(--accent)' : '#059669') + ';">' + FS.toBn(amt) + '</span>' : '') +
-      '</button>';
-    }
-
-    var barItems = Object.keys(dayTotals).slice(-6).map(function(k) {
-      return { label: FS.toBn(k) + ' তাং', value: Math.abs(dayTotals[k]) };
-    });
-
-    var selListHtml = '';
-    if (selectedCalDay && dayTxs[selectedCalDay]) {
-      var memMap = {};
-      (state.members || []).forEach(function(m) { memMap[m.member_id] = m.name; });
-      selListHtml = '<div class="neo-inset" style="margin-top:12px;">' +
-        '<div style="font-weight:700;margin-bottom:6px;">' + FS.toBn(selectedCalDay + '/' + mo + '/' + yr) + ' তারিখের লেনদেন (' + FS.toBn(dayTxs[selectedCalDay].length) + 'টি)</div>' +
-        dayTxs[selectedCalDay].map(function(t) {
-          return '<div class="row-between" style="font-size:12.5px;padding:4px 0;border-bottom:1px solid rgba(148,163,184,0.18);">' +
-            '<span>' + FS.esc(memMap[t.member_id] || 'অফিস') + ' (' + FS.esc(FS.TX_TYPE_LABELS[t.type] || t.type) + ')</span>' +
-            '<strong>' + FS.taka(t.amount) + '</strong>' +
-          '</div>';
-        }).join('') +
-      '</div>';
-    }
-
-    slot.innerHTML =
-      '<div class="neo-card">' +
-        '<div class="row-between" style="margin-bottom:8px;">' +
-          '<strong>ক্যালেন্ডার রিপোর্ট (পঞ্জিকা)</strong>' +
-          '<input id="cal-month" type="month" class="neo-input" value="' + FS.esc(selectedPeriod) + '" style="width:148px;padding:7px 10px;font-size:12.5px;" />' +
-        '</div>' +
-        '<div class="cal-grid">' + dayHeaders + blanks + cells + '</div>' +
-        selListHtml +
-      '</div>' +
-      '<div class="neo-card">' +
-        '<div style="font-weight:700;margin-bottom:8px;">সাম্প্রতিক দিনের লেনদেন চার্ট</div>' +
-        FSCharts.renderBarChart(barItems) +
-      '</div>' +
-      '<div class="neo-card">' +
-        '<div style="font-weight:700;margin-bottom:10px;">অফিশিয়াল রিপোর্ট ডাউনলোড ও প্রিন্ট</div>' +
-        '<div class="grid-2">' +
-          '<button id="btn-exp-xls" class="btn btn-green">' + FSIcons.svg('download', 15) + ' Excel (.xls)</button>' +
-          '<button id="btn-exp-pdf" class="btn btn-blue">' + FSIcons.svg('receipt', 15) + ' PDF / প্রিন্ট</button>' +
-        '</div>' +
-        '<button id="btn-open-rc2" class="btn btn-gold" style="width:100%;margin-top:8px;">১০-ধরনের রিপোর্ট কেন্দ্র ও ১২-মাস স্টেটমেন্ট</button>' +
-      '</div>';
-
-    document.getElementById('cal-month').onchange = function(e) {
-      selectedPeriod = e.target.value || FS.curPeriod();
-      selectedCalDay = null;
-      renderCalendarAndReports(slot, state);
-    };
-    slot.querySelectorAll('[data-cal-day]').forEach(function(btn) {
-      btn.onclick = function() {
-        selectedCalDay = Number(btn.getAttribute('data-cal-day'));
-        renderCalendarAndReports(slot, state);
-      };
-    });
-    document.getElementById('btn-exp-xls').onclick = function() { FS.Reports.exportExcel(state); };
-    document.getElementById('btn-exp-pdf').onclick = function() { FS.Reports.printStatementPdf(state); };
-    if (document.getElementById('btn-open-rc2')) document.getElementById('btn-open-rc2').onclick = function() { FS.Reports.openReportCenterModal(state); };
-  }
-
-  /* ==================== 4. TOGGLE MODULE: TAN SOMITY (TRANSPARENT DIGITAL DRAW) ==================== */
-  function renderTanSomity(slot, state, isAdmin) {
-    var draws = (state.schemes || []).filter(function(s) { return s.kind === 'tan_draw'; });
-    var wonIds = draws.map(function(d) { return d.member_id; });
-    var activeMems = (state.members || []).filter(function(m) { return m.status === 'active'; });
-    var eligible = activeMems.filter(function(m) { return wonIds.indexOf(m.member_id) === -1; });
-    var pot = activeMems.length * Number((state.settings || {}).installment_amount || 500);
-
-    slot.innerHTML =
-      '<div class="neo-card">' +
-        '<div class="row-between" style="margin-bottom:10px;">' +
-          '<div><h3 style="margin:0;">টান সমিতি (স্বচ্ছ ডিজিটাল ড্র)</h3>' +
-          '<div class="muted">প্রতি পর্বের পট: ' + FS.taka(pot) + ' • বাকি যোগ্য সদস্য: ' + FS.toBn(eligible.length) + ' জন</div></div>' +
-          (isAdmin && eligible.length ? '<button id="btn-run-tan" class="btn btn-sm btn-coral">' + FSIcons.svg('sparkles', 15) + ' ড্র চালান</button>' : '') +
-        '</div>' +
-        (draws.length === 0
-          ? '<div class="muted-center">এখনো কোনো পর্বের ড্র হয়নি। এডমিন "ড্র চালান" চাপলে স্বচ্ছ হ্যাশসহ বিজয়ী নির্ধারিত হবেন।</div>'
-          : draws.map(function(d, idx) {
-              var meta = {}; try { meta = JSON.parse(d.meta_json || '{}'); } catch (e) {}
-              return '<div class="neo-inset row-between" style="margin-bottom:8px;">' +
-                '<div><strong>পর্ব ' + FS.toBn(idx + 1) + ': ' + FS.esc(d.title) + '</strong>' +
-                '<div class="muted">' + FS.formatDateBn(d.created_at) + ' • যাচাই কোড: <strong>' + FS.esc(meta.hash || '-') + '</strong></div></div>' +
-                '<span class="badge badge-green">' + FS.taka(d.amount) + '</span>' +
-              '</div>';
-            }).join('')
-        ) +
-      '</div>';
-
-    if (document.getElementById('btn-run-tan')) {
-      document.getElementById('btn-run-tan').onclick = async function() {
-        var winner = eligible[Math.floor(Math.random() * eligible.length)];
-        var roundNo = draws.length + 1;
-        var verifyHash = 'TAN-R' + roundNo + '-' + Date.now().toString(36).toUpperCase().slice(-5);
-        await FS.Sync.enqueue(FS.App.activeSomityId, 'scheme_upsert', {
-          kind: 'tan_draw', title: winner.name, member_id: winner.member_id,
-          amount: pot, meta: { round: roundNo, hash: verifyHash }
-        });
-        await FS.Sync.enqueue(FS.App.activeSomityId, 'chat_send', {
-          channel: 'announcements',
-          text: 'টান সমিতি পর্ব ' + FS.toBn(roundNo) + ' বিজয়ী: ' + winner.name + ' (' + FS.taka(pot) + ')। স্বচ্ছ যাচাই কোড: ' + verifyHash,
-          is_pinned: true
-        });
-        FS.UI.toast('পর্ব ' + FS.toBn(roundNo) + ' বিজয়ী: ' + winner.name);
-        FS.App.refreshActive(false);
-      };
-    }
-  }
-
-  /* ==================== 5. TOGGLE MODULE: DPS & FDR ==================== */
-  function renderDpsFdr(slot, state, isStaff) {
-    var list = (state.schemes || []).filter(function(s) { return s.kind === 'dps' || s.kind === 'fdr'; });
-    var memMap = {};
-    (state.members || []).forEach(function(m) { memMap[m.member_id] = m.name; });
-
-    slot.innerHTML =
-      '<div class="row-between" style="margin-bottom:12px;">' +
-        '<strong>DPS ও FDR আমানত (' + FS.toBn(list.length) + ')</strong>' +
-        (isStaff ? '<button id="btn-add-scheme" class="btn btn-sm btn-gold">+ নতুন DPS / FDR</button>' : '') +
-      '</div>' +
-      (list.length === 0
-        ? '<div class="glass-card muted-center">কোনো DPS বা FDR চালু নেই।</div>'
-        : list.map(function(sc) {
-            var meta = {}; try { meta = JSON.parse(sc.meta_json || '{}'); } catch (e) {}
-            var maturity = Math.round(Number(sc.amount || 0) * (1 + (Number(meta.rate || 0) / 100) * Number(meta.years || 1)));
-            return '<div class="neo-card row-between">' +
-              '<div><strong>' + FS.esc(sc.title) + '</strong> <span class="badge badge-blue">' + sc.kind.toUpperCase() + '</span>' +
-              '<div class="muted">' + FS.esc(memMap[sc.member_id] || '') + ' • মেয়াদ: ' + FS.toBn(meta.years || 1) + ' বছর • মুনাফা: ' + FS.toBn(meta.rate || 0) + '%</div></div>' +
-              '<div style="text-align:right;"><strong style="color:var(--accent-green);">' + FS.taka(sc.amount) + '</strong><div class="muted">মেয়াদান্তে: ' + FS.taka(maturity) + '</div></div>' +
-            '</div>';
-          }).join('')
-      );
-
-    if (document.getElementById('btn-add-scheme')) {
-      document.getElementById('btn-add-scheme').onclick = function() {
-        var activeMems = (state.members || []).filter(function(m) { return m.status === 'active'; });
-        FS.UI.openModal('নতুন DPS / FDR যুক্ত করুন',
-          '<label class="field-lbl">ধরন</label><select id="sc-kind" class="neo-select"><option value="dps">DPS (মেয়াদি কিস্তি সঞ্চয়)</option><option value="fdr">FDR (এককালীন স্থায়ী আমানত)</option></select>' +
-          '<label class="field-lbl">সদস্য</label><select id="sc-mem" class="neo-select">' +
-            activeMems.map(function(m) { return '<option value="' + FS.esc(m.member_id) + '">' + FS.esc(m.name) + '</option>'; }).join('') +
-          '</select>' +
-          '<label class="field-lbl">শিরোনাম</label><input id="sc-title" class="neo-input" placeholder="যেমন: ৫ বছর মেয়াদি DPS" />' +
-          '<div class="grid-2">' +
-            '<div><label class="field-lbl">মূল অঙ্ক (৳)</label><input id="sc-amt" type="number" class="neo-input" value="5000" /></div>' +
-            '<div><label class="field-lbl">মেয়াদ (বছর)</label><input id="sc-yrs" type="number" class="neo-input" value="3" /></div>' +
-          '</div>' +
-          '<label class="field-lbl">বার্ষিক মুনাফার হার (%)</label><input id="sc-rate" type="number" class="neo-input" value="8" />' +
-          '<button id="btn-sc-save" class="btn btn-coral" style="width:100%;margin-top:14px;">সেভ করুন</button>',
-          function() {
-            document.getElementById('btn-sc-save').onclick = async function() {
-              await FS.Sync.enqueue(FS.App.activeSomityId, 'scheme_upsert', {
-                kind: document.getElementById('sc-kind').value,
-                member_id: document.getElementById('sc-mem').value,
-                title: document.getElementById('sc-title').value.trim() || 'DPS/FDR আমানত',
-                amount: Number(document.getElementById('sc-amt').value || 0),
-                meta: { years: Number(document.getElementById('sc-yrs').value || 1), rate: Number(document.getElementById('sc-rate').value || 0) }
-              });
-              FS.UI.closeModal(); FS.UI.toast('DPS/FDR যুক্ত হয়েছে ✓'); FS.App.refreshActive(false);
-            };
-          }
-        );
-      };
-    }
-  }
-
-  /* ==================== 6. TOGGLE MODULE: FIELD OFFICER COLLECTION & HANDOVER ==================== */
-  function renderOfficerHandover(slot, state, isStaff) {
-    var byCollector = {};
-    (state.ledger || []).forEach(function(t) {
-      if (String(t.is_voided) === 'yes') return;
-      if (['installment', 'deposit', 'fine', 'loan_repay'].indexOf(t.type) === -1) return;
-      var col = t.collected_by || 'এডমিন';
-      byCollector[col] = (byCollector[col] || 0) + Number(t.amount || 0);
-    });
-    var handovers = (state.schemes || []).filter(function(s) { return s.kind === 'officer_handover'; });
-    var handedBy = {};
-    handovers.forEach(function(h) { handedBy[h.member_id] = (handedBy[h.member_id] || 0) + Number(h.amount || 0); });
-
-    slot.innerHTML =
-      '<div class="neo-card">' +
-        '<div class="row-between" style="margin-bottom:10px;">' +
-          '<div><h3 style="margin:0;">মাঠকর্মী (Officer) আদায় ও হ্যান্ডওভার</h3><div class="muted">কে কত টাকা তুলেছেন এবং ক্যাশিয়ারকে বুঝিয়ে দিয়েছেন</div></div>' +
-          (isStaff ? '<button id="btn-add-ho" class="btn btn-sm btn-coral">+ হ্যান্ডওভার</button>' : '') +
-        '</div>' +
-        (Object.keys(byCollector).length === 0
-          ? '<div class="muted-center">এখনো কোনো আদায় রেকর্ড হয়নি।</div>'
-          : Object.keys(byCollector).map(function(name) {
-              var col = byCollector[name];
-              var ho = handedBy[name] || 0;
-              var inHand = Math.max(0, col - ho);
-              return '<div class="neo-inset row-between" style="margin-bottom:8px;">' +
-                '<div><strong>' + FS.esc(name) + '</strong><div class="muted">মোট আদায়: ' + FS.taka(col) + ' • জমা দিয়েছেন: ' + FS.taka(ho) + '</div></div>' +
-                '<span class="badge ' + (inHand > 0 ? 'badge-coral' : 'badge-green') + '">হাতে আছে: ' + FS.taka(inHand) + '</span>' +
-              '</div>';
-            }).join('')
-        ) +
-      '</div>';
-
-    if (document.getElementById('btn-add-ho')) {
-      document.getElementById('btn-add-ho').onclick = function() {
-        var session = FS.Auth.getSession();
-        var defName = (session && session.user) ? session.user.name : '';
-        FS.UI.openModal('ক্যাশিয়ারের কাছে টাকা হস্তান্তর (Handover)',
-          '<label class="field-lbl">মাঠকর্মী / আদায়কারীর নাম</label><input id="ho-name" class="neo-input" value="' + FS.esc(defName) + '" />' +
-          '<label class="field-lbl">হস্তান্তরকৃত টাকার পরিমাণ (৳)</label><input id="ho-amt" type="number" class="neo-input" value="1000" />' +
-          '<label class="field-lbl">গ্রহীতা / নোট</label><input id="ho-note" class="neo-input" placeholder="যেমন: ক্যাশিয়ার করিম ভাইয়ের কাছে বুঝিয়ে দেওয়া হলো" />' +
-          '<button id="btn-ho-save" class="btn btn-green" style="width:100%;margin-top:14px;">হ্যান্ডওভার রেকর্ড করুন</button>',
-          function() {
-            document.getElementById('btn-ho-save').onclick = async function() {
-              var amt = Number(document.getElementById('ho-amt').value || 0);
-              if (amt <= 0) return FS.UI.toast('সঠিক পরিমাণ দিন');
-              await FS.Sync.enqueue(FS.App.activeSomityId, 'scheme_upsert', {
-                kind: 'officer_handover',
-                member_id: document.getElementById('ho-name').value.trim(),
-                title: document.getElementById('ho-note').value.trim() || 'ক্যাশ হ্যান্ডওভার',
-                amount: amt
-              });
-              FS.UI.closeModal(); FS.UI.toast('হ্যান্ডওভার রেকর্ড সম্পন্ন ✓'); FS.App.refreshActive(false);
-            };
-          }
-        );
-      };
-    }
-  }
-
-  /* ==================== 7. SEPARATE CAPITAL/DIVIDEND LEDGER, OPENING CASH & AUDIT LOG ==================== */
-  function renderDividendAndAudit(slot, state, isAdmin) {
-    var c = FS.LedgerCalc.compute(state);
-    var totalShares = c.activeMembers.reduce(function(acc, m) {
-      var st = FS.SmartPay ? FS.SmartPay.computeMemberStatus(state, m) : { effectiveShares: Math.max(1, Number(m.shares || 1)) };
-      return acc + Math.max(0.0001, Number(st.effectiveShares || 1));
-    }, 0) || 1;
-    var totalPrincipalAll = c.activeMembers.reduce(function(acc, m) { return acc + Math.max(0, c.memberPrincipal[m.member_id] || 0); }, 0);
-    var suggestedPerShare = Math.max(0, Math.floor(c.netProfit / totalShares));
-    var profitPerLakh = totalPrincipalAll > 0 ? Math.round((c.netProfit / totalPrincipalAll) * 100000) : 0;
-    var logs = (state.audit || []).slice().reverse().slice(0, 35);
-
-    var divRowsHtml = c.activeMembers.map(function(m) {
-      var prin = Math.round(c.memberPrincipal[m.member_id] || 0);
-      var divEarned = Math.round(c.memberDividend[m.member_id] || 0);
-      var mst = FS.SmartPay ? FS.SmartPay.computeMemberStatus(state, m) : { effectiveShares: m.shares || 1 };
-      var estDiv = Math.max(0, Math.round(Number(mst.effectiveShares || 1) * suggestedPerShare));
-      return '<tr>' +
-        '<td><strong>' + FS.esc(m.name) + '</strong></td>' +
-        '<td>' + FS.taka(prin) + '</td>' +
-        '<td>' + FS.toBn(mst.effectiveShares) + '</td>' +
-        '<td style="color:var(--accent-green);">' + FS.taka(divEarned) + '</td>' +
-        '<td><strong>' + FS.taka(prin + divEarned) + '</strong><div class="muted">সম্ভাব্য: +' + FS.taka(estDiv) + '</div></td>' +
-      '</tr>';
-    }).join('');
-
-    slot.innerHTML =
-      '<div class="neo-card">' +
-        '<h3 style="margin:0 0 8px;">মূলধন বনাম লভ্যাংশ (আলাদা লেজার)</h3>' +
-        '<div class="neo-inset" style="margin-bottom:10px;font-size:12.5px;">' +
-          '<div class="row-between"><span>বণ্টনযোগ্য নিট মুনাফা</span><strong>' + FS.taka(c.netProfit) + '</strong></div>' +
-          '<div class="row-between" style="margin-top:4px;"><span>মোট সক্রিয় শেয়ার</span><strong>' + FS.toBn(Number(totalShares.toFixed(2))) + ' টি</strong></div>' +
-          '<div class="row-between" style="margin-top:4px;"><span>প্রতি শেয়ারে সম্ভাব্য লাভ</span><strong style="color:var(--accent-green);">' + FS.taka(suggestedPerShare) + '</strong></div>' +
-          '<div class="row-between" style="margin-top:4px;"><span>প্রতি ১ লক্ষ টাকা জমায় লাভ</span><strong style="color:var(--accent-blue);">' + FS.taka(profitPerLakh) + '</strong></div>' +
-        '</div>' +
-        '<div class="tbl-wrap" style="margin-bottom:12px;"><table class="neo-table">' +
-          '<thead><tr><th>সদস্য</th><th>মূল জমা</th><th>শেয়ার</th><th>লভ্যাংশ</th><th>মোট পাওনা</th></tr></thead>' +
-          '<tbody>' + (divRowsHtml || '<tr><td colspan="5" class="muted-center">কোনো সক্রিয় সদস্য নেই</td></tr>') + '</tbody>' +
-        '</table></div>' +
-        (isAdmin
-          ? '<div class="row-gap">' +
-              '<input id="div-per-share" type="number" class="neo-input" style="flex:1;" value="' + suggestedPerShare + '" placeholder="প্রতি শেয়ারে ৳" />' +
-              '<button id="btn-div-run" class="btn btn-gold">সব সদস্যকে বণ্টন করুন</button>' +
-            '</div>'
-          : '') +
-      '</div>' +
-      (isAdmin ?
-        '<div class="neo-card">' +
-          '<h3 style="margin:0 0 6px;">প্রারম্ভিক হাতে নগদ (Opening Cash)</h3>' +
-          '<div class="muted" style="margin-bottom:8px;">সমিতি অ্যাপে শুরুর তারিখে হাতে থাকা প্রকৃত নগদ টাকা এখানে একবার সেট করুন।</div>' +
-          '<div class="row-gap" style="flex-wrap:nowrap;">' +
-            '<input id="op-cash-inp" type="number" class="neo-input" value="' + (c.openingCash || 0) + '" />' +
-            '<button id="btn-op-cash-save" class="btn btn-blue" style="white-space:nowrap;">সেভ করুন</button>' +
-          '</div>' +
-        '</div>' : '') +
-      '<div class="neo-card">' +
-        '<div class="row-between" style="margin-bottom:8px;"><h3 style="margin:0;">অডিট ও সুরক্ষা লগ (' + FS.toBn(logs.length) + ')</h3><div class="row-gap" style="gap:6px;"><button id="btn-aud-tools" class="btn btn-sm btn-blue">৫-পয়েন্ট চেক</button><button id="btn-aud-csv" class="btn btn-sm btn-gold">অডিট CSV</button></div></div>' +
-        (logs.length === 0
-          ? '<div class="muted-center">কোনো অডিট লগ নেই</div>'
-          : logs.map(function(a) {
-              return '<div class="neo-inset" style="margin-bottom:6px;font-size:12px;">' +
-                '<div class="row-between"><strong>' + FS.esc(a.action) + '</strong><span class="muted">' + FS.formatDateBn(a.created_at) + '</span></div>' +
-                '<div class="muted">' + FS.esc(a.actor_name) + ' • টার্গেট: ' + FS.esc(a.target_id || '-') + '</div>' +
-              '</div>';
-            }).join('')
-        ) +
-      '</div>';
-
-    if (document.getElementById('btn-div-run')) {
-      document.getElementById('btn-div-run').onclick = function() {
-        var ps = Number(document.getElementById('div-per-share').value || 0);
-        if (ps <= 0) return FS.UI.toast('প্রতি শেয়ারের লভ্যাংশ ০-এর বেশি দিন');
-        FS.UI.confirmModal('লভ্যাংশ বণ্টন নিশ্চিত করুন',
-          'প্রতি শেয়ারে ' + FS.taka(ps) + ' হারে সকল সক্রিয় সদস্যের অ্যাকাউন্টে লভ্যাংশ যুক্ত করা হবে। আপনি কি নিশ্চিত?',
-          'হ্যাঁ, বণ্টন করুন',
-          async function() {
-            await FS.Sync.enqueue(FS.App.activeSomityId, 'dividend_distribute', { per_share_amount: ps, period: FS.curPeriod() });
-            FS.UI.toast('লভ্যাংশ আলাদা লেজারে সকল সক্রিয় সদস্যের অ্যাকাউন্টে যোগ হয়েছে ✓');
-            FS.App.refreshActive(false);
-          }, false
-        );
-      };
-    }
-    if (document.getElementById('btn-aud-tools')) document.getElementById('btn-aud-tools').onclick = function() { FS.ProTools.openSecurityAuditToolsModal(state); };
-    if (document.getElementById('btn-aud-csv')) document.getElementById('btn-aud-csv').onclick = function() { FS.Reports.exportAuditCsv(state); };
-    if (document.getElementById('btn-op-cash-save')) {
-      document.getElementById('btn-op-cash-save').onclick = async function() {
-        var val = Math.max(0, Number(document.getElementById('op-cash-inp').value || 0));
-        var r = await FS.Api.call('committee_save', { somity_id: FS.App.activeSomityId, committee: (state.settings || {}).committee || [], opening_cash: val });
-        FS.UI.toast(r.ok ? 'প্রারম্ভিক হাতে নগদ সেভ হয়েছে ✓' : (r.error || 'ব্যর্থ'));
-        if (r.ok) FS.App.refreshActive(true);
-      };
-    }
-  }
-  /* ==================== CLEAN 2-TAB MEMBER VIEWS (আমার পাসবই & আমার ঋণ) ==================== */
-  function renderMemberOwnPassbook(slot, state) {
-    var session = FS.Auth.getSession();
-    var uid = session && session.user ? session.user.user_id : '';
-    var myMem = (state.members || []).find(function(m) { return m.user_id === uid; });
-    if (!myMem) {
-      slot.innerHTML = '<div class="neo-card muted-center">আপনার সদস্য প্রোফাইল পাওয়া যায়নি।</div>';
-      return;
-    }
-    var ms = FS.SmartPay ? FS.SmartPay.computeMemberStatus(state, myMem) : null;
-    var myTxs = (state.ledger || []).filter(function(t) {
-      return t.member_id === myMem.member_id && String(t.is_voided) !== 'yes';
-    }).sort(function(a, b) { return Number(b.created_at || 0) - Number(a.created_at || 0); });
-
-    var totalIn = 0, totalOut = 0;
-    myTxs.forEach(function(t) {
-      var a = Number(t.amount || 0);
-      if (['installment', 'deposit', 'onetime_capital', 'dividend'].indexOf(t.type) !== -1) totalIn += a;
-      else if (t.type === 'withdraw') totalOut += a;
-    });
-    var netBal = totalIn - totalOut;
-
-    slot.innerHTML =
-      '<div class="neo-card">' +
-        '<div class="row-between" style="margin-bottom:8px;">' +
-          '<div><strong>' + FS.esc(myMem.name) + '</strong> <span class="muted">#' + FS.esc(FS.padMemberNo(myMem.member_no)) + '</span></div>' +
-          '<span class="badge badge-green">স্থিতি: ' + FS.taka(netBal) + '</span>' +
-        '</div>' +
-        '<div class="grid-2" style="margin-bottom:10px;">' +
-          '<div class="neo-inset" style="padding:9px;"><div class="muted">মোট জমা</div><strong style="color:var(--accent-green);">' + FS.taka(totalIn) + '</strong></div>' +
-          '<div class="neo-inset" style="padding:9px;"><div class="muted">পরিশোধিত মাস</div><strong style="font-size:12.5px;">' + FS.esc(ms ? ms.paidThroughLabel : '-') + '</strong></div>' +
-        '</div>' +
-        '<div class="grid-2" style="gap:7px;">' +
-          '<button id="mb-self-pay" class="btn btn-sm btn-coral">' + FSIcons.svg('plus', 14) + ' কিস্তি পাঠান</button>' +
-          '<button id="mb-full-pb" class="btn btn-sm btn-blue">' + FSIcons.svg('book', 14) + ' PDF / WhatsApp</button>' +
-        '</div>' +
-      '</div>' +
-      '<div class="neo-card">' +
-        '<h3 style="margin:0 0 8px;">আমার লেনদেন ইতিহাস (' + FS.toBn(myTxs.length) + ')</h3>' +
-        (myTxs.length === 0
-          ? '<div class="muted-center">এখনো আপনার কোনো লেনদেন যুক্ত হয়নি।</div>'
-          : myTxs.map(function(tx) {
-              var isOut = tx.type === 'withdraw' || tx.type === 'loan_disburse';
-              return '<div class="matrix-row">' +
-                '<div><strong>' + FS.esc(FS.TX_TYPE_LABELS[tx.type] || tx.type) + '</strong>' +
-                '<div class="muted">' + FS.formatDateBn(tx.created_at) + ' • ' + FS.esc(FS.WALLET_LABELS[tx.account_type] || tx.account_type) + (tx.period ? ' • ' + FS.toBn(tx.period) : '') + '</div></div>' +
-                '<div style="text-align:right;">' +
-                  '<div style="font-weight:700;color:' + (isOut ? 'var(--accent)' : 'var(--accent-green)') + ';">' + (isOut ? '- ' : '+ ') + FS.taka(tx.amount) + '</div>' +
-                  '<button class="btn btn-sm" style="padding:3px 8px;margin-top:3px;font-size:10.5px;" data-mpb-rcpt="' + FS.esc(tx.tx_id) + '">রসিদ</button>' +
-                '</div>' +
-              '</div>';
-            }).join('')
-        ) +
-      '</div>';
-
-    if (document.getElementById('mb-self-pay')) document.getElementById('mb-self-pay').onclick = function() { FS.SmartPay.openSelfPayModal(state); };
-    if (document.getElementById('mb-full-pb') && FS.MembersPolicy) {
-      document.getElementById('mb-full-pb').onclick = function() { FS.MembersPolicy.openDigitalPassbook(state, myMem.member_id); };
-    }
-    slot.querySelectorAll('[data-mpb-rcpt]').forEach(function(b) {
-      b.onclick = function() {
-        var tx = myTxs.find(function(x) { return x.tx_id === b.getAttribute('data-mpb-rcpt'); });
-        if (tx && FS.Reports) FS.Reports.openReceiptModal(state, tx);
-      };
-    });
-  }
-
-  function renderMemberOwnLoans(slot, state) {
-    var session = FS.Auth.getSession();
-    var uid = session && session.user ? session.user.user_id : '';
-    var myMem = (state.members || []).find(function(m) { return m.user_id === uid; });
-    var myLoans = myMem ? (state.loans || []).filter(function(ln) { return ln.member_id === myMem.member_id; }) : [];
-
-    if (!myLoans.length) {
-      slot.innerHTML = '<div class="neo-card muted-center">আপনার নামে বর্তমানে কোনো ঋণ নেই ✓</div>';
-      return;
-    }
-    slot.innerHTML = myLoans.map(function(ln) {
-      var totalDue = Math.round(Number(ln.principal || 0) * (1 + Number(ln.profit_rate || 0) / 100));
-      var paid = Math.round(Number(ln.paid_amount || 0));
-      var rem = Math.max(0, totalDue - paid);
-      var pct = totalDue > 0 ? Math.min(100, Math.round((paid / totalDue) * 100)) : 0;
-      var emi = Math.round(totalDue / Math.max(1, Number(ln.emi_count || 1)));
-      return '<div class="neo-card">' +
-        '<div class="row-between"><strong>ঋণ নং: ' + FS.esc(ln.loan_id) + '</strong>' +
-          '<span class="badge ' + (ln.status === 'closed' ? 'badge-green' : 'badge-coral') + '">' + (ln.status === 'closed' ? 'পরিশোধিত ✓' : 'চলমান') + '</span></div>' +
-        '<div class="muted" style="margin:6px 0;">আসল: ' + FS.taka(ln.principal) + ' • মুনাফা: ' + FS.toBn(ln.profit_rate) + '% • মোট: ' + FS.taka(totalDue) + ' • কিস্তি: ' + FS.taka(emi) + '</div>' +
-        '<div class="neo-prog-track"><div class="neo-prog-fill" style="width:' + pct + '%;"></div></div>' +
-        '<div class="row-between" style="margin-top:8px;"><span class="muted">পরিশোধ: ' + FS.taka(paid) + '</span><strong style="color:var(--accent);">বাকি: ' + FS.taka(rem) + '</strong></div>' +
-      '</div>';
-    }).join('');
   }
 })(window);

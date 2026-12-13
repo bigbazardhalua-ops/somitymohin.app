@@ -110,7 +110,7 @@ function handleCreateSomity_(user, body) {
 
   ss.getSheetByName('Chat_Messages').appendRow([
     'MSG_' + now, 'init_' + somityId, 'announcements', user.user_id, user.name,
-    'স্বাগতম! "' + name + '" সফলভাবে চালু হয়েছে। ইনভাইট কোড: ' + inviteCode,
+    'স্বাগতম! "' + name + '" সফলভাবে চালু হয়েছে।',
     '', '', 'yes', now, now
   ]);
   appendAudit_(ss, user, 'SOMITY_CREATE', somityId, { invite_code: inviteCode });
@@ -234,7 +234,7 @@ function handleReviewJoinRequest_(user, body) {
       appendPlainTextRow_(mSh, [memId, tUid, tPhone, tName, nextNo, 1, 'member', 'active', 'সাধারণ', '{}', '', now, now, '{}', '{}', '{}'], [2, 4]);
       appendPlainTextRow_(master.getSheetByName('Memberships'), ['MAP_' + now, tPhone, tUid, somityId, 'member', 'active', now], [1]);
     }
-    try { rebuildHumanSheets_(ctx.ss, somityId); } catch (e) {}
+    markHumanSheetsDirty_(somityId);
     appendAudit_(ctx.ss, user, 'MEMBER_APPROVE', memId, { name: tName, phone: tPhone });
     updatePingCache_(somityId, 'notice', user.name, '', user.user_id, 'notice', '');
   }
@@ -256,11 +256,10 @@ function handleAddShadowMember_(user, body) {
   var mSh = ctx.ss.getSheetByName('Members');
   if (findRowByCol_(mSh, 2, phone)) return { ok: false, error: 'এই নম্বরের সদস্য ইতিমধ্যেই যুক্ত আছেন' };
 
-  var existingUser = findRowByCol_(master.getSheetByName('Users'), 1, phone);
+  var usersSh = master.getSheetByName('Users');
+  var existingUser = findRowByCol_(usersSh, 1, phone);
   var linkedUid = existingUser ? String(existingUser.values[0]) : '';
   var now = Date.now();
-  var nextNo = String(mSh.getLastRow()).padStart(3, '0');
-  var memId = 'M_' + nextNo;
   var role = String(body.role || 'member');
   if (['member', 'auditor', 'officer', 'cashier', 'admin'].indexOf(role) === -1) role = 'member';
   if (role === 'admin' && perm.role !== 'owner') role = 'member';
@@ -279,6 +278,50 @@ function handleAddShadowMember_(user, body) {
     monthly_rate: Number(cfgObj.monthly_rate || 0),
     rate_history: Array.isArray(cfgObj.rate_history) ? cfgObj.rate_history : []
   });
+
+  // Security & Consent Flow: Existing registered users NEVER get force-added or have their PIN overwritten!
+  // Instead, they receive a Consent Invite notification and join only after approving.
+  if (existingUser && linkedUid) {
+    var invSh = ensureMemberInvitesSheet_(master);
+    var invRows = invSh.getDataRange().getValues();
+    for (var ii = 1; ii < invRows.length; ii++) {
+      if (String(invRows[ii][1]) === somityId && String(invRows[ii][3]) === linkedUid && String(invRows[ii][12]) === 'pending') {
+        return { ok: false, error: 'এই ব্যবহারকারীর কাছে ইতিমধ্যেই যোগদানের আমন্ত্রণ পাঠানো আছে (অনুমোদনের অপেক্ষায়)।' };
+      }
+    }
+    var inviteId = 'INV_' + now;
+    appendPlainTextRow_(invSh, [
+      inviteId, somityId, ctx.name, linkedUid, phone, name, role, shares, area,
+      user.user_id, user.name, cfgJson, 'pending', now, now
+    ], [4]);
+    pushAdminPingEvent_('usr_' + linkedUid, inviteId, 'somity_invite', user.user_id, somityId, ctx.name);
+    appendAudit_(ctx.ss, user, 'MEMBER_INVITE_SENT', inviteId, { name: name, phone: phone, role: role });
+    return {
+      ok: true,
+      invited: true,
+      invite_id: inviteId,
+      message: 'এই নম্বরে আগে থেকেই অ্যাকাউন্ট আছে — তাঁর কাছে যোগদানের আমন্ত্রণ পাঠানো হয়েছে। তিনি অনুমোদন করলে যুক্ত হবেন ✓'
+    };
+  }
+
+  // Optional Admin-Set Temporary PIN for brand-new user (forces mandatory PIN change on first login!)
+  var initialPin = String(body.initial_pin || '').trim();
+  var tempPinSet = false;
+  if (initialPin) {
+    if (initialPin.length < 4) {
+      return { ok: false, error: 'অস্থায়ী PIN কমপক্ষে ৪ ডিজিটের হতে হবে' };
+    }
+    ensureUsersMustChangePinCol_(usersSh);
+    var newUid = 'U_' + Utilities.getUuid().slice(0, 8).toUpperCase();
+    var newSalt = Utilities.getUuid().slice(0, 12);
+    var newPassHash = sha256Hex_(initialPin + ':' + newSalt + ':' + getPepper_());
+    appendPlainTextRow_(usersSh, [newUid, phone, name, newPassHash, newSalt, '', '', 0, now, 'yes', '{}'], [1]);
+    linkedUid = newUid;
+    tempPinSet = true;
+  }
+
+  var nextNo = String(mSh.getLastRow()).padStart(3, '0');
+  var memId = 'M_' + nextNo;
   ensureMemberExtraCols_(mSh);
   appendPlainTextRow_(mSh, [memId, linkedUid, phone, name, nextNo, shares, role, 'active', area, nominee, photo, now, now, permsJson, kycJson, cfgJson], [2, 4]);
   appendPlainTextRow_(master.getSheetByName('Memberships'), ['MAP_' + now, phone, linkedUid, somityId, role, 'active', now], [1]);
@@ -291,9 +334,9 @@ function handleAddShadowMember_(user, body) {
     ], [6]);
     recalcAccountsSummary_(ctx.ss);
   }
-  try { rebuildHumanSheets_(ctx.ss, somityId); } catch (e) {}
-  appendAudit_(ctx.ss, user, 'MEMBER_ADD_SHADOW', memId, { name: name, phone: phone, auto_linked: !!linkedUid });
-  return { ok: true, member_id: memId, auto_linked: !!linkedUid };
+  markHumanSheetsDirty_(somityId);
+  appendAudit_(ctx.ss, user, 'MEMBER_ADD_SHADOW', memId, { name: name, phone: phone, auto_linked: !!linkedUid, temp_pin_set: tempPinSet });
+  return { ok: true, member_id: memId, auto_linked: !!linkedUid, temp_pin_set: tempPinSet };
 }
 
 function handleUpdateMember_(user, body) {
@@ -341,7 +384,7 @@ function handleUpdateMember_(user, body) {
   var master = getMasterSS_();
   updateMasterMembership_(master, String(vals[2]), somityId, String(vals[1]), String(vals[6]), String(vals[7]));
   if (String(vals[3]) !== oldName || Number(vals[5]) !== oldShares) {
-    try { rebuildHumanSheets_(ctx.ss, somityId); } catch (e) {}
+    markHumanSheetsDirty_(somityId);
   }
   appendAudit_(ctx.ss, user, 'MEMBER_UPDATE', String(vals[0]), { role: vals[6], status: vals[7], shares: vals[5] });
   return { ok: true };
@@ -349,24 +392,34 @@ function handleUpdateMember_(user, body) {
 
 function handleTransferOwner_(user, body) {
   var somityId = String(body.somity_id || '');
-  var perm = requireRole_(user.user_id, somityId, ['owner']);
-  if (!perm.ok) return perm;
+  var isSuper = isAppAdmin_(user);
+  if (!isSuper) {
+    var perm = requireRole_(user.user_id, somityId, ['owner']);
+    if (!perm.ok) return perm;
+  }
 
   var ctx = openSomityById_(somityId);
+  if (!ctx) return { ok: false, error: 'সমিতি পাওয়া যায়নি' };
   var mSh = ctx.ss.getSheetByName('Members');
   var targetRow = findRowByCol_(mSh, 0, body.target_member_id);
   if (!targetRow || String(targetRow.values[7]) !== 'active' || !String(targetRow.values[1])) {
     return { ok: false, error: 'নতুন প্রতিষ্ঠাতা হিসেবে শুধু অ্যাপে যুক্ত সক্রিয় সদস্যকে নির্বাচন করা যাবে' };
   }
 
-  var curOwnerRow = findRowByCol_(mSh, 1, user.user_id);
+  var curOwnerRow = findRowByCol_(mSh, 6, 'owner');
   var now = Date.now();
   var newOwnerUid = String(targetRow.values[1]);
-  var newOwnerPhone = String(targetRow.values[2]);
+  var newOwnerPhone = normalizePhone_(targetRow.values[2]);
+  var oldOwnerUid = curOwnerRow ? String(curOwnerRow.values[1] || '') : '';
+  var oldOwnerPhone = curOwnerRow ? normalizePhone_(curOwnerRow.values[2] || '') : '';
+
+  if (oldOwnerUid && oldOwnerUid === newOwnerUid) {
+    return { ok: false, error: 'এই সদস্য ইতিমধ্যেই প্রতিষ্ঠাতা (Owner) আছেন' };
+  }
 
   mSh.getRange(targetRow.rowIndex, 7).setValue('owner');
   mSh.getRange(targetRow.rowIndex, 13).setValue(now);
-  if (curOwnerRow) {
+  if (curOwnerRow && curOwnerRow.rowIndex !== targetRow.rowIndex) {
     mSh.getRange(curOwnerRow.rowIndex, 7).setValue('admin');
     mSh.getRange(curOwnerRow.rowIndex, 13).setValue(now);
   }
@@ -375,10 +428,14 @@ function handleTransferOwner_(user, body) {
   var sRow = findRowByCol_(master.getSheetByName('Somities'), 0, somityId);
   if (sRow) master.getSheetByName('Somities').getRange(sRow.rowIndex, 7).setValue(newOwnerUid);
   updateMasterMembership_(master, newOwnerPhone, somityId, newOwnerUid, 'owner', 'active');
-  updateMasterMembership_(master, user.phone, somityId, user.user_id, 'admin', 'active');
+  if (oldOwnerUid && oldOwnerPhone) {
+    updateMasterMembership_(master, oldOwnerPhone, somityId, oldOwnerUid, 'admin', 'active');
+  }
 
-  appendAudit_(ctx.ss, user, 'OWNER_TRANSFER', String(targetRow.values[0]), { new_owner: String(targetRow.values[3]) });
-  return { ok: true, message: 'প্রতিষ্ঠাতার দায়িত্ব সফলভাবে হস্তান্তর হয়েছে' };
+  clearAdminOverviewCache_();
+  updatePingCache_(somityId, 'notice', user.name, '', user.user_id, 'notice', '');
+  appendAudit_(ctx.ss, user, 'OWNER_TRANSFER', String(targetRow.values[0]), { new_owner: String(targetRow.values[3]), via_super_admin: isSuper });
+  return { ok: true, message: 'প্রতিষ্ঠাতার দায়িত্ব সফলভাবে ' + String(targetRow.values[3]) + '-এর কাছে হস্তান্তর হয়েছে ✓' };
 }
 
 function handleUpdatePolicy_(user, body) {
@@ -530,147 +587,4 @@ function handleMemberSelfProfileSave_(user, body) {
 
   appendAudit_(ctx.ss, user, 'MEMBER_SELF_PROFILE', String(vals[0]), { area: vals[8], photo_updated: body.photo_url !== undefined });
   return { ok: true, area: vals[8], message: 'আপনার প্রোফাইল (ছবি ও ঠিকানা) আপডেট হয়েছে ✓' };
-}
-
-/* ==================== SOMITY CREATION QUOTA & APP-ADMIN APPROVAL (v2.0.2) ==================== */
-
-function ensureQuotaReqSheet_(master) {
-  var sh = master.getSheetByName('Somity_Quota_Requests');
-  if (!sh) {
-    sh = master.insertSheet('Somity_Quota_Requests');
-    sh.appendRow([
-      'req_id', 'user_id', 'phone', 'name', 'owned_count', 'reason',
-      'status', 'admin_note', 'reviewed_by', 'created_at', 'updated_at'
-    ]);
-    sh.setFrozenRows(1);
-  }
-  return sh;
-}
-
-function computeUserSomityQuota_(master, user) {
-  var uid = String((user && user.user_id) || '');
-  var isSuper = isAppAdmin_(user);
-  var sRows = master.getSheetByName('Somities').getDataRange().getValues();
-  var owned = 0;
-  for (var i = 1; i < sRows.length; i++) {
-    if (String(sRows[i][6]) === uid) owned++;
-  }
-
-  var qSh = ensureQuotaReqSheet_(master);
-  var qRows = qSh.getDataRange().getValues();
-  var approvedSlots = 0;
-  var pendingReq = null;
-  var lastRejected = null;
-  for (var j = 1; j < qRows.length; j++) {
-    if (String(qRows[j][1]) !== uid) continue;
-    var st = String(qRows[j][6] || '');
-    var obj = {
-      req_id: String(qRows[j][0]),
-      reason: String(qRows[j][5] || ''),
-      status: st,
-      admin_note: String(qRows[j][7] || ''),
-      reviewed_by: String(qRows[j][8] || ''),
-      created_at: Number(qRows[j][9] || 0),
-      updated_at: Number(qRows[j][10] || 0)
-    };
-    if (st === 'approved') approvedSlots++;
-    else if (st === 'pending') pendingReq = obj;
-    else if (st === 'rejected') lastRejected = obj;
-  }
-
-  var allowed = isSuper ? 9999 : (1 + approvedSlots);
-  var remaining = Math.max(0, allowed - owned);
-  return {
-    owned: owned,
-    allowed: allowed,
-    remaining: remaining,
-    can_create: isSuper || owned < allowed,
-    pending_request: pendingReq,
-    last_rejected: pendingReq ? null : lastRejected
-  };
-}
-
-function listAllQuotaRequests_(master) {
-  var qSh = ensureQuotaReqSheet_(master);
-  var rows = qSh.getDataRange().getValues();
-  var out = [];
-  for (var i = rows.length - 1; i >= 1; i--) {
-    out.push({
-      req_id: String(rows[i][0]),
-      user_id: String(rows[i][1]),
-      phone: normalizePhone_(rows[i][2]),
-      name: String(rows[i][3] || ''),
-      owned_count: Number(rows[i][4] || 0),
-      reason: String(rows[i][5] || ''),
-      status: String(rows[i][6] || 'pending'),
-      admin_note: String(rows[i][7] || ''),
-      reviewed_by: String(rows[i][8] || ''),
-      created_at: Number(rows[i][9] || 0),
-      updated_at: Number(rows[i][10] || 0)
-    });
-  }
-  return out;
-}
-
-function handleSomityQuotaRequest_(user, body) {
-  var master = getMasterSS_();
-  var quota = computeUserSomityQuota_(master, user);
-  if (quota.can_create) {
-    return { ok: false, error: 'আপনার ইতিমধ্যেই নতুন সমিতি খোলার অনুমতি চালু আছে। সরাসরি নতুন সমিতি খুলতে পারবেন।', somity_quota: quota };
-  }
-  if (quota.pending_request) {
-    return { ok: false, error: 'আপনার একটি আবেদন ইতিমধ্যেই অ্যাপ অ্যাডমিনের অনুমোদনের অপেক্ষায় আছে।', somity_quota: quota };
-  }
-  var reason = String(body.reason || '').trim().slice(0, 240);
-  if (reason.length < 4) {
-    return { ok: false, error: 'নতুন সমিতি খোলার কারণ সংক্ষেপে লিখুন (কমপক্ষে ৪ অক্ষর)' };
-  }
-
-  var qSh = ensureQuotaReqSheet_(master);
-  var reqId = 'QTA_' + Date.now();
-  var now = Date.now();
-  appendPlainTextRow_(qSh, [
-    reqId, user.user_id, user.phone, user.name, quota.owned, reason,
-    'pending', '', '', now, now
-  ], [2]);
-  clearAdminOverviewCache_();
-  pushAdminPingEvent_('app_admin', reqId, 'quota_req', user.user_id, '', user.name);
-
-  return {
-    ok: true,
-    req_id: reqId,
-    status: 'pending',
-    somity_quota: computeUserSomityQuota_(master, user),
-    message: 'নতুন সমিতি খোলার আবেদন অ্যাপ অ্যাডমিনের কাছে পাঠানো হয়েছে ✓'
-  };
-}
-
-function handleAdminQuotaReview_(user, body) {
-  var gate = requireAppAdmin_(user);
-  if (!gate.ok) return gate;
-
-  var reqId = String(body.req_id || '');
-  var decision = String(body.decision || 'approve');
-  var adminNote = String(body.admin_note || '').trim().slice(0, 240);
-
-  var master = getMasterSS_();
-  var qSh = ensureQuotaReqSheet_(master);
-  var rowObj = findRowByCol_(qSh, 0, reqId);
-  if (!rowObj) return { ok: false, error: 'আবেদন পাওয়া যায়নি' };
-
-  var r = rowObj.values;
-  if (String(r[6]) !== 'pending') {
-    return { ok: false, error: 'এই আবেদনটি ইতিমধ্যেই প্রসেস করা হয়েছে (' + r[6] + ')' };
-  }
-
-  var now = Date.now();
-  if (decision === 'reject') {
-    qSh.getRange(rowObj.rowIndex, 7, 1, 5).setValues([['rejected', adminNote || 'অ্যাপ অ্যাডমিন বাতিল করেছেন — প্রয়োজনে পুনরায় আবেদন করুন', user.name, r[9], now]]);
-    clearAdminOverviewCache_();
-    return { ok: true, status: 'rejected', message: 'সমিতি খোলার আবেদন বাতিল করা হয়েছে (ইউজার প্রয়োজনে আবার আবেদন করতে পারবেন)।' };
-  }
-
-  qSh.getRange(rowObj.rowIndex, 7, 1, 5).setValues([['approved', adminNote || '+১ নতুন সমিতি খোলার অনুমতি দেওয়া হলো', user.name, r[9], now]]);
-  clearAdminOverviewCache_();
-  return { ok: true, status: 'approved', message: String(r[3] || 'ইউজার') + '-এর জন্য +১ নতুন সমিতি খোলার ট্যাব ওপেন করা হয়েছে ✓' };
 }

@@ -122,9 +122,82 @@
       }
     },
 
+    checkMandatoryPinChange: function() {
+      var session = FS.Auth ? FS.Auth.getSession() : null;
+      var existing = document.getElementById('fs-force-pin-overlay');
+      if (!session || !session.user || !session.must_change_pin) {
+        if (existing) existing.remove();
+        return false;
+      }
+      if (existing) return true;
+      if (!document.body || typeof document.createElement !== 'function') return true;
+
+      var div = document.createElement('div');
+      div.id = 'fs-force-pin-overlay';
+      div.className = 'applock-overlay';
+      div.innerHTML =
+        '<div class="neo-card applock-card" style="text-align:left;max-width:360px;">' +
+          '<div style="text-align:center;margin-bottom:10px;">' +
+            '<span class="badge badge-coral">নিরাপত্তা বাধ্যতামূলক</span>' +
+            '<h3 style="margin:8px 0 3px;">প্রথম লগইনে নতুন PIN সেট করুন</h3>' +
+            '<div class="muted" style="font-size:12px;">অ্যাডমিনের দেওয়া অস্থায়ী PIN বদলে আপনার নিজস্ব গোপন PIN সেট করুন।</div>' +
+          '</div>' +
+          '<label class="field-lbl">অস্থায়ী PIN (যেটা দিয়ে লগইন করলেন) *</label>' +
+          '<input id="fp-old" type="password" class="neo-input" placeholder="অস্থায়ী PIN দিন" />' +
+          '<label class="field-lbl">আপনার নতুন গোপন PIN (কমপক্ষে ৪ ডিজিট) *</label>' +
+          '<input id="fp-new" type="password" class="neo-input" placeholder="নতুন PIN দিন" />' +
+          '<label class="field-lbl">নতুন PIN পুনরায় দিন *</label>' +
+          '<input id="fp-confirm" type="password" class="neo-input" placeholder="একই নতুন PIN আবার দিন" />' +
+          '<label class="field-lbl">রিকভারি উত্তর (ভবিষ্যতে PIN ভুলে গেলে লাগবে — যেমন: জন্মস্থান)</label>' +
+          '<input id="fp-rec" class="neo-input" placeholder="যেমন: কুমিল্লা" />' +
+          '<div id="fp-err" style="color:var(--accent);font-size:12px;margin-top:6px;min-height:16px;"></div>' +
+          '<button id="btn-fp-save" class="btn btn-coral" style="width:100%;margin-top:8px;">নতুন PIN সেট করে প্রবেশ করুন ✓</button>' +
+          '<button id="btn-fp-logout" class="btn btn-sm" style="width:100%;margin-top:8px;">লগআউট</button>' +
+        '</div>';
+      document.body.appendChild(div);
+
+      var fpSaveBtn = document.getElementById('btn-fp-save');
+      if (fpSaveBtn) {
+        fpSaveBtn.onclick = async function() {
+          var oldP = document.getElementById('fp-old').value.trim();
+          var newP = document.getElementById('fp-new').value.trim();
+          var cfmP = document.getElementById('fp-confirm').value.trim();
+          var recA = document.getElementById('fp-rec').value.trim();
+          var errEl = document.getElementById('fp-err');
+          if (!oldP || newP.length < 4) { errEl.textContent = 'কমপক্ষে ৪ ডিজিটের নতুন PIN দিন'; return; }
+          if (newP === oldP) { errEl.textContent = 'নতুন PIN অবশ্যই অস্থায়ী PIN থেকে আলাদা হতে হবে'; return; }
+          if (newP !== cfmP) { errEl.textContent = 'দুই ঘরের নতুন PIN মেলেনি'; return; }
+          errEl.textContent = '';
+          fpSaveBtn.disabled = true; fpSaveBtn.textContent = 'আপডেট হচ্ছে...';
+          var res = await FS.Auth.changePin(oldP, newP, recA);
+          fpSaveBtn.disabled = false; fpSaveBtn.textContent = 'নতুন PIN সেট করে প্রবেশ করুন ✓';
+          if (!res.ok) { errEl.textContent = res.error || 'PIN পরিবর্তন ব্যর্থ'; return; }
+          var ov = document.getElementById('fs-force-pin-overlay');
+          if (ov) ov.remove();
+          FS.UI.toast('নতুন গোপন PIN সেট হয়েছে ✓');
+          FS.App.afterAuth();
+        };
+      }
+      var fpLogoutBtn = document.getElementById('btn-fp-logout');
+      if (fpLogoutBtn) {
+        fpLogoutBtn.onclick = async function() {
+          var ov = document.getElementById('fs-force-pin-overlay');
+          if (ov) ov.remove();
+          await FS.Auth.logout(true);
+          FS.App.activeSomityId = null;
+          FS.App.route();
+        };
+      }
+      return true;
+    },
+
     _autoRouteIfEligible: function() {
       var session = FS.Auth.getSession();
       if (!session || !session.user) return false;
+      if (session.must_change_pin) {
+        FS.App.checkMandatoryPinChange();
+        return false;
+      }
       // 1. App Super Admin -> auto-open App Control Center directly
       if (FS.Auth.isAppAdmin()) {
         FS.App.inAppAdmin = true;
@@ -153,10 +226,21 @@
       FS.App.stopChatPoll();
       FS.App.activeSomityId = null;
       FS.App.inAppAdmin = false;
+      if (FS.App.checkMandatoryPinChange()) return;
       if (FS.AppLock) FS.AppLock.checkAndShowIfNeeded(false);
       if (FS.Updater) FS.Updater.checkAndEnforce();
       if (!FS.App._autoRouteIfEligible()) {
         FS.App.route();
+      }
+      if (FS.Sync && typeof FS.Sync.hydrateFreshLoginSomities === 'function') {
+        setTimeout(function() { FS.Sync.hydrateFreshLoginSomities(); }, 500);
+      }
+      if (FS.Store && !FS.Store.getGlobal('onboarding_seen_v1', false) && FS.Launcher && typeof FS.Launcher.openOnboardingGuideModal === 'function' && !FS.Auth.isAppAdmin()) {
+        setTimeout(function() {
+          if (!document.getElementById('fs-force-pin-overlay') && !document.getElementById('fs-applock-overlay') && !document.getElementById('fs-force-update-overlay')) {
+            FS.Launcher.openOnboardingGuideModal();
+          }
+        }, 450);
       }
     },
 
@@ -351,6 +435,10 @@
       FS.App.openAppAdmin();
       return;
     }
+    if (tab === 'launcher') {
+      FS.App.backToLauncher();
+      return;
+    }
     if (somityId) FS.App.openSomity(somityId, tab || 'chat');
   };
 
@@ -358,7 +446,7 @@
 
   FS.App.handleBackPress = function() {
     // 1. Respect mandatory Force-Update or App-Lock overlays (never bypass via Back)
-    if (document.getElementById('fs-force-update-overlay') || document.getElementById('fs-applock-overlay')) {
+    if (document.getElementById('fs-force-update-overlay') || document.getElementById('fs-applock-overlay') || document.getElementById('fs-force-pin-overlay')) {
       return 'blocked';
     }
     // 2. Close any open modal dialog first

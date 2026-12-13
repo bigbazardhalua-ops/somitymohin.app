@@ -56,6 +56,63 @@
       return (FS.Store.getQueue(userId, somityId) || []).length;
     },
 
+    getAllPendingCount: function(uid) {
+      var s = FS.Auth ? FS.Auth.getSession() : null;
+      var targetUid = uid || (s && s.user ? s.user.user_id : '');
+      if (!targetUid) return 0;
+      var list = (s && Array.isArray(s.somities)) ? s.somities : [];
+      var total = 0;
+      list.forEach(function(item) {
+        if (item && item.somity_id) total += (FS.Store.getQueue(targetUid, item.somity_id) || []).length;
+      });
+      return total;
+    },
+
+    flushAllPending: async function(uid) {
+      var s = FS.Auth ? FS.Auth.getSession() : null;
+      var targetUid = uid || (s && s.user ? s.user.user_id : '');
+      if (!targetUid) return { ok: true, remaining: 0, flushed: 0 };
+      var list = (s && Array.isArray(s.somities)) ? s.somities : [];
+      var flushed = 0;
+      var remaining = 0;
+      for (var i = 0; i < list.length; i++) {
+        var sid = list[i] && list[i].somity_id;
+        if (!sid) continue;
+        var q = FS.Store.getQueue(targetUid, sid) || [];
+        if (!q.length) continue;
+        try {
+          var pushRes = await FS.Api.call('sync_push', { somity_id: sid, ops: q });
+          if (pushRes && pushRes.ok) {
+            var applied = pushRes.applied_uuids || [];
+            var left = q.filter(function(op) { return applied.indexOf(op.client_uuid) === -1; });
+            flushed += (q.length - left.length);
+            FS.Store.saveQueue(targetUid, sid, left);
+            remaining += left.length;
+          } else {
+            remaining += q.length;
+          }
+        } catch (e) {
+          remaining += q.length;
+        }
+      }
+      if (FS.App && typeof FS.App.updateSyncIndicator === 'function') FS.App.updateSyncIndicator();
+      return { ok: remaining === 0, remaining: remaining, flushed: flushed };
+    },
+
+    hydrateFreshLoginSomities: async function() {
+      var s = FS.Auth ? FS.Auth.getSession() : null;
+      if (!s || !s.user || !Array.isArray(s.somities) || !s.somities.length) return;
+      var uid = s.user.user_id;
+      for (var i = 0; i < s.somities.length && i < 5; i++) {
+        var sid = s.somities[i] && s.somities[i].somity_id;
+        if (!sid) continue;
+        var cur = FS.Store.getSomityState(uid, sid);
+        if (!cur || !Number(cur.last_sync_ts || 0)) {
+          try { await FS.Sync.flushAndPull(sid, true); } catch (e) {}
+        }
+      }
+    },
+
     enqueue: async function(somityId, kind, payload) {
       var s = FS.Auth.getSession();
       if (!s || !s.user) return { ok: false, error: 'লগইন নেই' };
@@ -220,14 +277,16 @@
         var cur = FS.Store.getSomityState(uid, somityId);
         var pullRes = await FS.Api.call('sync_pull', {
           somity_id: somityId,
-          since_ts: fullPull ? 0 : (cur.last_sync_ts || 0)
+          since_ts: fullPull ? 0 : (cur.last_sync_ts || 0),
+          restore_epoch: Number((cur.settings && cur.settings.restore_epoch) || 0)
         });
         if (!pullRes.ok) return pullRes;
 
-        if (pullRes.app_config) {
-          s.app_config = pullRes.app_config;
+        if (pullRes.app_config || Array.isArray(pullRes.pending_invites)) {
+          if (pullRes.app_config) s.app_config = pullRes.app_config;
+          if (Array.isArray(pullRes.pending_invites)) s.pending_invites = pullRes.pending_invites;
           FS.Auth.saveSession(s);
-          if (FS.Updater && pullRes.app_config.apk_update) FS.Updater.checkAndEnforce(pullRes.app_config.apk_update);
+          if (FS.Updater && pullRes.app_config && pullRes.app_config.apk_update) FS.Updater.checkAndEnforce(pullRes.app_config.apk_update);
         }
         var next = {
           role: pullRes.role || cur.role,
@@ -247,6 +306,7 @@
           payment_channels: pullRes.payment_channels || cur.payment_channels || [],
           payment_requests: pullRes.payment_requests || cur.payment_requests || [],
           bank_requests: pullRes.bank_requests || cur.bank_requests || [],
+          loan_requests: pullRes.loan_requests || cur.loan_requests || [],
           bank_accounts: pullRes.bank_accounts || cur.bank_accounts || [],
           bank_txns: pullRes.bank_txns || cur.bank_txns || [],
           assets: pullRes.assets || cur.assets || [],

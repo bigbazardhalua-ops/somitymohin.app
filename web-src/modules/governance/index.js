@@ -66,7 +66,7 @@
         '</div>' +
         '<div id="ex-net-box" class="pay-sim-box" style="font-size:14px;font-weight:700;"></div>' +
         '<label class="field-lbl">পরিশোধের মাধ্যম</label>' +
-        '<select id="ex-acc" class="neo-select"><option value="cash">নগদ (Cash)</option><option value="bkash">বিকাশ</option><option value="nagad">নগদ অ্যাপ</option><option value="bank">ব্যাংক</option></select>' +
+        '<select id="ex-acc" class="neo-select">' + FS.UI.walletOptionsHtml('cash') + '</select>' +
         '<label class="field-lbl">মন্তব্য / রেজোলিউশন নং</label><input id="ex-note" class="neo-input" placeholder="যেমন: সদস্যের আবেদনের প্রেক্ষিতে চূড়ান্ত নিষ্পত্তি" />' +
         '<button id="btn-ex-run" class="btn btn-coral" style="width:100%;margin-top:14px;">চূড়ান্ত নিষ্পত্তি সম্পন্ন ও NOC তৈরি করুন</button>',
         function() {
@@ -178,7 +178,7 @@
       (list.length === 0
         ? '<div class="glass-card muted-center">এখনো কোনো সভা বা AGM সিদ্ধান্ত সংরক্ষণ করা হয়নি।</div>'
         : list.map(function(r) {
-            var m = {}; try { m = JSON.parse(r.meta_json || '{}'); } catch (e) {}
+            var m = FS.safeJson(r.meta_json, {});
             var bCls = r.status === 'অনুমোদিত' ? 'badge-green' : (r.status === 'প্রত্যাখ্যাত' ? 'badge-coral' : 'badge-blue');
             return '<div class="neo-card">' +
               '<div class="row-between"><strong>' + FS.esc(r.title) + '</strong><span class="badge ' + bCls + '">' + FS.esc(r.status) + '</span></div>' +
@@ -236,7 +236,7 @@
       (list.length === 0
         ? '<div class="glass-card muted-center">কোনো শেয়ার হস্তান্তর রেকর্ড নেই। ("সম্পন্ন" স্ট্যাটাস দিলেই মূল শেয়ার আপডেট হবে।)</div>'
         : list.map(function(r) {
-            var m = {}; try { m = JSON.parse(r.meta_json || '{}'); } catch (e) {}
+            var m = FS.safeJson(r.meta_json, {});
             return '<div class="neo-card">' +
               '<div class="row-between"><strong>' + FS.esc(r.title) + '</strong><span class="badge ' + (r.status === 'সম্পন্ন' ? 'badge-green' : 'badge-blue') + '">' + FS.esc(r.status) + '</span></div>' +
               '<div class="muted" style="margin-top:4px;">শেয়ার: <strong>' + FS.toBn(m.share_qty || 0) + '</strong> • মোট মূল্য: ' + FS.taka(m.total_value || 0) + ' • তারিখ: ' + FS.esc(r.record_date) + '</div>' +
@@ -421,13 +421,33 @@
   function renderFiscalAndNoc(body, state, recs, isOwner) {
     var locked = Array.isArray((state.settings || {}).locked_years) ? state.settings.locked_years : [];
     var nocs = recs.filter(function(r) { return r.kind === 'exit_settlement'; }).slice().reverse();
+    var fyArchives = recs.filter(function(r) { return r.kind === 'fiscal_close'; }).slice().reverse().filter(function(r) {
+      var m = FS.safeJson(r.meta_json, {});
+      return !m.unlock && !!m.archive_summary;
+    });
     var curYear = String(new Date().getFullYear());
     var calc = FS.LedgerCalc.compute(state);
 
+    var fyArchHtml = fyArchives.length ? (
+      '<div class="neo-card">' +
+        '<h3 style="margin:0 0 8px;">অর্থবছর আর্কাইভ সারসংক্ষেপ (' + FS.toBn(fyArchives.length) + ')</h3>' +
+        fyArchives.slice(0, 10).map(function(ar) {
+          var meta = FS.safeJson(ar.meta_json, {});
+          var s = meta.archive_summary || {};
+          return '<div class="neo-inset" style="margin-bottom:8px;padding:10px;font-size:12.5px;">' +
+            '<div class="row-between"><strong>অর্থবছর ' + FS.toBn(s.fiscal_year || ar.ref_no) + '</strong>' +
+              '<button class="btn btn-sm btn-blue" data-fy-csv="' + FS.esc(s.fiscal_year || ar.ref_no) + '">CSV ডাউনলোড</button></div>' +
+            '<div class="muted" style="margin-top:4px;">মোট এন্ট্রি: ' + FS.toBn(s.entry_count || 0) + ' • সঞ্চয় জমা: ' + FS.taka(s.savings_in || 0) + ' • উত্তোলন: ' + FS.taka(s.withdraw_out || 0) + '</div>' +
+            '<div class="muted" style="margin-top:2px;">মোট আয়: ' + FS.taka(s.income_total || 0) + ' • মোট ব্যয়: ' + FS.taka(s.expense_total || 0) + ' • ক্লোজিং তহবিল: <strong>' + FS.taka(s.closing_balance || 0) + '</strong></div>' +
+          '</div>';
+        }).join('') +
+      '</div>'
+    ) : '';
+
     body.innerHTML =
       '<div class="neo-card">' +
-        '<h3 style="margin:0 0 6px;">অর্থবছর ক্লোজিং ও লক (Fiscal Year Lock)</h3>' +
-        '<div class="muted" style="margin-bottom:10px;">কোনো অর্থবছর লক করে দিলে সেই বছরের কোনো লেজার এন্ট্রি ভুল করে আর পরিবর্তন বা বাতিল করা যাবে না।</div>' +
+        '<h3 style="margin:0 0 6px;">অর্থবছর ক্লোজিং, আর্কাইভ ও লক</h3>' +
+        '<div class="muted" style="margin-bottom:10px;">অর্থবছর লক করলে সেই বছরের পূর্ণ লেজার ড্রাইভে আর্কাইভ হয়ে স্থায়ীভাবে সংরক্ষিত হবে এবং ভুল করে আর পরিবর্তন করা যাবে না।</div>' +
         '<div class="row-gap" style="margin-bottom:10px;">' +
           (locked.length ? locked.map(function(y) {
             return '<span class="badge badge-coral">🔒 ' + FS.toBn(y) + (isOwner ? ' <button type="button" style="border:none;background:none;color:inherit;font-weight:700;cursor:pointer;" data-fy-un="' + FS.esc(y) + '">✕</button>' : '') + '</span>';
@@ -440,12 +460,13 @@
             '</div>'
           : '') +
       '</div>' +
+      fyArchHtml +
       '<div class="neo-card">' +
         '<h3 style="margin:0 0 8px;">বিদায়ী সদস্যদের ডিজিটাল NOC আর্কাইভ (' + FS.toBn(nocs.length) + ')</h3>' +
         (nocs.length === 0
           ? '<div class="muted-center">সদস্য ট্যাবে গিয়ে যেকোনো সদস্যের "ম্যানেজ → বিদায় সেটেলমেন্ট (NOC)" থেকে নিষ্পত্তি করলে এখানে NOC সনদ সংরক্ষিত থাকবে।</div>'
           : nocs.map(function(n) {
-              var meta = {}; try { meta = JSON.parse(n.meta_json || '{}'); } catch (e) {}
+              var meta = FS.safeJson(n.meta_json, {});
               return '<div class="neo-inset row-between" style="margin-bottom:8px;">' +
                 '<div><strong>' + FS.esc(meta.member_name || n.title) + '</strong> <span class="badge">' + FS.esc(n.ref_no) + '</span>' +
                 '<div class="muted">চূড়ান্ত পরিশোধ: ' + FS.taka(meta.net_payable || 0) + ' • ' + FS.esc(n.record_date) + '</div></div>' +
@@ -474,11 +495,26 @@
         if (r.ok) FS.App.refreshActive(true);
       };
     });
+    body.querySelectorAll('[data-fy-csv]').forEach(function(b) {
+      b.onclick = function() {
+        var yr = b.getAttribute('data-fy-csv');
+        var rows = [['তারিখ', 'পিরিয়ড', 'খাত', 'সদস্য আইডি', 'টাকা', 'মাধ্যম', 'নোট']];
+        (state.ledger || []).forEach(function(tx) {
+          if (String(tx.is_voided) === 'yes') return;
+          if (FS.normalizePeriod(tx.period || '').slice(0, 4) !== yr) return;
+          rows.push([FS.formatDateBn(tx.created_at), tx.period || '', FS.TX_TYPE_LABELS[tx.type] || tx.type, tx.member_id || 'অফিস', Number(tx.amount || 0), FS.WALLET_LABELS[tx.account_type] || tx.account_type, tx.note || '']);
+        });
+        if (global.OfflineXlsx && typeof global.OfflineXlsx.exportCsv === 'function') {
+          global.OfflineXlsx.exportCsv('Ledger_Archive_' + yr + '.csv', rows);
+          FS.UI.toast('অর্থবছর ' + FS.toBn(yr) + ' আর্কাইভ CSV ডাউনলোড হয়েছে ✓');
+        }
+      };
+    });
     body.querySelectorAll('[data-open-noc]').forEach(function(b) {
       b.onclick = function() {
         var rec = nocs.find(function(x) { return x.gov_id === b.getAttribute('data-open-noc'); });
         if (!rec) return;
-        var meta = {}; try { meta = JSON.parse(rec.meta_json || '{}'); } catch (e) {}
+        var meta = FS.safeJson(rec.meta_json, {});
         FS.Governance.openNocCertificateModal(state, meta);
       };
     });

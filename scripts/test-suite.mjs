@@ -37,7 +37,7 @@ async function run() {
   }
 
   // === SECTION 2: GAS Multi-Tenant Backend Integrity ===
-  const gasFiles = ['gas/Code.gs', 'gas/SuperAdminService.gs', 'gas/SheetTemplateService.gs', 'gas/PaymentRequestService.gs', 'gas/FinanceGovService.gs', 'gas/ProToolsService.gs', 'gas/WebPortal.gs', 'gas/TenantManager.gs', 'gas/LedgerChatService.gs', 'gas/BackupService.gs'];
+  const gasFiles = ['gas/Code.gs', 'gas/SuperAdminService.gs', 'gas/SheetTemplateService.gs', 'gas/PaymentRequestService.gs', 'gas/FinanceGovService.gs', 'gas/ProToolsService.gs', 'gas/WebPortal.gs', 'gas/TenantManager.gs', 'gas/MemberLifecycleService.gs', 'gas/LedgerChatService.gs', 'gas/BackupService.gs'];
   const gasFns = new Set();
   let combinedGas = '';
   for (const gf of gasFiles) {
@@ -59,7 +59,7 @@ async function run() {
   const javaClasses = [
     'SomityApplication.java', 'MainActivity.java', 'BootSyncWorker.java',
     'AlarmScheduler.java', 'AlarmReceiver.java', 'BootReceiver.java',
-    'QuickReplyDialogActivity.java', 'SomityGlassWidgetProvider.java'
+    'QuickReplyDialogActivity.java', 'SomityGlassWidgetProvider.java', 'VoiceNotifier.java', 'ApkUpdateManager.java'
   ];
   const javaClassSet = new Set();
   for (const jc of javaClasses) {
@@ -76,6 +76,7 @@ async function run() {
   const bundle = fs.readFileSync('app/src/main/assets/app.bundle.js', 'utf8');
   new vm.Script(bundle, { filename: 'app.bundle.js' });
   const mainJava = fs.readFileSync(`${javaDir}/MainActivity.java`, 'utf8');
+  const apkMgrJava = fs.readFileSync(`${javaDir}/ApkUpdateManager.java`, 'utf8');
   const bridgeMethods = new Set([...mainJava.matchAll(/@JavascriptInterface\s+public\s+\S+\s+([A-Za-z0-9_]+)\s*\(/g)].map(m => m[1]));
   for (const m of bundle.matchAll(/FriendsBridge\.([A-Za-z0-9_]+)/g)) {
     assert(bridgeMethods.has(m[1]), `FriendsBridge.${m[1]} implemented in MainActivity.java`);
@@ -97,7 +98,8 @@ async function run() {
     addEventListener: () => {},
     document: {
       addEventListener: () => {},
-      body: { classList: { toggle: () => {} } },
+      body: { classList: { toggle: () => {} }, appendChild: () => {} },
+      createElement: () => ({ id: '', className: '', innerHTML: '', style: {}, remove: () => {}, appendChild: () => {} }),
       querySelector: () => null,
       querySelectorAll: () => [],
       getElementById: () => null
@@ -196,7 +198,7 @@ async function run() {
   assert(mainJava.includes('new FrameLayout(this)'), 'MainActivity wraps WebView in FrameLayout for exact systemBar insets');
   const chartsTxt = fs.readFileSync('app/src/main/assets/vendor/charts-offline.js', 'utf8');
   assert(chartsTxt.includes('pct > 0'), '0% Donut suppresses stray coral dot');
-  const launcherSrc = fs.readFileSync('web-src/modules/launcher/index.js', 'utf8');
+  const launcherSrc = fs.readFileSync('web-src/modules/launcher/index.js', 'utf8') + fs.readFileSync('web-src/modules/launcher/auth.js', 'utf8');
   assert(!launcherSrc.includes('Google Apps Script সক্রিয়'), 'Public login page hides Apps Script backend info');
 
   // 5.3 Super Admin (01820906716) access vs Non-Super-Admin hard block
@@ -444,8 +446,8 @@ async function run() {
   assert(manifestTxt.includes('REQUEST_INSTALL_PACKAGES'), 'AndroidManifest declares REQUEST_INSTALL_PACKAGES');
   const fpXml = fs.readFileSync('app/src/main/res/xml/file_paths.xml', 'utf8');
   assert(fpXml.includes('updates/'), 'file_paths.xml exposes cache/updates/ for APK installer FileProvider');
-  assert(mainJava.includes('downloadAndInstallApk') && mainJava.includes('canRequestPackageInstalls'), 'MainActivity implements in-app APK downloader & unknown-sources permission flow');
-  assert(mainJava.includes('header[0] != 0x50 || header[1] != 0x4B'), 'MainActivity verifies ZIP/PK magic bytes before opening installer');
+  assert(mainJava.includes('downloadAndInstallApk') && apkMgrJava.includes('canRequestPackageInstalls'), 'MainActivity implements in-app APK downloader & unknown-sources permission flow');
+  assert(apkMgrJava.includes('header[0] != 0x50 || header[1] != 0x4B'), 'MainActivity verifies ZIP/PK magic bytes before opening installer');
 
   // 11.3 GAS Private-Repo Auto-Publish endpoint check
   const saGas = fs.readFileSync('gas/SuperAdminService.gs', 'utf8');
@@ -480,7 +482,7 @@ async function run() {
   assert(appLockSrc.includes('if (guardBound) return;'), 'AppLock prevents duplicate visibilitychange listeners');
   const mpSrcV8 = fs.readFileSync('web-src/modules/members-policy/index.js', 'utf8');
   assert(!mpSrcV8.includes('function renderBackupPreview') && mpSrcV8.includes('canBackup'), 'Dead backup preview removed & Backup tab hidden from regular members');
-  assert(mainJava.includes('parseDriveConfirmUrl') && mainJava.includes('pending_apk_path'), 'MainActivity implements Google Drive HTML confirm auto-bypass & permission-restart resume');
+  assert(apkMgrJava.includes('parseDriveConfirmUrl') && apkMgrJava.includes('pending_apk_path'), 'MainActivity implements Google Drive HTML confirm auto-bypass & permission-restart resume');
   const saBkGas = fs.readFileSync('gas/BackupService.gs', 'utf8');
   assert(saBkGas.includes('Payment_Channels') && saBkGas.includes('Governance_Records') && saBkGas.includes('pruneSmartBackupSlots_'), 'BackupService restores all 17 tabs & enforces 8-slot smart pruning');
 
@@ -520,9 +522,9 @@ async function run() {
   // 13.4 Static verification of Dual-Role Home Card, Clean 2-Tab Member Ledger, Passbook PDF/WA & Safety Confirmations
   const homeV9 = fs.readFileSync('web-src/modules/somity-home/index.js', 'utf8');
   assert(homeV9.includes('আমার সদস্য পোর্টাল') && homeV9.includes('qa-bulk-collect'), 'Home shows Dual-Role Member Status card + Bulk Collect button');
-  const lgV9 = fs.readFileSync('web-src/modules/ledger/index.js', 'utf8');
+  const lgV9 = fs.readFileSync('web-src/modules/ledger/index.js', 'utf8') + fs.readFileSync('web-src/modules/ledger/schemes-audit.js', 'utf8');
   assert(lgV9.includes('renderMemberOwnPassbook') && lgV9.includes('openBulkCollectModal') && lgV9.includes('FS.UI.confirmModal'), 'Ledger provides 2-tab member view, bulk modal & safety confirmations');
-  const mpV9 = fs.readFileSync('web-src/modules/members-policy/index.js', 'utf8');
+  const mpV9 = fs.readFileSync('web-src/modules/members-policy/index.js', 'utf8') + fs.readFileSync('web-src/modules/members-policy/policy-settings.js', 'utf8');
   assert(mpV9.includes('openSelfProfileModal') && mpV9.includes('pb-pdf') && mpV9.includes('FS.UI.confirmModal'), 'Members module includes Self Profile edit, Passbook PDF/WA & confirmations');
 
   // === SECTION 14: v2.0.0 Zero-PII Client, Production Strip Architecture, Bloat Cleaner & AI Handoff ===
@@ -660,8 +662,8 @@ async function run() {
   assert(FS.App.inAppAdmin === false, 'exitAppAdmin returns cleanly to Launcher');
 
   // 17.4 Static verification of Hidden 5-Tap Logo Shortcut & Hybrid Switch UI
-  const lnV23 = fs.readFileSync('web-src/modules/launcher/index.js', 'utf8');
-  assert(lnV23.includes('auth-logo-tap') && lnV23.includes('openHiddenAdminShortcutModal'), 'Login page includes hidden 5-tap logo shortcut with zero visible Admin icon');
+  const lnV23 = fs.readFileSync('web-src/modules/launcher/index.js', 'utf8') + fs.readFileSync('web-src/modules/launcher/auth.js', 'utf8');
+  assert(!lnV23.includes('auth-logo-tap') && !lnV23.includes('openHiddenAdminShortcutModal'), 'Login page is clean with 5-tap shortcut completely removed (v2.0.6)');
   const shV23 = fs.readFileSync('web-src/modules/somity-home/index.js', 'utf8');
   assert(shV23.includes('data-ws-view="admin"') && shV23.includes('data-ws-view="member"') && shV23.includes('আমার লেনদেন ও সমিতির আয়-ব্যয়'), 'Somity Home renders Admin/Member toggle & privacy-filtered feed');
   const lgV23 = fs.readFileSync('web-src/modules/ledger/index.js', 'utf8');
@@ -707,10 +709,310 @@ async function run() {
   const arV25 = fs.readFileSync(`${javaDir}/AlarmReceiver.java`, 'utf8');
   assert(arV25.includes('morning_digest') && arV25.includes('fs_morning_digest_sync'), 'AlarmReceiver triggers morning digest BootSyncWorker');
   assert(mainJava.includes('saveRoleNotificationConfig') && mainJava.includes('setVoiceNotifEnabled') && mainJava.includes('isVoiceNotifEnabled'), 'MainActivity exposes role notification & voice toggle bridge methods');
-  const lnV25 = fs.readFileSync('web-src/modules/launcher/index.js', 'utf8');
+  const lnV25 = fs.readFileSync('web-src/modules/launcher/auth.js', 'utf8');
   assert(lnV25.includes('btn-voice-toggle') && lnV25.includes('বাংলা ভয়েস নোটিফিকেশন'), 'Account modal includes Bengali Voice Notification toggle');
 
-  console.log(`✅ ALL ${passed}/${passed} v2.0.5 TESTS PASSED (Role-Targeted Admin Voice + Status Bar + Deduplication + Quiet Hours 12AM-6AM + 6:05AM Morning Digest).`);
+  // === SECTION 20: v2.0.6 Admin Temp PIN + Mandatory First-Login Change, Consent Invites, Clean Launcher, 5-Tap Removal & Clean Invite Code ===
+  // 20.1 Owner A adds brand-new member with Admin-Set Temporary PIN -> must_change_pin=true -> same PIN rejected -> new PIN + recovery clears lock!
+  await FS.Auth.logout();
+  await FS.Auth.login('01711000001', '1234'); // Owner A
+  const tempPinHash = await FS.Auth.hashPin('01733000001', '4321');
+  const addTempMem = await FS.Api.call('member_add_shadow', {
+    somity_id: sidA, name: 'অস্থায়ী পিন সদস্য', phone: '01733000001', shares: 1,
+    initial_pin: '4321', initial_pin_hash: tempPinHash
+  });
+  assert(addTempMem.ok && addTempMem.temp_pin_set === true && addTempMem.auto_linked === true, 'Admin added brand-new member with temporary PIN');
+
+  await FS.Auth.logout();
+  const logTemp = await FS.Auth.login('01733000001', '4321');
+  assert(logTemp.ok && logTemp.must_change_pin === true, 'First login with temp PIN enforces must_change_pin=true');
+  assert(!FS.Auth.getSession().offline_pin_hash, 'Offline unlock hash NOT stored until mandatory PIN change completes');
+  assert(FS.App._autoRouteIfEligible() === false, 'Auto-routing paused while must_change_pin is active');
+
+  const badSamePin = await FS.Auth.changePin('4321', '4321', 'চট্টগ্রাম');
+  assert(!badSamePin.ok, 'Cannot reuse temporary PIN as new PIN');
+  const okNewPin = await FS.Auth.changePin('4321', '8765', 'চট্টগ্রাম');
+  assert(okNewPin.ok && FS.Auth.getSession().must_change_pin === false && !!FS.Auth.getSession().offline_pin_hash, 'Mandatory PIN change clears lock, sets recovery & enables offline hash');
+  await FS.Auth.logout();
+  const logAfterChange = await FS.Auth.login('01733000001', '8765');
+  assert(logAfterChange.ok && logAfterChange.must_change_pin === false, 'Subsequent login with new PIN succeeds with must_change_pin=false');
+
+  // 20.2 Consent Invite Flow: Admin of another somity adds an ALREADY-REGISTERED user -> NO PIN overwrite, sends Consent Invite + Notification -> User Approves!
+  await FS.Auth.logout();
+  await FS.Auth.login('01711000004', '1234'); // Manager D (Owner of somMgr)
+  const invExisting = await FS.Api.call('member_add_shadow', {
+    somity_id: somMgr.somity.somity_id, name: 'করিম মিয়া', phone: '01711000002', shares: 2,
+    initial_pin: '0000', initial_pin_hash: 'ignored_must_not_overwrite'
+  });
+  assert(invExisting.ok && invExisting.invited === true && !!invExisting.invite_id, 'Adding existing user creates Consent Invite instead of force-adding or overwriting PIN');
+  const dupInv = await FS.Api.call('member_add_shadow', {
+    somity_id: somMgr.somity.somity_id, name: 'করিম মিয়া', phone: '01711000002', shares: 2
+  });
+  assert(!dupInv.ok, 'Duplicate pending consent invite blocked');
+
+  // User B logs in with ORIGINAL PIN (proves PIN was NOT overwritten!), receives ping notification & pending_invites, then ACCEPTS!
+  await FS.Auth.logout();
+  const logBInv = await FS.Auth.login('01711000002', '5678');
+  assert(logBInv.ok && Array.isArray(logBInv.pending_invites) && logBInv.pending_invites.some(i => i.invite_id === invExisting.invite_id), 'Existing user PIN untouched & pending consent invite delivered on login');
+  const fpUsrInv = await FS.Api.fastPing('', '', false, logBInv.user.user_id);
+  assert(fpUsrInv.ok && fpUsrInv.admin_events.some(e => e.scope === 'user_invite' && e.id === invExisting.invite_id), 'Targeted user_invite ping notification queued for invited user');
+  const accInv = await FS.Api.call('member_invite_respond', { invite_id: invExisting.invite_id, decision: 'accept' });
+  assert(accInv.ok && accInv.status === 'accepted' && accInv.somities.some(s => s.somity_id === somMgr.somity.somity_id) && accInv.pending_invites.length === 0, 'User approving consent invite joins the new somity cleanly');
+
+  // 20.3 Static Verification of v2.0.6 UI/Security/Migration Requirements
+  const lnV26 = fs.readFileSync('web-src/modules/launcher/index.js', 'utf8') + fs.readFileSync('web-src/modules/launcher/auth.js', 'utf8');
+  assert(!lnV26.includes('auth-logo-tap') && !lnV26.includes('openHiddenAdminShortcutModal'), '5-tap hidden shortcut completely removed from launcher');
+  assert(lnV26.includes('(isSuperAdmin || list.length === 0)') && lnV26.includes("s.role !== 'member' ? '<span class=\"badge\">কোড:"), 'Launcher hides Create/Join for joined users & hides invite code badge for regular members');
+  assert(lnV26.includes('renderPendingInvitesHtml') && lnV26.includes('bindPendingInviteButtons'), 'Shared Consent Invite renderer & binder present with zero duplication');
+  const shV26 = fs.readFileSync('web-src/modules/somity-home/index.js', 'utf8');
+  assert(shV26.includes('renderPendingInvitesHtml') && shV26.includes('FS-[A-Z0-9-]+'), 'Somity Home shows pending consent invites & strips invite code from first-page pinned notice for members');
+  const tmGasV26 = fs.readFileSync('gas/TenantManager.gs', 'utf8') + fs.readFileSync('gas/MemberLifecycleService.gs', 'utf8');
+  assert(!tmGasV26.includes('সফলভাবে চালু হয়েছে। ইনভাইট কোড:') && tmGasV26.includes('handleRespondMemberInvite_'), 'Welcome pinned notice omits invite code & GAS implements Consent Invite approval');
+  const mpV26 = fs.readFileSync('web-src/modules/members-policy/index.js', 'utf8');
+  assert(mpV26.includes('id="am-pin"') && mpV26.includes('btn-tpin-sms') && mpV26.includes('btn-tpin-wa'), 'Add member modal supports optional temp PIN + 1-tap SMS/WhatsApp share');
+  const rtV26 = fs.readFileSync('web-src/entries/runtime.entry.js', 'utf8');
+  assert(rtV26.includes('fs-force-pin-overlay') && rtV26.includes('checkMandatoryPinChange'), 'Runtime enforces zero-bypass mandatory PIN change overlay & blocks Back button');
+  const saGasV26 = fs.readFileSync('gas/SuperAdminService.gs', 'utf8');
+  assert(saGasV26.includes('ensureUsersMustChangePinCol_') && saGasV26.includes('ensureMemberInvitesSheet_'), 'SheetFixer auto-migrates Users must_change_pin column & Member_Invites tab');
+
+  // === SECTION 21: v2.0.7 Biometric Fingerprint Lock, Voice Test, Battery Check, ping_key Hardening, ScriptProperties Pruner & Crash_Logs ===
+  // 21.1 ping_key Security: unauthorized app_admin=1 or uid probing with wrong/missing pk is strictly blocked!
+  const badPingAa = await FS.Api.fastPing('', '', true, 'U_FAKE', 'WRONG_PK');
+  assert(badPingAa.ok && badPingAa.admin_events.length === 0, 'Unauthenticated app_admin=1 probe with wrong pk returns 0 events');
+  const badPingUid = await FS.Api.fastPing('', '', false, logBInv.user.user_id, '');
+  assert(badPingUid.ok && badPingUid.admin_events.length === 0, 'Unauthenticated uid invite probe without pk returns 0 events');
+
+  // 21.2 Remote Crash_Logs Reporting with Zero-PII Phone Sanitization & Super Admin View/Clear
+  FS.ErrorLog.clear();
+  FS.ErrorLog.push('test.js', 'Crash near 01799887766 failed', 'at line 12 (01811223344)');
+  const repCrash = await FS.ErrorLog.reportPending();
+  assert(repCrash.ok && repCrash.saved === 1, 'ErrorLog uploads pending errors to Crash_Logs');
+  const repAgain = await FS.ErrorLog.reportPending();
+  assert(repAgain.ok && repAgain.saved === 0, 'Already-reported errors are not uploaded twice');
+
+  await FS.Auth.logout();
+  await FS.Auth.login('01820906716', '9999'); // Super Admin
+  const ovCrash = await FS.Api.call('admin_overview', {});
+  assert(ovCrash.ok && Array.isArray(ovCrash.crash_logs) && ovCrash.crash_logs.length >= 1, 'Super Admin overview displays remote Crash_Logs');
+  assert(!ovCrash.crash_logs[0].message.includes('01799887766') && ovCrash.crash_logs[0].message.includes('[PHONE]'), 'Crash_Logs strictly strips BD phone numbers (Zero-PII)');
+  const clrCrash = await FS.Api.call('admin_crash_logs_clear', {});
+  assert(clrCrash.ok, 'Super Admin cleared Crash_Logs cleanly');
+  const fixV27 = await FS.Api.call('admin_sheet_fixer', {});
+  assert(fixV27.ok && typeof fixV27.pruned_ping_keys === 'number', 'SheetFixer reports ScriptProperties ping cleanup count');
+
+  // 21.3 Static Verification of BiometricPrompt, Voice Test, Battery Check, 500KB Pruner & 15-Day Sliding Session
+  const gradleV27 = fs.readFileSync('app/build.gradle', 'utf8');
+  assert(gradleV27.includes('androidx.biometric:biometric:1.1.0'), 'Gradle includes androidx.biometric dependency');
+  assert(manifestTxt.includes('USE_BIOMETRIC'), 'AndroidManifest declares USE_BIOMETRIC permission');
+  assert(mainJava.includes('canUseBiometric') && mainJava.includes('authenticateBiometric') && mainJava.includes('testVoiceNotification') && mainJava.includes('isBatteryOptIgnored') && mainJava.includes('savePingKey'), 'MainActivity exposes Biometric, VoiceTest, BatteryOpt & PingKey bridge methods');
+  const alV27 = fs.readFileSync('web-src/core/app-lock.js', 'utf8');
+  assert(alV27.includes('isBiometricEnabled') && alV27.includes('onAndroidBiometricResult') && alV27.includes('btn-al-bio'), 'FS.AppLock unifies Device Fingerprint/Biometric Lock cleanly');
+  const lnV27 = fs.readFileSync('web-src/modules/launcher/auth.js', 'utf8');
+  assert(lnV27.includes('btn-bio-toggle') && lnV27.includes('btn-voice-test') && lnV27.includes('btn-bat-opt') && lnV27.includes('btn-err-report'), 'Account modal provides Biometric toggle, 1-tap Voice Test, Battery check & Error Report');
+  const codeGsV27 = fs.readFileSync('gas/Code.gs', 'utf8');
+  assert(codeGsV27.includes('pruneStalePingProperties_') && codeGsV27.includes('computePingKey_') && codeGsV27.includes('15 * 86400000'), 'GAS implements ScriptProperties 500KB pruner, ping_key auth & 15-day sliding session');
+  const vnV27 = fs.readFileSync(`${javaDir}/VoiceNotifier.java`, 'utf8');
+  assert(vnV27.includes('speakTest') && vnV27.includes('speakInternal'), 'VoiceNotifier shares single speakInternal without code duplication');
+  const aaV27 = fs.readFileSync('web-src/modules/app-admin/index.js', 'utf8');
+  assert(aaV27.includes('btn-sa-clear-crash') && aaV27.includes('pruned_ping_keys'), 'App Admin Control Center includes Crash_Logs viewer & cleanup readout');
+
+  // === SECTION 22: v2.0.8 In-App Loan Request + Guarantor Consent, Safe Phone Migration & Hardened Owner Transfer ===
+  // 22.1 Member B applies for a loan in Somity A naming Owner A (M_001) as Guarantor -> Guarantor accepts -> Admin approves & disburses!
+  await FS.Auth.logout();
+  await FS.Auth.login('01711000002', '5678'); // Member B
+  const badSelfGuar = await FS.Api.call('loan_req_submit', { somity_id: sidA, amount: 5000, emi_count: 5, purpose: 'ব্যবসা', guarantor_member_id: shadowMid });
+  assert(!badSelfGuar.ok, 'Member cannot select self as guarantor');
+  const lrSub = await FS.Api.call('loan_req_submit', { somity_id: sidA, amount: 5000, emi_count: 5, purpose: 'দোকান মালামাল ক্রয়', guarantor_member_id: 'M_001' });
+  assert(lrSub.ok && lrSub.status === 'awaiting_guarantor', 'Loan request with app-user guarantor starts in awaiting_guarantor state');
+
+  // Owner A (M_001) sees guarantor request, cannot approve BEFORE guarantor accepts, then accepts guarantee -> approves & disburses!
+  await FS.Auth.logout();
+  await FS.Auth.login('01711000001', '1234'); // Owner A
+  const badEarlyApp = await FS.Api.call('loan_req_review', { somity_id: sidA, lreq_id: lrSub.lreq_id, decision: 'approve' });
+  assert(!badEarlyApp.ok, 'Admin blocked from approving loan before guarantor consents');
+  const guarAcc = await FS.Api.call('loan_req_guarantor', { somity_id: sidA, lreq_id: lrSub.lreq_id, decision: 'accept' });
+  assert(guarAcc.ok && guarAcc.status === 'pending', 'Guarantor consent moves loan request to pending admin review');
+  const fpLoanAdm = await FS.Api.fastPing('', sidA, false);
+  assert(fpLoanAdm.ok && fpLoanAdm.admin_events.some(e => e.type === 'loan_req'), 'Somity Admin receives role-targeted loan_req voice/status ping');
+  const lrApp = await FS.Api.call('loan_req_review', { somity_id: sidA, lreq_id: lrSub.lreq_id, decision: 'approve', profit_rate: 10, account_type: 'cash' });
+  assert(lrApp.ok && lrApp.status === 'approved' && !!lrApp.loan_id, 'Admin approves & disburses loan request via shared handleLoanAdvancedCreate_');
+
+  // 22.2 Safe Mobile Number Migration (PIN verification -> duplicate blocked -> App Admin approves -> migrates across somities!)
+  await FS.Auth.logout();
+  await FS.Auth.login('01733000001', '8765'); // Temp-PIN user who changed PIN to 8765 in Section 20
+  const badPhPin = await FS.Api.call('phone_change_request', { current_pin: '0000', current_pin_hash: 'wrong', new_phone: '01733999999', reason: 'সিম হারিয়ে গেছে' });
+  assert(!badPhPin.ok, 'Phone migration rejects wrong current PIN');
+  const okCurH = await FS.Auth.hashPin('01733000001', '8765');
+  const badDupPh = await FS.Api.call('phone_change_request', { current_pin: '8765', current_pin_hash: okCurH, new_phone: '01711000001', reason: 'সিম পরিবর্তন' });
+  assert(!badDupPh.ok, 'Phone migration rejects already-registered phone number');
+  const phReq = await FS.Api.call('phone_change_request', { current_pin: '8765', current_pin_hash: okCurH, new_phone: '01733999999', reason: 'পুরোনো সিম হারিয়ে গেছে' });
+  assert(phReq.ok && phReq.status === 'pending', 'Phone migration request submitted cleanly');
+
+  await FS.Auth.logout();
+  await FS.Auth.login('01820906716', '9999'); // Super Admin
+  const ovPhm = await FS.Api.call('admin_overview', {});
+  assert(ovPhm.ok && ovPhm.stats.pending_phone_changes >= 1 && ovPhm.phone_change_requests.some(p => p.req_id === phReq.req_id), 'Super Admin sees pending phone migration request');
+  const newLoginH = await FS.Auth.hashPin('01733999999', '8765');
+  const phApp = await FS.Api.call('admin_phone_change_review', { req_id: phReq.req_id, decision: 'approve', new_pin_hash: newLoginH });
+  assert(phApp.ok && phApp.status === 'approved' && phApp.migrated_somities >= 1, 'Super Admin migrated user phone across Master & Somity sheets');
+
+  await FS.Auth.logout();
+  const oldLogFail = await FS.Auth.login('01733000001', '8765');
+  assert(!oldLogFail.ok, 'Old phone number can no longer log in after migration');
+  const newLogOk = await FS.Auth.login('01733999999', '8765');
+  assert(newLogOk.ok && newLogOk.somities.some(s => s.somity_id === sidA), 'New phone logs in with all somities & passbook intact');
+
+  // 22.3 Hardened Ownership Transfer (Owner transfers somMgr to Member B -> Owner becomes Admin, Member B becomes Owner)
+  await FS.Auth.logout();
+  await FS.Auth.login('01711000004', '1234'); // Manager D (Owner of somMgr)
+  const pullMgr22 = await FS.Api.call('sync_pull', { somity_id: somMgr.somity.somity_id, since_ts: 0 });
+  const memBInMgr = pullMgr22.members.find(m => m.user_id === regB.user.user_id);
+  const trOwn = await FS.Api.call('member_transfer_owner', { somity_id: somMgr.somity.somity_id, target_member_id: memBInMgr.member_id });
+  assert(trOwn.ok, 'Owner transferred ownership cleanly to active app member');
+
+  // 22.4 Static Verification of v2.0.8 UI & 18-Tab Backup
+  const bkGasV28 = fs.readFileSync('gas/BackupService.gs', 'utf8');
+  assert(bkGasV28.includes("'Loan_Requests'"), 'BackupService includes Loan_Requests in 18-tab backup/restore');
+  const lgV28 = fs.readFileSync('web-src/modules/ledger/loans.js', 'utf8');
+  assert(lgV28.includes('btn-mem-loan-apply') && lgV28.includes('data-gr-act') && lgV28.includes('data-lr-app'), 'Ledger includes member loan application, guarantor consent & admin review queue');
+  const lnV28 = fs.readFileSync('web-src/modules/launcher/auth.js', 'utf8');
+  assert(lnV28.includes('btn-ph-mig-open') && lnV28.includes('openPhoneMigrationModal'), 'Account modal includes Safe Phone Migration request flow');
+  const aaV28 = fs.readFileSync('web-src/modules/app-admin/index.js', 'utf8');
+  assert(aaV28.includes('sa-tab-phm') && aaV28.includes('renderPhoneChangesTab'), 'App Control Center includes Phone Migration approval tab');
+
+  // === SECTION 23: v2.0.9 Fast Search/Filters, Chat Pagination, Fiscal Year Archiving & 3-Slide Bangla Onboarding Guide ===
+  // 23.1 Fiscal Year Close creates archive_summary with exact entry count & financial totals while preserving double-entry!
+  await FS.Auth.logout();
+  await FS.Auth.login('01711000001', '1234'); // Owner A
+  const curYrStr = FS.curPeriod().slice(0, 4);
+  const fyArchRes = await FS.Api.call('fiscal_year_close', { somity_id: sidA, fiscal_year: curYrStr, closing_balance: 50000, unlock: false });
+  assert(fyArchRes.ok && fyArchRes.archive_summary && fyArchRes.archive_summary.fiscal_year === curYrStr && fyArchRes.archive_summary.entry_count >= 1, 'Fiscal year close builds archive_summary with exact entry count & totals');
+  const pullArch = await FS.Api.call('sync_pull', { somity_id: sidA, since_ts: 0 });
+  assert(FS.LedgerCalc.compute(pullArch).doubleEntryOk, 'Double-entry stays 100% intact after fiscal year archiving');
+  await FS.Api.call('fiscal_year_close', { somity_id: sidA, fiscal_year: curYrStr, unlock: true });
+
+  // 23.2 Static Verification of Fast Search, Filters, Pagination, Chat Cap, Archive UI, Login Help & 3-Slide Guide
+  const mpV29 = fs.readFileSync('web-src/modules/members-policy/index.js', 'utf8');
+  assert(mpV29.includes('data-mf="due"') && mpV29.includes('mem-area-filter') && mpV29.includes('btn-mem-more'), 'Members directory supports privacy-safe Due filter, Area dropdown & pagination');
+  const lgV29 = fs.readFileSync('web-src/modules/ledger/index.js', 'utf8');
+  assert(lgV29.includes('id="tx-search"') && lgV29.includes('id="tx-year-filter"') && lgV29.includes('btn-tx-more'), 'Ledger history includes fast search, year filter & load-more pagination');
+  const chV29 = fs.readFileSync('web-src/modules/chat/index.js', 'utf8');
+  assert(chV29.includes('chatPageLimit') && chV29.includes('btn-chat-load-more'), 'Chat implements 100-message room pagination with Load More button');
+  const lcsV29 = fs.readFileSync('gas/LedgerChatService.gs', 'utf8');
+  assert(lcsV29.includes('chat.length > 400') && lcsV29.includes('olderPinned'), 'GAS initial sync caps chat to latest 400 while preserving all pinned notices');
+  const fgV29 = fs.readFileSync('gas/FinanceGovService.gs', 'utf8');
+  assert(fgV29.includes('Ledger_Archive_') && fgV29.includes('archive_summary'), 'GAS fiscal_year_close writes Drive JSON archive & summary metadata');
+  const govV29 = fs.readFileSync('web-src/modules/governance/index.js', 'utf8');
+  assert(govV29.includes('data-fy-csv') && govV29.includes('অর্থবছর আর্কাইভ সারসংক্ষেপ'), 'Governance renders Fiscal Year Archive Summary & 1-tap CSV export');
+  const lnV29 = fs.readFileSync('web-src/modules/launcher/auth.js', 'utf8');
+  assert(lnV29.includes('btn-auth-help') && lnV29.includes('openLoginHelpModal') && lnV29.includes('openOnboardingGuideModal') && lnV29.includes('btn-acc-guide'), 'Launcher includes Login Help modal & 3-slide Bangla Onboarding Guide');
+  const rtV29 = fs.readFileSync('web-src/entries/runtime.entry.js', 'utf8');
+  assert(rtV29.includes('onboarding_seen_v1') && rtV29.includes('openOnboardingGuideModal'), 'Runtime triggers 3-slide guide once for new regular users');
+
+  // === SECTION 24: v2.1.0 Zero-Loss Sync, Safe Logout Queue Flush, Cloud User Prefs, Restore Epoch & Bug Fixes ===
+  // 24.1 Cloud User Preferences Persist Across Logout / Clear Data / Fresh Login!
+  await FS.Auth.logout(true);
+  await FS.Auth.login('01711000001', '1234'); // Owner A
+  const savePrefRes = await FS.Api.call('user_prefs_save', {
+    prefs: { theme: 'dark-glass', ui_mode: 'pro', voice_notif_enabled: false, chat_sound: false, onboarding_seen_v1: true }
+  });
+  assert(savePrefRes.ok && savePrefRes.user_prefs.theme === 'dark-glass' && savePrefRes.user_prefs.ui_mode === 'pro', 'user_prefs_save persists user settings in cloud');
+  FS.setTheme('neoglass-light', true);
+  FS.setUiMode('simple', true);
+  FS.Store.setGlobal('voice_notif_enabled', true);
+  await FS.Auth.logout(true);
+  const relogPrefs = await FS.Auth.login('01711000001', '1234');
+  assert(relogPrefs.ok && relogPrefs.user_prefs && relogPrefs.user_prefs.theme === 'dark-glass', 'Fresh login returns saved cloud user_prefs');
+  assert(FS.getTheme() === 'dark-glass' && FS.getUiMode() === 'pro' && FS.Store.getGlobal('voice_notif_enabled', true) === false, 'Cloud user_prefs automatically restored after Clear Data / Logout');
+  await FS.Api.call('user_prefs_save', { prefs: { theme: 'neoglass-light', ui_mode: 'simple', voice_notif_enabled: true } });
+
+  // 24.2 Safe Logout Auto-Flushes Pending Offline Queue across all somities (Zero Offline Data Loss!)
+  const sNow24 = FS.Auth.getSession();
+  const uid24 = sNow24.user.user_id;
+  FS.Store.saveQueue(uid24, sidA, [{
+    client_uuid: 'OP_PRE_LOGOUT_FLUSH_210',
+    kind: 'ledger_add',
+    payload: { member_id: 'M_001', type: 'installment', amount: 500, account_type: 'cash', period: FS.curPeriod(), note: 'লগআউট পূর্ববর্তী অটো-ফ্লাশ' }
+  }]);
+  assert(FS.Sync.getAllPendingCount(uid24) === 1, 'Pending offline queue detected before logout');
+  const safeLoRes = await FS.Auth.logout();
+  assert(safeLoRes.ok && FS.Sync.getAllPendingCount(uid24) === 0, 'Safe logout auto-flushed pending offline queue to cloud before clearing session');
+  await FS.Auth.login('01711000001', '1234');
+  const pullAfterLo = await FS.Api.call('sync_pull', { somity_id: sidA, since_ts: 0 });
+  assert(pullAfterLo.ledger.some(t => t.client_uuid === 'OP_PRE_LOGOUT_FLUSH_210'), 'Auto-flushed offline entry preserved 100% after logout & re-login');
+
+  // 24.3 Cloud Restore bumps restore_epoch -> stale clients auto-forced to full pull (is_delta: false)!
+  await FS.Auth.logout(true);
+  await FS.Auth.login('01820906716', '9999'); // Super Admin
+  const bkSnap24 = await FS.Api.call('backup_create', { somity_id: sidA });
+  assert(bkSnap24.ok && !!bkSnap24.file_id, 'Created fresh cloud backup for restore_epoch test');
+  const rst24 = await FS.Api.call('backup_restore', { somity_id: sidA, file_id: bkSnap24.file_id });
+  assert(rst24.ok, 'Cloud restore succeeded');
+  await FS.Auth.logout(true);
+  await FS.Auth.login('01711000001', '1234');
+  const stalePull = await FS.Api.call('sync_pull', { somity_id: sidA, since_ts: Date.now() - 5000, restore_epoch: 0 });
+  assert(stalePull.ok && stalePull.is_delta === false && Number(stalePull.settings.restore_epoch || 0) > 0, 'Stale delta client automatically forced to clean full pull after cloud restore');
+
+  // 24.4 Static Verification of v2.1.0 Bug Fixes, Plain-Text Restore, Memberships Sync & Headless Guards
+  const bkGasV210 = fs.readFileSync('gas/BackupService.gs', 'utf8');
+  assert(bkGasV210.includes('PLAIN_TEXT_COLS') && bkGasV210.includes('restore_epoch') && bkGasV210.includes('updateMasterMembership_') && bkGasV210.includes('Loan_Requests: objListToRows'), 'BackupService preserves plain-text formats, bumps restore_epoch, re-syncs Memberships & includes Loan_Requests');
+  const lcsV210 = fs.readFileSync('gas/LedgerChatService.gs', 'utf8');
+  assert(lcsV210.includes('serverRestoreEpoch') && lcsV210.includes('clientRestoreEpoch'), 'LedgerChatService forces full pull when server restore_epoch advances');
+  const codeV210 = fs.readFileSync('gas/Code.gs', 'utf8');
+  assert(codeV210.includes('handleUserPrefsSave_') && codeV210.includes('prefs_json') && codeV210.includes('reqPk && (reqPk === computePingKey_(userUid, false) ||'), 'Code.gs implements cloud user_prefs_save & fixes fastPing operator precedence');
+  const tmV210 = fs.readFileSync('gas/MemberLifecycleService.gs', 'utf8');
+  assert(tmV210.includes('Join_Requests') && tmV210.includes('Pin_Resets') && tmV210.includes('invShM'), 'Phone migration also updates Join_Requests, Member_Invites & invalidates old Pin_Resets');
+  const rtV210 = fs.readFileSync('web-src/entries/runtime.entry.js', 'utf8');
+  assert(rtV210.includes("typeof document.createElement !== 'function'") && rtV210.includes('hydrateFreshLoginSomities'), 'Runtime guards headless createElement & auto-hydrates fresh login somities');
+  const alV210 = fs.readFileSync('web-src/core/app-lock.js', 'utf8');
+  assert(alV210.includes("typeof document.createElement !== 'function'"), 'AppLock guards headless createElement cleanly');
+
+  // === SECTION 25: v2.1.1 GAS Quota Protection, Per-Somity Locks, Role-First Light Sync, Batch SheetFixer & Deduplication ===
+  // 25.1 Shared FS.safeJson & FS.UI.walletOptionsHtml helpers
+  assert(FS.safeJson('{"a":1}', {}).a === 1 && FS.safeJson('invalid_json', { ok: false }).ok === false, 'FS.safeJson parses valid JSON and falls back cleanly');
+  const wHtml = FS.UI.walletOptionsHtml('bkash', ['bkash', 'nagad', 'bank', 'cash']);
+  assert(wHtml.includes('value="bkash" selected') && wHtml.includes('value="cash"') && wHtml.includes('value="bank"'), 'FS.UI.walletOptionsHtml renders selected wallet options cleanly');
+
+  // 25.2 Batch-Safe admin_sheet_fixer pagination (offset/limit) prevents 6-minute GAS timeout on 100+ somities!
+  await FS.Auth.logout(true);
+  await FS.Auth.login('01820906716', '9999'); // Super Admin
+  const batch1 = await FS.Api.call('admin_sheet_fixer', { offset: 0, limit: 1 });
+  assert(batch1.ok && batch1.total_somities >= 2 && batch1.fixed_somities === 1 && batch1.has_more === true && batch1.next_offset === 1, 'SheetFixer processes first batch cleanly with has_more=true');
+  const batchAll = await FS.Api.call('admin_sheet_fixer', { offset: 1, limit: 25 });
+  assert(batchAll.ok && batchAll.has_more === false && batchAll.next_offset === batchAll.total_somities, 'SheetFixer finishes remaining somities cleanly');
+
+  // 25.3 Static verification of Per-Somity Lock, Role-First Light Sync, Deferred Human Sheets, 500KB Guard & Deduplication
+  const codeV211 = fs.readFileSync('gas/Code.gs', 'utf8');
+  assert(codeV211.includes('function withSomityLock_') && codeV211.includes('function safeJson_') && codeV211.includes('function markHumanSheetsDirty_') && codeV211.includes('totalBytes > 350000'), 'Code.gs implements withSomityLock_, safeJson_, markHumanSheetsDirty_ & 350KB ScriptProperties safety cap');
+  assert(!codeV211.includes("PropertiesService.getScriptProperties().setProperty(key, payload);"), 'Ephemeral ping_* writes removed from ScriptProperties (CacheService-only)');
+  const lcsV211 = fs.readFileSync('gas/LedgerChatService.gs', 'utf8');
+  assert(lcsV211.includes('var policies = isDelta ? null') && lcsV211.includes('var audit = myPerms.can_view_audit ?') && lcsV211.includes('markHumanSheetsDirty_(somityId)'), 'LedgerChatService skips restricted/static tabs on delta & defers human sheet rebuilds on hot writes');
+  const saV211 = fs.readFileSync('gas/SuperAdminService.gs', 'utf8');
+  assert(saV211.includes('Date.now() - t0 > 210000') && saV211.includes('has_more: hasMore'), 'SuperAdmin SheetFixer enforces 210s time guard & batch pagination');
+  const mpV211 = fs.readFileSync('web-src/modules/members-policy/index.js', 'utf8');
+  assert(!mpV211.includes('function computeMemberBalance') && mpV211.includes('FS.LedgerCalc.compute(state).memberSavings'), 'Duplicate computeMemberBalance removed; Members list uses single FS.LedgerCalc source of truth');
+  const lgV211 = fs.readFileSync('web-src/modules/ledger/index.js', 'utf8');
+  assert(lgV211.includes('FS.UI.walletOptionsHtml('), 'Ledger reuses shared FS.UI.walletOptionsHtml helper');
+  const aaV211 = fs.readFileSync('web-src/modules/app-admin/index.js', 'utf8');
+  assert(aaV211.includes('offset: offset, limit: 10') && aaV211.includes('r.has_more'), 'App Control Center runs batch SheetFixer with live progress');
+
+  // === SECTION 26: v2.1.2 Modular File Splitting + Super-Fast 1-2s Loading (esbuild Minify, <script defer>, WebView Cache, GAS Keep-Warm) ===
+  assert(typeof FS.Launcher.renderAuth === 'function' && typeof FS.Launcher.renderLauncher === 'function' && typeof FS.Launcher.openPhoneMigrationModal === 'function', 'Split launcher (auth.js + index.js) merges all FS.Launcher methods cleanly');
+  assert(typeof FS._LedgerLoans.renderLoans === 'function' && typeof FS._LedgerLoans.renderMemberOwnLoans === 'function' && typeof FS._LedgerSchemes.renderMemberOwnPassbook === 'function', 'Split ledger (index.js + loans.js + schemes-audit.js) exposes all sub-views cleanly');
+  assert(typeof FS._MembersPolicyExt.renderPolicy === 'function' && typeof FS._MembersPolicyExt.renderSettings === 'function' && typeof FS._MembersPolicyExt.openSelfProfileModal === 'function', 'Split members-policy (index.js + policy-settings.js) exposes all sub-views cleanly');
+  assert(fs.existsSync('gas/MemberLifecycleService.gs') && fs.existsSync(`${javaDir}/ApkUpdateManager.java`), 'Modular GAS MemberLifecycleService.gs & Java ApkUpdateManager.java exist');
+
+  const idxV212 = fs.readFileSync('web-src/index.html', 'utf8');
+  assert(idxV212.includes('<script defer src="./app.bundle.js"></script>') && idxV212.includes('<script defer src="./vendor/icons-offline.js"></script>'), 'index.html loads scripts with defer for 0ms boot splash paint');
+  const cssV212 = fs.readFileSync('web-src/styles/01-tokens-neoglass.css', 'utf8');
+  assert(cssV212.includes('font-display: swap;'), 'Offline Bangla fonts use font-display: swap');
+  assert(mainJava.includes('WebSettings.LOAD_DEFAULT') && mainJava.includes('new ApkUpdateManager('), 'MainActivity enables WebView LOAD_DEFAULT caching & delegates APK updates to ApkUpdateManager');
+  const obfV212 = fs.readFileSync('scripts/harden-prod-bundle.mjs', 'utf8');
+  assert(obfV212.includes('esbuild@0.24.2') && obfV212.includes('--minify'), 'CI production pipeline runs esbuild minification before fast obfuscation');
+  const codeV212 = fs.readFileSync('gas/Code.gs', 'utf8');
+  assert(codeV212.includes('function keepWarm_') && codeV212.includes('function setupKeepWarmTrigger'), 'GAS includes keepWarm_ & setupKeepWarmTrigger to eliminate cold starts');
+
+  console.log(`✅ ALL ${passed}/${passed} v2.1.2 TESTS PASSED (Modular File Splits + esbuild Minify + <script defer> + WebView LOAD_DEFAULT + GAS Keep-Warm).`);
 }
 
 run().catch(err => {

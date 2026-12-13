@@ -27,14 +27,24 @@ public class VoiceNotifier {
     }
 
     public static void speakOnce(Context ctx, final String text) {
+        speakInternal(ctx, text, false);
+    }
+
+    public static void speakTest(Context ctx, final String text) {
+        speakInternal(ctx, text, true);
+    }
+
+    private static void speakInternal(Context ctx, final String text, boolean isTestMode) {
         if (ctx == null || text == null || text.trim().isEmpty()) return;
-        if (isQuietHours() || !isEnabled(ctx)) return;
+        if (!isTestMode && (isQuietHours() || !isEnabled(ctx))) return;
 
         final Context appCtx = ctx.getApplicationContext();
-        try {
-            AudioManager am = (AudioManager) appCtx.getSystemService(Context.AUDIO_SERVICE);
-            if (am != null && am.getRingerMode() != AudioManager.RINGER_MODE_NORMAL) return;
-        } catch (Exception ignored) {}
+        if (!isTestMode) {
+            try {
+                AudioManager am = (AudioManager) appCtx.getSystemService(Context.AUDIO_SERVICE);
+                if (am != null && am.getRingerMode() != AudioManager.RINGER_MODE_NORMAL) return;
+            } catch (Exception ignored) {}
+        }
 
         if (!isSpeaking.compareAndSet(false, true)) return;
 

@@ -8,7 +8,8 @@ function ensureFinanceGovTabs_(ss) {
     Bank_Accounts: ['bank_id', 'bank_name', 'branch', 'acct_last4', 'opening_balance', 'status', 'created_at', 'updated_at'],
     Bank_Txns: ['btx_id', 'bank_id', 'to_bank_id', 'tx_type', 'amount', 'tx_date', 'note', 'ref_id', 'created_by', 'created_at'],
     Investments_And_Land: ['asset_id', 'kind', 'sector', 'title', 'purchase_date', 'principal', 'paid_amount', 'expected_rate', 'actual_profit', 'market_value', 'bank_id', 'maturity_date', 'meta_json', 'status', 'created_at', 'updated_at'],
-    Governance_Records: ['gov_id', 'kind', 'ref_no', 'title', 'record_date', 'status', 'meta_json', 'created_by', 'created_at', 'updated_at']
+    Governance_Records: ['gov_id', 'kind', 'ref_no', 'title', 'record_date', 'status', 'meta_json', 'created_by', 'created_at', 'updated_at'],
+    Loan_Requests: ['lreq_id', 'member_id', 'user_id', 'member_name', 'amount', 'emi_count', 'purpose', 'guarantor_member_id', 'guarantor_user_id', 'guarantor_name', 'guarantor_status', 'status', 'admin_note', 'reviewed_by', 'loan_id', 'created_at', 'updated_at']
   };
   Object.keys(schemas).forEach(function(tab) {
     var sh = ss.getSheetByName(tab);
@@ -192,7 +193,7 @@ function handleAssetSave_(user, body) {
   }
 
   appendAudit_(ctx.ss, user, 'ASSET_SAVE', assetId, { kind: kind, title: title, principal: principal });
-  try { rebuildHumanSheets_(ctx.ss, somityId); } catch (e) {}
+  markHumanSheetsDirty_(somityId);
   return { ok: true, asset_id: assetId, message: (kind === 'land' ? 'জমি রেকর্ড' : (kind === 'bank_fdr' ? 'ব্যাংক FDR' : 'বিনিয়োগ')) + ' সংরক্ষিত হয়েছে ✓' };
 }
 
@@ -276,7 +277,7 @@ function handleLandPaymentAdd_(user, body) {
   }
 
   appendAudit_(ctx.ss, user, 'LAND_PAYMENT', String(rowObj.values[0]), { pay_type: payType, own: ownAmt, borrow: borrowAmt });
-  try { rebuildHumanSheets_(ctx.ss, somityId); } catch (e) {}
+  markHumanSheetsDirty_(somityId);
   return { ok: true, pay_id: payId, paid_amount: newPaid, message: 'জমির পেমেন্ট সংরক্ষিত হয়েছে' + (borrowAmt > 0 ? ' (ধারের অংশ অটো দেনায় যুক্ত ✓)' : ' ✓') };
 }
 
@@ -342,7 +343,7 @@ function handleAssetSell_(user, body) {
   recalcAccountsSummary_(ctx.ss);
 
   appendAudit_(ctx.ss, user, 'ASSET_SELL', String(rowObj.values[0]), { sold_principal: soldPrin, proceeds: proceeds, profit_loss: profitLoss });
-  try { rebuildHumanSheets_(ctx.ss, somityId); } catch (e) {}
+  markHumanSheetsDirty_(somityId);
   return { ok: true, sale_id: saleId, profit_loss: profitLoss, message: 'সম্পদ বিক্রয়/ভাঙানো সম্পন্ন (লাভ/ক্ষতি: ৳' + profitLoss + ') ✓' };
 }
 
@@ -686,13 +687,242 @@ function handleFiscalYearClose_(user, body) {
   saveSomitySettings_(ctx.ss, cur, user.user_id);
 
   var now = Date.now();
+  var archiveSummary = null;
+  var archiveFileId = '';
+  if (!unlock) {
+    var allLed = sheetToObjects_(ctx.ss.getSheetByName('Ledger'), 0);
+    var yrRows = allLed.filter(function(tx) {
+      return String(tx.is_voided) !== 'yes' && normalizePeriod_(tx.period).slice(0, 4) === yr;
+    });
+    var savIn = 0, wdrOut = 0, incTot = 0, expTot = 0, lnOut = 0, lnIn = 0;
+    yrRows.forEach(function(tx) {
+      var a = Number(tx.amount || 0);
+      var t = String(tx.type || '');
+      if (t === 'installment' || t === 'deposit' || t === 'onetime_capital') savIn += a;
+      else if (t === 'withdraw') wdrOut += a;
+      else if (t === 'fine' || t === 'office_income' || t === 'invest_profit') incTot += a;
+      else if (t === 'office_expense' || t === 'invest_loss' || t === 'dividend') expTot += a;
+      else if (t === 'loan_disburse') lnOut += a;
+      else if (t === 'loan_repay') lnIn += a;
+    });
+    archiveSummary = {
+      fiscal_year: yr,
+      entry_count: yrRows.length,
+      savings_in: Math.round(savIn),
+      withdraw_out: Math.round(wdrOut),
+      income_total: Math.round(incTot),
+      expense_total: Math.round(expTot),
+      loan_disbursed: Math.round(lnOut),
+      loan_repaid: Math.round(lnIn),
+      closing_balance: Number(body.closing_balance || 0),
+      archived_at: now
+    };
+    try {
+      var bkFolder = getSomityBackupFolder_(ctx);
+      var archJson = JSON.stringify({
+        schema_version: FS_VERSION_,
+        somity_id: somityId,
+        somity_name: ctx.name,
+        summary: archiveSummary,
+        ledger: yrRows
+      });
+      var af = upsertDriveJsonFile_(bkFolder, 'Ledger_Archive_' + yr + '.json', archJson);
+      archiveFileId = af.getId();
+    } catch (e) {}
+  }
+
   ctx.ss.getSheetByName('Governance_Records').appendRow([
-    'FY_' + now, 'fiscal_close', yr, 'অর্থবছর ' + yr + (unlock ? ' আনলক' : ' ক্লোজ ও লক'),
-    Utilities.formatDate(new Date(), 'Asia/Dhaka', 'yyyy-MM-dd'), unlock ? 'আনলক' : 'লকড',
-    JSON.stringify({ fiscal_year: yr, closing_balance: Number(body.closing_balance || 0), unlock: unlock }),
+    'FY_' + now, 'fiscal_close', yr, 'অর্থবছর ' + yr + (unlock ? ' আনলক' : ' ক্লোজ ও আর্কাইভ'),
+    Utilities.formatDate(new Date(), 'Asia/Dhaka', 'yyyy-MM-dd'), unlock ? 'আনলক' : 'আর্কাইভড ও লকড',
+    JSON.stringify({
+      fiscal_year: yr,
+      closing_balance: Number(body.closing_balance || 0),
+      unlock: unlock,
+      archive_summary: archiveSummary,
+      archive_file_id: archiveFileId
+    }),
     user.name, now, now
   ]);
 
-  appendAudit_(ctx.ss, user, unlock ? 'FISCAL_UNLOCK' : 'FISCAL_LOCK', yr, { closing_balance: Number(body.closing_balance || 0) });
-  return { ok: true, locked_years: cur.locked_years, message: 'অর্থবছর ' + yr + (unlock ? ' আনলক হয়েছে' : ' সফলভাবে ক্লোজ ও লক হয়েছে ✓') };
+  appendAudit_(ctx.ss, user, unlock ? 'FISCAL_UNLOCK' : 'FISCAL_LOCK', yr, { closing_balance: Number(body.closing_balance || 0), archive_entries: archiveSummary ? archiveSummary.entry_count : 0 });
+  return {
+    ok: true,
+    locked_years: cur.locked_years,
+    archive_summary: archiveSummary,
+    archive_file_id: archiveFileId,
+    message: 'অর্থবছর ' + yr + (unlock ? ' আনলক হয়েছে' : (' সফলভাবে ক্লোজ, আর্কাইভ (' + (archiveSummary ? archiveSummary.entry_count : 0) + ' এন্ট্রি) ও লক হয়েছে ✓'))
+  };
+}
+
+/* ==================== 7. MEMBER LOAN REQUESTS & GUARANTOR CONSENT (v2.0.8) ==================== */
+
+function handleLoanReqSubmit_(user, body) {
+  var somityId = String(body.somity_id || '');
+  var perm = requireRole_(user.user_id, somityId, null);
+  if (!perm.ok) return perm;
+
+  var amt = Number(body.amount || 0);
+  if (amt <= 0) return { ok: false, error: 'ঋণের সঠিক পরিমাণ (৳) দিন' };
+  var emiCount = Math.max(1, Math.min(60, Number(body.emi_count || 10)));
+  var purpose = String(body.purpose || '').trim().slice(0, 220);
+  if (purpose.length < 3) return { ok: false, error: 'ঋণের কারণ সংক্ষেপে লিখুন' };
+
+  var ctx = openSomityById_(somityId);
+  if (!ctx) return { ok: false, error: 'সমিতি পাওয়া যায়নি' };
+  ensureFinanceGovTabs_(ctx.ss);
+
+  var mSh = ctx.ss.getSheetByName('Members');
+  var mRow = findRowByCol_(mSh, 1, user.user_id);
+  if (!mRow || String(mRow.values[7]) !== 'active') return { ok: false, error: 'আপনি এই সমিতির সক্রিয় সদস্য নন' };
+  var memberId = String(mRow.values[0]);
+  var memberName = String(mRow.values[3] || user.name);
+
+  var gMid = String(body.guarantor_member_id || '').trim();
+  var gUid = '';
+  var gName = '';
+  var gStatus = 'none';
+  var reqStatus = 'pending';
+
+  if (gMid) {
+    if (gMid === memberId) return { ok: false, error: 'আপনি নিজেই নিজের জামিনদার হতে পারবেন না' };
+    var gRow = findRowByCol_(mSh, 0, gMid);
+    if (!gRow || String(gRow.values[7]) !== 'active') return { ok: false, error: 'নির্বাচিত জামিনদার সক্রিয় সদস্য নন' };
+    gUid = String(gRow.values[1] || '');
+    gName = String(gRow.values[3] || '');
+    if (gUid) {
+      gStatus = 'pending';
+      reqStatus = 'awaiting_guarantor';
+    } else {
+      gStatus = 'offline_named';
+      reqStatus = 'pending';
+    }
+  }
+
+  var lrSh = ctx.ss.getSheetByName('Loan_Requests');
+  var existing = lrSh.getDataRange().getValues();
+  for (var i = 1; i < existing.length; i++) {
+    if (String(existing[i][1]) === memberId && (String(existing[i][11]) === 'pending' || String(existing[i][11]) === 'awaiting_guarantor')) {
+      return { ok: false, error: 'আপনার একটি ঋণ আবেদন ইতিমধ্যেই প্রক্রিয়াধীন আছে।' };
+    }
+  }
+
+  var lreqId = 'LRQ_' + Date.now();
+  var now = Date.now();
+  lrSh.appendRow([
+    lreqId, memberId, user.user_id, memberName, amt, emiCount, purpose,
+    gMid, gUid, gName, gStatus, reqStatus, '', '', '', now, now
+  ]);
+
+  if (reqStatus === 'awaiting_guarantor' && gUid) {
+    pushAdminPingEvent_('usr_' + gUid, lreqId, 'guarantor_req', user.user_id, somityId, ctx.name);
+  } else {
+    pushAdminPingEvent_('som_' + somityId, lreqId, 'loan_req', user.user_id, somityId, ctx.name);
+  }
+  appendAudit_(ctx.ss, user, 'LOAN_REQ_SUBMIT', lreqId, { amount: amt, emi: emiCount, guarantor: gName || 'নেই' });
+
+  return {
+    ok: true,
+    lreq_id: lreqId,
+    status: reqStatus,
+    message: reqStatus === 'awaiting_guarantor'
+      ? ('ঋণ আবেদন জমা হয়েছে। জামিনদার (' + gName + ') সম্মতি দিলেই অ্যাডমিনের কাছে যাবে ✓')
+      : 'ঋণ আবেদন অ্যাডমিনের কাছে পাঠানো হয়েছে ✓'
+  };
+}
+
+function handleLoanReqGuarantorRespond_(user, body) {
+  var somityId = String(body.somity_id || '');
+  var lreqId = String(body.lreq_id || '').trim();
+  var decision = String(body.decision || '').trim();
+  if (!somityId || !lreqId || (decision !== 'accept' && decision !== 'decline')) {
+    return { ok: false, error: 'সঠিক সিদ্ধান্ত নির্বাচন করুন' };
+  }
+  var perm = requireRole_(user.user_id, somityId, null);
+  if (!perm.ok) return perm;
+
+  var ctx = openSomityById_(somityId);
+  if (!ctx) return { ok: false, error: 'সমিতি পাওয়া যায়নি' };
+  ensureFinanceGovTabs_(ctx.ss);
+
+  var lrSh = ctx.ss.getSheetByName('Loan_Requests');
+  var rObj = findRowByCol_(lrSh, 0, lreqId);
+  if (!rObj) return { ok: false, error: 'ঋণ আবেদন পাওয়া যায়নি' };
+
+  var r = rObj.values;
+  if (String(r[8]) !== user.user_id) return { ok: false, error: 'আপনি এই আবেদনের মনোনীত জামিনদার নন' };
+  if (String(r[10]) !== 'pending' || String(r[11]) !== 'awaiting_guarantor') {
+    return { ok: false, error: 'এই অনুরোধটি ইতিমধ্যেই প্রসেস করা হয়েছে' };
+  }
+
+  var now = Date.now();
+  if (decision === 'decline') {
+    lrSh.getRange(rObj.rowIndex, 11, 1, 7).setValues([['declined', 'rejected', 'জামিনদার সম্মতি দেননি', user.name, '', r[15], now]]);
+    appendAudit_(ctx.ss, user, 'LOAN_GUARANTOR_DECLINE', lreqId, { applicant: String(r[3]) });
+    return { ok: true, status: 'rejected', message: 'জামিনদারের অনুরোধ বাতিল করা হয়েছে।' };
+  }
+
+  lrSh.getRange(rObj.rowIndex, 11, 1, 2).setValues([['accepted', 'pending']]);
+  lrSh.getRange(rObj.rowIndex, 17).setValue(now);
+  pushAdminPingEvent_('som_' + somityId, lreqId + '_G', 'loan_req', String(r[2]), somityId, ctx.name);
+  appendAudit_(ctx.ss, user, 'LOAN_GUARANTOR_ACCEPT', lreqId, { applicant: String(r[3]) });
+  return { ok: true, status: 'pending', message: 'জামিনদার হিসেবে সম্মতি দেওয়া হয়েছে — আবেদনটি এখন অ্যাডমিনের কাছে পাঠানো হলো ✓' };
+}
+
+function handleLoanReqReview_(user, body) {
+  var somityId = String(body.somity_id || '');
+  var lreqId = String(body.lreq_id || '').trim();
+  var decision = String(body.decision || 'approve');
+  var perm = requireRole_(user.user_id, somityId, null);
+  if (!perm.ok) return perm;
+
+  var ctx = openSomityById_(somityId);
+  if (!ctx) return { ok: false, error: 'সমিতি পাওয়া যায়নি' };
+  var myPerms = resolveMemberPerms_(ctx.ss, user.user_id, perm.role);
+  if (!myPerms.can_manage_loans) return { ok: false, error: 'ঋণ অনুমোদনের অনুমতি আপনার নেই' };
+
+  ensureFinanceGovTabs_(ctx.ss);
+  var lrSh = ctx.ss.getSheetByName('Loan_Requests');
+  var rObj = findRowByCol_(lrSh, 0, lreqId);
+  if (!rObj) return { ok: false, error: 'ঋণ আবেদন পাওয়া যায়নি' };
+
+  var r = rObj.values;
+  var curSt = String(r[11] || '');
+  if (curSt !== 'pending' && curSt !== 'awaiting_guarantor') {
+    return { ok: false, error: 'এই ঋণ আবেদনটি ইতিমধ্যেই প্রসেস করা হয়েছে' };
+  }
+  if (String(r[2]) === user.user_id && perm.role !== 'owner') {
+    return { ok: false, error: 'নিজের ঋণের আবেদন নিজে অনুমোদন করা যাবে না' };
+  }
+
+  var now = Date.now();
+  var adminNote = String(body.admin_note || '').trim().slice(0, 220);
+  if (decision === 'reject') {
+    lrSh.getRange(rObj.rowIndex, 12, 1, 6).setValues([['rejected', adminNote || 'অ্যাডমিন কর্তৃক বাতিল', user.name, '', r[15], now]]);
+    appendAudit_(ctx.ss, user, 'LOAN_REQ_REJECT', lreqId, { applicant: String(r[3]), note: adminNote });
+    return { ok: true, status: 'rejected', message: 'ঋণের আবেদন বাতিল করা হয়েছে।' };
+  }
+
+  if (curSt === 'awaiting_guarantor') {
+    return { ok: false, error: 'জামিনদার এখনো সম্মতি দেননি — জামিনদার সম্মতি দিলে অনুমোদন করুন' };
+  }
+
+  // Reuse handleLoanAdvancedCreate_ directly -> ZERO duplicated loan/ledger disbursement code!
+  var guarArr = String(r[7] || '') ? [String(r[7])] : [];
+  var disbRes = handleLoanAdvancedCreate_(user, {
+    somity_id: somityId,
+    direction: 'given',
+    party_type: 'member',
+    member_id: String(r[1]),
+    party_name: String(r[3]),
+    principal: Number(body.principal || r[4]),
+    profit_rate: Number(body.profit_rate !== undefined ? body.profit_rate : 10),
+    emi_count: Number(body.emi_count || r[5] || 10),
+    account_type: String(body.account_type || 'cash'),
+    guarantors: guarArr,
+    note: String(r[6] || '') + (adminNote ? (' • ' + adminNote) : '')
+  });
+  if (!disbRes || !disbRes.ok) return disbRes || { ok: false, error: 'ঋণ বিতরণে ব্যর্থ' };
+
+  lrSh.getRange(rObj.rowIndex, 12, 1, 6).setValues([['approved', adminNote || 'অনুমোদিত ও বিতরণকৃত', user.name, String(disbRes.loan_id || ''), r[15], now]]);
+  return { ok: true, status: 'approved', loan_id: disbRes.loan_id, message: String(r[3]) + '-এর ঋণ অনুমোদন ও বিতরণ সম্পন্ন ✓' };
 }

@@ -3,7 +3,7 @@
   var BN_DIGITS = ['০', '১', '২', '৩', '৪', '৫', '৬', '৭', '৮', '৯'];
   var FS = global.FS = global.FS || {};
 
-  FS.APP_VERSION = '2.0.5';
+  FS.APP_VERSION = '2.1.2';
   FS.DEFAULT_API_URL = 'https://script.google.com/macros/s/AKfycbyPQbwYKMK0yrT7BDOvPCxZahBVBpcEfNxvUvi0oQvdIJ62PERDcZUMJ9usUGwaiT_fyg/exec';
   FS.STORAGE_PREFIX = 'fs_v1';
 
@@ -76,6 +76,17 @@
       .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
   };
 
+  FS.safeJson = function(raw, fallback) {
+    if (raw === null || raw === undefined || raw === '') return fallback;
+    if (typeof raw === 'object') return raw;
+    try {
+      var parsed = JSON.parse(String(raw));
+      return parsed === null || parsed === undefined ? fallback : parsed;
+    } catch (e) {
+      return fallback;
+    }
+  };
+
   FS.getApiUrl = function() {
     var stored = localStorage.getItem('fs_v1::global::api_url');
     if (stored === '__LOCAL__') return '';
@@ -102,13 +113,17 @@
     return localStorage.getItem('fs_v1::global::theme') || 'neoglass-light';
   };
 
-  FS.setTheme = function(mode) {
-    localStorage.setItem('fs_v1::global::theme', mode);
-    document.body.classList.toggle('theme-dark-glass', mode === 'dark-glass');
-    var meta = document.querySelector('meta[name="theme-color"]');
-    if (meta) meta.setAttribute('content', mode === 'dark-glass' ? '#0B1220' : '#EAEFF5');
+  FS.setTheme = function(mode, skipCloudSync) {
+    var m = mode === 'dark-glass' ? 'dark-glass' : 'neoglass-light';
+    localStorage.setItem('fs_v1::global::theme', m);
+    if (document.body && document.body.classList) document.body.classList.toggle('theme-dark-glass', m === 'dark-glass');
+    var meta = document.querySelector ? document.querySelector('meta[name="theme-color"]') : null;
+    if (meta) meta.setAttribute('content', m === 'dark-glass' ? '#0B1220' : '#EAEFF5');
     if (global.FriendsBridge && typeof global.FriendsBridge.setStatusBarDark === 'function') {
-      global.FriendsBridge.setStatusBarDark(mode === 'dark-glass');
+      global.FriendsBridge.setStatusBarDark(m === 'dark-glass');
+    }
+    if (!skipCloudSync && FS.Auth && typeof FS.Auth.syncCloudPrefs === 'function') {
+      FS.Auth.syncCloudPrefs({ theme: m });
     }
   };
 
@@ -116,16 +131,24 @@
     return localStorage.getItem('fs_v1::global::ui_mode') || 'simple';
   };
 
-  FS.setUiMode = function(mode) {
-    localStorage.setItem('fs_v1::global::ui_mode', mode === 'pro' ? 'pro' : 'simple');
+  FS.setUiMode = function(mode, skipCloudSync) {
+    var m = mode === 'pro' ? 'pro' : 'simple';
+    localStorage.setItem('fs_v1::global::ui_mode', m);
+    if (!skipCloudSync && FS.Auth && typeof FS.Auth.syncCloudPrefs === 'function') {
+      FS.Auth.syncCloudPrefs({ ui_mode: m });
+    }
   };
 
   FS.getWorkspaceView = function() {
     return localStorage.getItem('fs_v1::global::ws_view') === 'member' ? 'member' : 'admin';
   };
 
-  FS.setWorkspaceView = function(view) {
-    localStorage.setItem('fs_v1::global::ws_view', view === 'member' ? 'member' : 'admin');
+  FS.setWorkspaceView = function(view, skipCloudSync) {
+    var v = view === 'member' ? 'member' : 'admin';
+    localStorage.setItem('fs_v1::global::ws_view', v);
+    if (!skipCloudSync && FS.Auth && typeof FS.Auth.syncCloudPrefs === 'function') {
+      FS.Auth.syncCloudPrefs({ ws_view: v });
+    }
   };
 
   FS.isMemberViewActive = function(state) {
@@ -207,8 +230,11 @@
   FS.getChatSound = function() {
     return localStorage.getItem('fs_v1::global::chat_sound') !== 'off';
   };
-  FS.setChatSound = function(enabled) {
+  FS.setChatSound = function(enabled, skipCloudSync) {
     localStorage.setItem('fs_v1::global::chat_sound', enabled ? 'on' : 'off');
+    if (!skipCloudSync && FS.Auth && typeof FS.Auth.syncCloudPrefs === 'function') {
+      FS.Auth.syncCloudPrefs({ chat_sound: !!enabled });
+    }
   };
   FS.playChime = function() {
     if (!FS.getChatSound()) return;

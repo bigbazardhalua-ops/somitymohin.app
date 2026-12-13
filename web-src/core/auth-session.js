@@ -15,7 +15,44 @@
     return ('00000000' + (h >>> 0).toString(16)).slice(-8);
   }
 
+  var prefsSyncTimer = null;
+  var pendingPrefsPatch = {};
+
   FS.Auth = {
+    applyCloudPrefs: function(prefs) {
+      if (!prefs || typeof prefs !== 'object') return;
+      if (prefs.theme && typeof FS.setTheme === 'function') FS.setTheme(prefs.theme, true);
+      if (prefs.ui_mode && typeof FS.setUiMode === 'function') FS.setUiMode(prefs.ui_mode, true);
+      if (prefs.ws_view && typeof FS.setWorkspaceView === 'function') FS.setWorkspaceView(prefs.ws_view, true);
+      if (prefs.chat_sound !== undefined && typeof FS.setChatSound === 'function') FS.setChatSound(!!prefs.chat_sound, true);
+      if (prefs.voice_notif_enabled !== undefined && FS.Store) {
+        var vOn = prefs.voice_notif_enabled !== false;
+        FS.Store.setGlobal('voice_notif_enabled', vOn);
+        if (global.FriendsBridge && typeof global.FriendsBridge.setVoiceNotifEnabled === 'function') {
+          global.FriendsBridge.setVoiceNotifEnabled(vOn);
+        }
+      }
+      if (prefs.onboarding_seen_v1 !== undefined && FS.Store) {
+        FS.Store.setGlobal('onboarding_seen_v1', !!prefs.onboarding_seen_v1);
+      }
+      if (FS.App && typeof FS.App.updateHeader === 'function') FS.App.updateHeader();
+    },
+
+    syncCloudPrefs: function(patch) {
+      var s = FS.Auth.getSession();
+      if (!s || !s.user || !patch || typeof patch !== 'object') return;
+      Object.assign(pendingPrefsPatch, patch);
+      if (prefsSyncTimer) clearTimeout(prefsSyncTimer);
+      prefsSyncTimer = setTimeout(function() {
+        var toSend = Object.assign({}, pendingPrefsPatch);
+        pendingPrefsPatch = {};
+        prefsSyncTimer = null;
+        if (FS.Api && FS.Auth.getSession()) {
+          FS.Api.call('user_prefs_save', { prefs: toSend }).catch(function() {});
+        }
+      }, 350);
+    },
+
     hashPin: function(phone, pin) {
       return sha256(FS.normalizePhone(phone) + '::fs_pin_v1::' + String(pin || ''));
     },
@@ -43,6 +80,9 @@
         }).map(function(s) { return s.somity_id; }).join(',');
         global.FriendsBridge.saveRoleNotificationConfig(!!(data && data.is_app_admin), adminIds);
       }
+      if (global.FriendsBridge && typeof global.FriendsBridge.savePingKey === 'function') {
+        global.FriendsBridge.savePingKey((data && data.ping_key) || '');
+      }
     },
     clearSession: function() {
       FS.Store.removeGlobal('session');
@@ -51,6 +91,9 @@
       }
       if (global.FriendsBridge && typeof global.FriendsBridge.saveRoleNotificationConfig === 'function') {
         global.FriendsBridge.saveRoleNotificationConfig(false, '');
+      }
+      if (global.FriendsBridge && typeof global.FriendsBridge.savePingKey === 'function') {
+        global.FriendsBridge.savePingKey('');
       }
     },
     register: async function(name, phone, pin, recovery, inviteCode) {
@@ -68,13 +111,18 @@
         FS.Auth.saveSession({
           user: res.user,
           is_app_admin: !!res.is_app_admin,
+          ping_key: res.ping_key || '',
+          must_change_pin: !!res.must_change_pin,
           app_config: res.app_config || {},
           somity_quota: res.somity_quota || null,
+          pending_invites: Array.isArray(res.pending_invites) ? res.pending_invites : [],
+          phone_change_status: res.phone_change_status || null,
           session_token: res.session_token,
-          offline_pin_hash: pinHash,
+          offline_pin_hash: res.must_change_pin ? '' : pinHash,
           somities: res.somities || [],
           last_login_at: Date.now()
         });
+        if (res.user_prefs) FS.Auth.applyCloudPrefs(res.user_prefs);
       }
       return res;
     },
@@ -86,13 +134,18 @@
         FS.Auth.saveSession({
           user: res.user,
           is_app_admin: !!res.is_app_admin,
+          ping_key: res.ping_key || '',
+          must_change_pin: !!res.must_change_pin,
           app_config: res.app_config || {},
           somity_quota: res.somity_quota || null,
+          pending_invites: Array.isArray(res.pending_invites) ? res.pending_invites : [],
+          phone_change_status: res.phone_change_status || null,
           session_token: res.session_token,
-          offline_pin_hash: pinHash,
+          offline_pin_hash: res.must_change_pin ? '' : pinHash,
           somities: res.somities || [],
           last_login_at: Date.now()
         });
+        if (res.user_prefs) FS.Auth.applyCloudPrefs(res.user_prefs);
         return res;
       }
       var cached = FS.Store.getGlobal('last_offline_auth', null);
@@ -102,23 +155,39 @@
       }
       return res;
     },
-    changePin: async function(oldPin, newPin) {
+    changePin: async function(oldPin, newPin, recoveryAnswer) {
       var s = FS.Auth.getSession();
       if (!s || !s.user) return { ok: false, error: 'লগইন নেই' };
       var oldH = await FS.Auth.hashPin(s.user.phone, oldPin);
       var newH = await FS.Auth.hashPin(s.user.phone, newPin);
-      var res = await FS.Api.call('change_pin', { old_pin: oldPin, old_pin_hash: oldH, new_pin: newPin, new_pin_hash: newH });
+      var payload = { old_pin: oldPin, old_pin_hash: oldH, new_pin: newPin, new_pin_hash: newH };
+      if (recoveryAnswer !== undefined && String(recoveryAnswer).trim()) {
+        payload.recovery_answer = String(recoveryAnswer).trim();
+      }
+      var res = await FS.Api.call('change_pin', payload);
       if (res.ok) {
+        s.must_change_pin = false;
         s.offline_pin_hash = newH;
         FS.Auth.saveSession(s);
       }
       return res;
     },
-    logout: async function() {
+    logout: async function(forceEvenIfPending) {
       var s = FS.Auth.getSession();
-      if (s) FS.Store.setGlobal('last_offline_auth', s);
+      if (s && s.user && FS.Sync && typeof FS.Sync.flushAllPending === 'function') {
+        var fl = await FS.Sync.flushAllPending(s.user.user_id);
+        if (!forceEvenIfPending && fl && fl.remaining > 0) {
+          return { ok: false, has_pending: true, pending_count: fl.remaining, error: FS.toBn(fl.remaining) + 'টি অফলাইন এন্ট্রি এখনো সার্ভারে সিঙ্ক হয়নি।' };
+        }
+      }
+      if (s && !s.must_change_pin) {
+        FS.Store.setGlobal('last_offline_auth', s);
+      } else {
+        FS.Store.removeGlobal('last_offline_auth');
+      }
       try { await FS.Api.call('logout', {}); } catch (e) {}
       FS.Auth.clearSession();
+      return { ok: true };
     }
   };
 })(window);

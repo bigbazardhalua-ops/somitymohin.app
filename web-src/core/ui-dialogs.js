@@ -32,6 +32,19 @@
       var root = document.getElementById('modal-root');
       if (root) root.innerHTML = '';
     },
+    walletOptionsHtml: function(selected, order) {
+      var sel = String(selected || 'cash');
+      var keys = Array.isArray(order) && order.length ? order : ['cash', 'bkash', 'nagad', 'bank'];
+      var labels = {
+        cash: 'নগদ (Cash)',
+        bkash: 'বিকাশ (bKash)',
+        nagad: 'নগদ অ্যাপ (Nagad)',
+        bank: 'ব্যাংক (Bank)'
+      };
+      return keys.map(function(k) {
+        return '<option value="' + k + '"' + (sel === k ? ' selected' : '') + '>' + (labels[k] || k) + '</option>';
+      }).join('');
+    },
     confirmModal: function(title, message, confirmLabel, onConfirm, isDanger) {
       FS.UI.openModal(title || 'নিশ্চিত করুন',
         '<div class="neo-inset" style="margin-bottom:14px;font-size:13.5px;line-height:1.55;">' + FS.esc(message || 'আপনি কি নিশ্চিত?') + '</div>' +

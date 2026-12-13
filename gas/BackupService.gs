@@ -7,7 +7,7 @@ var BACKUP_TABS_ = [
   'Meta_Settings', 'Policies', 'Policy_Acks', 'Members', 'Ledger',
   'Loans', 'Accounts_Summary', 'Schemes_And_Tan', 'Chat_Messages', 'Audit_Log',
   'Payment_Channels', 'Payment_Requests', 'Bank_Requests',
-  'Bank_Accounts', 'Bank_Txns', 'Investments_And_Land', 'Governance_Records'
+  'Bank_Accounts', 'Bank_Txns', 'Investments_And_Land', 'Governance_Records', 'Loan_Requests'
 ];
 
 function getSomityBackupFolder_(ctx) {
@@ -425,18 +425,66 @@ function executeSomityRestoreInternal_(user, somityId, body) {
   ensurePaymentTabs_(ctx.ss);
   ensureFinanceGovTabs_(ctx.ss);
 
+  var PLAIN_TEXT_COLS = {
+    Members: [3, 5],
+    Ledger: [7],
+    Payment_Requests: [5, 9, 10]
+  };
   BACKUP_TABS_.forEach(function(tabName) {
     var rows = tabsData[tabName];
     if (!Array.isArray(rows) || rows.length === 0) return;
     var sh = ctx.ss.getSheetByName(tabName) || ctx.ss.insertSheet(tabName);
     sh.clearContents();
-    sh.getRange(1, 1, rows.length, rows[0].length).setValues(rows);
+    var numCols = rows[0].length;
+    var txtCols = PLAIN_TEXT_COLS[tabName] || [];
+    txtCols.forEach(function(colIdx) {
+      if (colIdx <= numCols) {
+        sh.getRange(1, colIdx, rows.length, 1).setNumberFormat('@');
+      }
+    });
+    var normRows = rows.map(function(row, rIdx) {
+      if (rIdx === 0) return row;
+      var copy = row.slice();
+      if (tabName === 'Members') {
+        if (copy.length >= 3) copy[2] = normalizePhone_(copy[2]);
+        if (copy.length >= 5) copy[4] = padMemberNo_(copy[4]);
+      } else if (tabName === 'Ledger') {
+        if (copy.length >= 7 && copy[6]) copy[6] = normalizePeriod_(copy[6]);
+      } else if (tabName === 'Payment_Requests') {
+        if (copy.length >= 5 && copy[4]) copy[4] = padMemberNo_(copy[4]);
+        if (copy.length >= 10 && copy[9]) copy[9] = normalizePeriod_(copy[9]);
+      }
+      return copy;
+    });
+    sh.getRange(1, 1, normRows.length, numCols).setValues(normRows);
   });
+
+  // Bump restore_epoch so all devices force a clean full-pull instead of merging stale delta caches!
+  var restoreEpoch = Date.now();
+  try {
+    var rstSettings = loadSomitySettings_(ctx.ss);
+    rstSettings.restore_epoch = restoreEpoch;
+    saveSomitySettings_(ctx.ss, rstSettings, user.user_id);
+  } catch (e) {}
+
+  // Re-sync restored Members roles/statuses back into Master Memberships so restored members never lose access!
+  try {
+    var master = getMasterSS_();
+    var mRowsR = ctx.ss.getSheetByName('Members').getDataRange().getValues();
+    for (var ri = 1; ri < mRowsR.length; ri++) {
+      var mUid = String(mRowsR[ri][1] || '');
+      var mPh = normalizePhone_(mRowsR[ri][2]);
+      var mRole = String(mRowsR[ri][6] || 'member');
+      var mSt = String(mRowsR[ri][7] || 'active');
+      if (mPh) updateMasterMembership_(master, mPh, somityId, mUid, mRole, mSt);
+    }
+  } catch (e) {}
 
   recalcAccountsSummary_(ctx.ss);
   try { rebuildHumanSheets_(ctx.ss, somityId); } catch (e) {}
-  appendAudit_(ctx.ss, user, 'CLOUD_RESTORE', somityId, { source: body.file_id || 'snapshot_json' });
-  return { ok: true, message: 'ব্যাকআপ সফলভাবে রিস্টোর হয়েছে (আগের অবস্থার সেফটি কপি ড্রাইভে সংরক্ষিত আছে) ✓' };
+  updatePingCache_(somityId, 'notice', user.name, '', user.user_id, 'notice', '');
+  appendAudit_(ctx.ss, user, 'CLOUD_RESTORE', somityId, { source: body.file_id || 'snapshot_json', restore_epoch: restoreEpoch });
+  return { ok: true, restore_epoch: restoreEpoch, message: 'ব্যাকআপ সফলভাবে রিস্টোর হয়েছে (আগের অবস্থার সেফটি কপি ড্রাইভে সংরক্ষিত আছে) ✓' };
 }
 
 function buildSnapshotObject_(ss, somityId, user) {
@@ -492,6 +540,7 @@ function convertClientStateToTabs_(st, user) {
     Bank_Accounts: objListToRows(['bank_id', 'bank_name', 'branch', 'acct_last4', 'opening_balance', 'status', 'created_at', 'updated_at'], st.bank_accounts),
     Bank_Txns: objListToRows(['btx_id', 'bank_id', 'to_bank_id', 'tx_type', 'amount', 'tx_date', 'note', 'ref_id', 'created_by', 'created_at'], st.bank_txns),
     Investments_And_Land: objListToRows(['asset_id', 'kind', 'sector', 'title', 'purchase_date', 'principal', 'paid_amount', 'expected_rate', 'actual_profit', 'market_value', 'bank_id', 'maturity_date', 'meta_json', 'status', 'created_at', 'updated_at'], st.assets),
-    Governance_Records: objListToRows(['gov_id', 'kind', 'ref_no', 'title', 'record_date', 'status', 'meta_json', 'created_by', 'created_at', 'updated_at'], st.governance)
+    Governance_Records: objListToRows(['gov_id', 'kind', 'ref_no', 'title', 'record_date', 'status', 'meta_json', 'created_by', 'created_at', 'updated_at'], st.governance),
+    Loan_Requests: objListToRows(['lreq_id', 'member_id', 'user_id', 'member_name', 'amount', 'emi_count', 'purpose', 'guarantor_member_id', 'guarantor_user_id', 'guarantor_name', 'guarantor_status', 'status', 'admin_note', 'reviewed_by', 'loan_id', 'created_at', 'updated_at'], st.loan_requests)
   };
 }

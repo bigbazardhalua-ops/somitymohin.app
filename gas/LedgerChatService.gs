@@ -20,29 +20,38 @@ function handleSyncPull_(user, body) {
     try { tabCache.put(tabsReadyKey, '1', 21600); } catch (e) {}
   }
   var settings = loadSomitySettings_(ss);
+  var serverRestoreEpoch = Number(settings.restore_epoch || 0);
+  var clientRestoreEpoch = Number(body.restore_epoch || 0);
+  if (since > 0 && serverRestoreEpoch > 0 && serverRestoreEpoch > clientRestoreEpoch) {
+    since = 0; // Cloud restore occurred since client's last sync -> force clean full pull!
+  }
 
-  var policies = sheetToObjects_(ss.getSheetByName('Policies'), 0);
-  var acks = sheetToObjects_(ss.getSheetByName('Policy_Acks'), 0);
+  // Resolve role permissions FIRST so regular members skip reading restricted sheets (~35% fewer sheet reads!)
+  var myPerms = resolveMemberPerms_(ss, user.user_id, perm.role);
+  var publicConfig = getPublicAppConfig_(getMasterSS_());
+  var isCommittee = ['owner', 'admin', 'cashier', 'auditor'].indexOf(perm.role) !== -1 || myPerms.can_view_audit;
+  var isDelta = since > 0;
+
+  // On delta pulls, skip static tabs (client retains cached copies cleanly)
+  var policies = isDelta ? null : sheetToObjects_(ss.getSheetByName('Policies'), 0);
+  var acks = isDelta ? null : sheetToObjects_(ss.getSheetByName('Policy_Acks'), 0);
+  var payChannels = isDelta ? null : sheetToObjects_(ss.getSheetByName('Payment_Channels'), 0);
+
   var accountsSummary = sheetToObjects_(ss.getSheetByName('Accounts_Summary'), 0);
   var members = sheetToObjects_(ss.getSheetByName('Members'), since, 'updated_at');
   var ledger = sheetToObjects_(ss.getSheetByName('Ledger'), since, 'updated_at');
   var loans = sheetToObjects_(ss.getSheetByName('Loans'), since, 'updated_at');
   var schemes = sheetToObjects_(ss.getSheetByName('Schemes_And_Tan'), since, 'updated_at');
-  var safeChatSince = since > 0 ? Math.max(0, since - 3000) : 0;
+  var safeChatSince = isDelta ? Math.max(0, since - 3000) : 0;
   var chat = sheetToObjects_(ss.getSheetByName('Chat_Messages'), safeChatSince, 'updated_at');
-  var audit = sheetToObjects_(ss.getSheetByName('Audit_Log'), since, 'created_at');
-  var payChannels = sheetToObjects_(ss.getSheetByName('Payment_Channels'), 0);
+  var audit = myPerms.can_view_audit ? sheetToObjects_(ss.getSheetByName('Audit_Log'), since, 'created_at') : [];
   var payReqs = sheetToObjects_(ss.getSheetByName('Payment_Requests'), 0);
   var bankReqs = sheetToObjects_(ss.getSheetByName('Bank_Requests'), 0);
-  var bankAccounts = sheetToObjects_(ss.getSheetByName('Bank_Accounts'), 0);
-  var bankTxns = sheetToObjects_(ss.getSheetByName('Bank_Txns'), 0);
+  var bankAccounts = isCommittee ? sheetToObjects_(ss.getSheetByName('Bank_Accounts'), 0) : [];
+  var bankTxns = isCommittee ? sheetToObjects_(ss.getSheetByName('Bank_Txns'), 0) : [];
   var assets = sheetToObjects_(ss.getSheetByName('Investments_And_Land'), 0);
-  var governance = sheetToObjects_(ss.getSheetByName('Governance_Records'), 0);
-
-  var myPerms = resolveMemberPerms_(ss, user.user_id, perm.role);
-  var publicConfig = getPublicAppConfig_(getMasterSS_());
-
-  var isCommittee = ['owner', 'admin', 'cashier', 'auditor'].indexOf(perm.role) !== -1 || myPerms.can_view_audit;
+  var governance = isCommittee ? sheetToObjects_(ss.getSheetByName('Governance_Records'), 0) : [];
+  var loanReqs = sheetToObjects_(ss.getSheetByName('Loan_Requests'), 0);
   chat = chat.filter(function(m) {
     var chName = String(m.channel || 'general');
     if (chName === 'admin_room' && !isCommittee) return false;
@@ -56,6 +65,16 @@ function handleSyncPull_(user, body) {
     }
     return true;
   });
+  // Keep initial full pull fast for multi-year somities: retain latest 400 messages + all pinned notices
+  if (since === 0 && chat.length > 400) {
+    var recentChat = chat.slice(chat.length - 400);
+    var recentIds = {};
+    recentChat.forEach(function(m) { recentIds[String(m.msg_id)] = true; });
+    var olderPinned = chat.slice(0, chat.length - 400).filter(function(m) {
+      return String(m.is_pinned) === 'yes' && !recentIds[String(m.msg_id)];
+    });
+    chat = olderPinned.concat(recentChat);
+  }
   var myMemRec = members.filter(function(m) { return String(m.user_id) === user.user_id; })[0];
   var myMemberId = myMemRec ? String(myMemRec.member_id) : '';
   if (!myMemberId) {
@@ -68,7 +87,7 @@ function handleSyncPull_(user, body) {
   var loanSummary = { active_count: 0, total_receivable: 0, total_payable: 0 };
   allLoansFull.forEach(function(ln) {
     if (String(ln.status) !== 'active') return;
-    var lm = {}; try { lm = JSON.parse(ln.meta_json || '{}'); } catch (e) {}
+    var lm = safeJson_(ln.meta_json, {});
     var totalDue = Number(ln.principal || 0) * (1 + Number(ln.profit_rate || 0) / 100);
     var rem = Math.max(0, totalDue - Number(ln.paid_amount || 0));
     if (lm.direction === 'taken') loanSummary.total_payable += rem;
@@ -95,7 +114,7 @@ function handleSyncPull_(user, body) {
     var sh = (m.shares !== undefined && m.shares !== '') ? Math.max(0, Number(m.shares)) : 1;
     if (sh === 0) return;
     shCntPub++;
-    var mCfg = {}; try { mCfg = JSON.parse(m.config_json || '{}'); } catch (e) {}
+    var mCfg = safeJson_(m.config_json, {});
     var req = (mCfg.monthly_rate && Number(mCfg.monthly_rate) > 0) ? Number(mCfg.monthly_rate) : (sh * instAmtPub);
     if ((periodPaidMap[String(m.member_id)] || 0) >= req) paidCntPub++;
     else unpaidCntPub++;
@@ -146,6 +165,9 @@ function handleSyncPull_(user, body) {
   if (!myPerms.can_manage_loans && !myPerms.can_view_audit && !myPerms.can_collect) {
     loans = loans.filter(function(ln) { return myMemberId && String(ln.member_id) === myMemberId; });
   }
+  if (!myPerms.can_manage_loans && !myPerms.can_view_audit) {
+    loanReqs = loanReqs.filter(function(lr) { return String(lr.user_id) === user.user_id || String(lr.guarantor_user_id) === user.user_id; });
+  }
   if (!isCommittee) {
     bankAccounts = [];
     bankTxns = [];
@@ -190,11 +212,13 @@ function handleSyncPull_(user, body) {
     payment_channels: payChannels,
     payment_requests: payReqs,
     bank_requests: bankReqs,
+    loan_requests: loanReqs,
     bank_accounts: bankAccounts,
     bank_txns: bankTxns,
     assets: assets,
     governance: governance,
     join_requests: joinReqs,
+    pending_invites: listUserPendingInvites_(getMasterSS_(), user.user_id),
     is_delta: since > 0
   };
 }
@@ -282,7 +306,7 @@ function handleSyncPushQueue_(user, body) {
         lSh2.getRange(found.rowIndex, 11).setValue('yes');
         lSh2.getRange(found.rowIndex, 14).setValue(now);
         appendAudit_(ss, user, 'LEDGER_VOID', p.tx_id, { reason: p.reason || '', amount: found.values[4] });
-        try { rebuildHumanSheets_(ss, somityId); } catch (e) {}
+        markHumanSheetsDirty_(somityId);
         ledgerTouched = true;
       }
       applied.push(uuid);

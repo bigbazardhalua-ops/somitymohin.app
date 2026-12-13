@@ -7,6 +7,7 @@
   var activeDmPeer = null; // { user_id, name, member_no }
   var replyTarget = null;
   var searchText = '';
+  var chatPageLimit = 100;
   var mediaRecorder = null;
   var recChunks = [];
   var isRecording = false;
@@ -94,8 +95,13 @@
     });
 
     var pinnedInChannel = filtered.filter(function(m) { return m.is_pinned === 'yes'; }).slice(-1)[0];
+    var olderCount = Math.max(0, filtered.length - chatPageLimit);
+    var visibleMsgs = olderCount > 0 ? filtered.slice(filtered.length - chatPageLimit) : filtered;
+    var loadMoreHtml = olderCount > 0
+      ? '<div style="text-align:center;margin-bottom:10px;"><button type="button" id="btn-chat-load-more" class="btn btn-sm btn-blue">আরও পুরোনো বার্তা দেখুন (বাকি ' + FS.toBn(olderCount) + 'টি)</button></div>'
+      : '';
 
-    var listHtml = filtered.length ? filtered.map(function(m) {
+    var listHtml = visibleMsgs.length ? loadMoreHtml + visibleMsgs.map(function(m) {
       var mine = m.sender_id === rm.uid;
       var isNotice = m.channel === 'announcements';
       var plainText = displayMsgText(rm.sid, m);
@@ -255,6 +261,12 @@
       scrollEl.innerHTML = built.listHtml;
       scrollEl.scrollTop = scrollEl.scrollHeight;
       bindMessageActions(scrollEl, state, rm, built.msgMap);
+    if (document.getElementById('btn-chat-load-more')) {
+      document.getElementById('btn-chat-load-more').onclick = function() {
+        chatPageLimit += 100;
+        FS.Chat.render(container, state);
+      };
+    }
 
       var pinSlot = document.getElementById('chat-pin-slot');
       if (pinSlot) {
@@ -648,7 +660,7 @@
     }
 
     container.querySelectorAll('[data-ch]').forEach(function(b) {
-      b.onclick = function() { activeChannel = b.getAttribute('data-ch'); replyTarget = null; FS.Chat.render(container, state); };
+      b.onclick = function() { activeChannel = b.getAttribute('data-ch'); chatPageLimit = 100; replyTarget = null; FS.Chat.render(container, state); };
     });
     if (document.getElementById('btn-cancel-reply')) {
       document.getElementById('btn-cancel-reply').onclick = function() { replyTarget = null; FS.Chat.render(container, state); };

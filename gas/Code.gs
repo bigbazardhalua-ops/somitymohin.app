@@ -4,10 +4,10 @@
  * Security: Zero hardcoded Sheet/Folder IDs or tokens. Run setupMasterDatabase() once.
  */
 
-var FS_VERSION_ = '2.0.5';
+var FS_VERSION_ = '2.1.2';
 var DEFAULT_SUPER_ADMIN_PHONE_ = '01820906716';
 var SESSION_TTL_MS_ = 30 * 86400000;
-var SESSION_REFRESH_THRESHOLD_MS_ = 7 * 86400000;
+var SESSION_REFRESH_THRESHOLD_MS_ = 15 * 86400000;
 
 function setupMasterDatabase() {
   var props = PropertiesService.getScriptProperties();
@@ -34,7 +34,7 @@ function setupMasterDatabase() {
   }
 
   var schema = {
-    Users: ['user_id', 'phone', 'name', 'pass_hash', 'salt', 'recovery_hash', 'token_hash', 'token_exp', 'created_at'],
+    Users: ['user_id', 'phone', 'name', 'pass_hash', 'salt', 'recovery_hash', 'token_hash', 'token_exp', 'created_at', 'must_change_pin', 'prefs_json'],
     Somities: ['somity_id', 'name', 'invite_code', 'sheet_id', 'folder_id', 'icon_url', 'owner_id', 'status', 'created_at'],
     Memberships: ['map_id', 'phone', 'user_id', 'somity_id', 'role', 'status', 'joined_at'],
     Join_Requests: ['req_id', 'somity_id', 'user_id', 'phone', 'name', 'note', 'status', 'created_at'],
@@ -42,7 +42,10 @@ function setupMasterDatabase() {
     App_Config: ['key', 'value_json', 'updated_at', 'updated_by'],
     Sheet_Handovers: ['req_id', 'somity_id', 'somity_name', 'requester_id', 'requester_name', 'requester_phone', 'include_kyc', 'note', 'status', 'copy_url', 'xlsx_url', 'file_id', 'admin_note', 'reviewed_by', 'created_at', 'updated_at'],
     Backup_Restores: ['req_id', 'somity_id', 'somity_name', 'requester_id', 'requester_name', 'requester_phone', 'file_id', 'file_name', 'reason', 'status', 'admin_note', 'reviewed_by', 'created_at', 'updated_at'],
-    Somity_Quota_Requests: ['req_id', 'user_id', 'phone', 'name', 'owned_count', 'reason', 'status', 'admin_note', 'reviewed_by', 'created_at', 'updated_at']
+    Somity_Quota_Requests: ['req_id', 'user_id', 'phone', 'name', 'owned_count', 'reason', 'status', 'admin_note', 'reviewed_by', 'created_at', 'updated_at'],
+    Member_Invites: ['invite_id', 'somity_id', 'somity_name', 'target_user_id', 'target_phone', 'target_name', 'role', 'shares', 'area', 'invited_by_id', 'invited_by_name', 'config_json', 'status', 'created_at', 'updated_at'],
+    Crash_Logs: ['log_id', 'ts', 'user_id', 'app_version', 'source', 'message', 'stack'],
+    Phone_Change_Requests: ['req_id', 'user_id', 'user_name', 'old_phone', 'new_phone', 'reason', 'status', 'admin_note', 'reviewed_by', 'created_at', 'updated_at']
   };
 
   Object.keys(schema).forEach(function(tabName) {
@@ -122,26 +125,30 @@ function doPost(e) {
         return jsonOut_(withLock_(function() { return handleLogout_(user); }));
       case 'change_pin':
         return jsonOut_(withLock_(function() { return handleChangePin_(user, body); }));
+      case 'user_prefs_save':
+        return jsonOut_(withLock_(function() { return handleUserPrefsSave_(user, body); }));
       case 'somity_create':
         return jsonOut_(withLock_(function() { return handleCreateSomity_(user, body); }));
       case 'somity_update_settings':
-        return jsonOut_(withLock_(function() { return handleUpdateSomitySettings_(user, body); }));
+        return jsonOut_(withSomityLock_(body.somity_id, function() { return handleUpdateSomitySettings_(user, body); }));
       case 'somity_join_code':
         return jsonOut_(withLock_(function() { return handleJoinByCode_(user, body); }));
       case 'join_review':
         return jsonOut_(withLock_(function() { return handleReviewJoinRequest_(user, body); }));
       case 'member_add_shadow':
         return jsonOut_(withLock_(function() { return handleAddShadowMember_(user, body); }));
+      case 'member_invite_respond':
+        return jsonOut_(withLock_(function() { return handleRespondMemberInvite_(user, body); }));
       case 'member_update':
-        return jsonOut_(withLock_(function() { return handleUpdateMember_(user, body); }));
+        return jsonOut_(withSomityLock_(body.somity_id, function() { return handleUpdateMember_(user, body); }));
       case 'member_self_profile_save':
-        return jsonOut_(withLock_(function() { return handleMemberSelfProfileSave_(user, body); }));
+        return jsonOut_(withSomityLock_(body.somity_id, function() { return handleMemberSelfProfileSave_(user, body); }));
       case 'member_transfer_owner':
         return jsonOut_(withLock_(function() { return handleTransferOwner_(user, body); }));
       case 'policy_update':
-        return jsonOut_(withLock_(function() { return handleUpdatePolicy_(user, body); }));
+        return jsonOut_(withSomityLock_(body.somity_id, function() { return handleUpdatePolicy_(user, body); }));
       case 'policy_ack':
-        return jsonOut_(withLock_(function() { return handleAckPolicy_(user, body); }));
+        return jsonOut_(withSomityLock_(body.somity_id, function() { return handleAckPolicy_(user, body); }));
       case 'issue_pin_reset':
         return jsonOut_(withLock_(function() { return handleIssuePinReset_(user, body); }));
       case 'sync_pull':
@@ -149,9 +156,9 @@ function doPost(e) {
       case 'chat_pull':
         return jsonOut_(handleChatFastPull_(user, body));
       case 'sync_push':
-        return jsonOut_(withLock_(function() { return handleSyncPushQueue_(user, body); }));
+        return jsonOut_(withSomityLock_(body.somity_id, function() { return handleSyncPushQueue_(user, body); }));
       case 'backup_create':
-        return jsonOut_(withLock_(function() { return handleBackupCreate_(user, body); }));
+        return jsonOut_(withSomityLock_(body.somity_id, function() { return handleBackupCreate_(user, body); }));
       case 'backup_list':
         return jsonOut_(handleBackupList_(user, body));
       case 'backup_restore':
@@ -173,11 +180,15 @@ function doPost(e) {
       case 'admin_set_somity_status':
         return jsonOut_(withLock_(function() { return handleAppAdminSetSomityStatus_(user, body); }));
       case 'admin_sheet_fixer':
-        return jsonOut_(withLock_(function() { return handleAppAdminSheetFixer_(user); }));
+        return jsonOut_(withLock_(function() { return handleAppAdminSheetFixer_(user, body); }));
       case 'admin_global_backup':
         return jsonOut_(withLock_(function() { return handleAppAdminGlobalBackup_(user, body); }));
+      case 'client_error_report':
+        return jsonOut_(withLock_(function() { return handleClientErrorReport_(user, body); }));
+      case 'admin_crash_logs_clear':
+        return jsonOut_(withLock_(function() { return handleAdminClearCrashLogs_(user); }));
       case 'sheet_rebuild':
-        return jsonOut_(withLock_(function() { return handleSheetRebuild_(user, body); }));
+        return jsonOut_(withSomityLock_(body.somity_id, function() { return handleSheetRebuild_(user, body); }));
       case 'sheet_handover_request':
         return jsonOut_(withLock_(function() { return handleSheetHandoverRequest_(user, body); }));
       case 'sheet_handover_status':
@@ -185,49 +196,59 @@ function doPost(e) {
       case 'admin_handover_review':
         return jsonOut_(withLock_(function() { return handleAdminHandoverReview_(user, body); }));
       case 'pay_channel_save':
-        return jsonOut_(withLock_(function() { return handlePayChannelSave_(user, body); }));
+        return jsonOut_(withSomityLock_(body.somity_id, function() { return handlePayChannelSave_(user, body); }));
       case 'pay_channel_delete':
-        return jsonOut_(withLock_(function() { return handlePayChannelDelete_(user, body); }));
+        return jsonOut_(withSomityLock_(body.somity_id, function() { return handlePayChannelDelete_(user, body); }));
       case 'pay_req_submit':
-        return jsonOut_(withLock_(function() { return handlePayReqSubmit_(user, body); }));
+        return jsonOut_(withSomityLock_(body.somity_id, function() { return handlePayReqSubmit_(user, body); }));
       case 'pay_req_review':
-        return jsonOut_(withLock_(function() { return handlePayReqReview_(user, body); }));
+        return jsonOut_(withSomityLock_(body.somity_id, function() { return handlePayReqReview_(user, body); }));
       case 'bank_req_submit':
-        return jsonOut_(withLock_(function() { return handleBankReqSubmit_(user, body); }));
+        return jsonOut_(withSomityLock_(body.somity_id, function() { return handleBankReqSubmit_(user, body); }));
       case 'bank_req_review':
-        return jsonOut_(withLock_(function() { return handleBankReqReview_(user, body); }));
+        return jsonOut_(withSomityLock_(body.somity_id, function() { return handleBankReqReview_(user, body); }));
       case 'member_rate_update':
-        return jsonOut_(withLock_(function() { return handleMemberRateUpdate_(user, body); }));
+        return jsonOut_(withSomityLock_(body.somity_id, function() { return handleMemberRateUpdate_(user, body); }));
       case 'member_kyc_save':
-        return jsonOut_(withLock_(function() { return handleMemberKycSave_(user, body); }));
+        return jsonOut_(withSomityLock_(body.somity_id, function() { return handleMemberKycSave_(user, body); }));
       case 'bank_account_save':
-        return jsonOut_(withLock_(function() { return handleBankAccountSave_(user, body); }));
+        return jsonOut_(withSomityLock_(body.somity_id, function() { return handleBankAccountSave_(user, body); }));
       case 'bank_txn_add':
-        return jsonOut_(withLock_(function() { return handleBankTxnAdd_(user, body); }));
+        return jsonOut_(withSomityLock_(body.somity_id, function() { return handleBankTxnAdd_(user, body); }));
       case 'asset_save':
-        return jsonOut_(withLock_(function() { return handleAssetSave_(user, body); }));
+        return jsonOut_(withSomityLock_(body.somity_id, function() { return handleAssetSave_(user, body); }));
       case 'land_payment_add':
-        return jsonOut_(withLock_(function() { return handleLandPaymentAdd_(user, body); }));
+        return jsonOut_(withSomityLock_(body.somity_id, function() { return handleLandPaymentAdd_(user, body); }));
       case 'asset_sell':
-        return jsonOut_(withLock_(function() { return handleAssetSell_(user, body); }));
+        return jsonOut_(withSomityLock_(body.somity_id, function() { return handleAssetSell_(user, body); }));
       case 'loan_advanced_create':
-        return jsonOut_(withLock_(function() { return handleLoanAdvancedCreate_(user, body); }));
+        return jsonOut_(withSomityLock_(body.somity_id, function() { return handleLoanAdvancedCreate_(user, body); }));
       case 'loan_advanced_repay':
-        return jsonOut_(withLock_(function() { return handleLoanAdvancedRepay_(user, body); }));
+        return jsonOut_(withSomityLock_(body.somity_id, function() { return handleLoanAdvancedRepay_(user, body); }));
+      case 'loan_req_submit':
+        return jsonOut_(withSomityLock_(body.somity_id, function() { return handleLoanReqSubmit_(user, body); }));
+      case 'loan_req_guarantor':
+        return jsonOut_(withSomityLock_(body.somity_id, function() { return handleLoanReqGuarantorRespond_(user, body); }));
+      case 'loan_req_review':
+        return jsonOut_(withSomityLock_(body.somity_id, function() { return handleLoanReqReview_(user, body); }));
+      case 'phone_change_request':
+        return jsonOut_(withLock_(function() { return handlePhoneChangeRequest_(user, body); }));
+      case 'admin_phone_change_review':
+        return jsonOut_(withLock_(function() { return handleAdminPhoneChangeReview_(user, body); }));
       case 'fine_waiver_add':
-        return jsonOut_(withLock_(function() { return handleFineWaiverAdd_(user, body); }));
+        return jsonOut_(withSomityLock_(body.somity_id, function() { return handleFineWaiverAdd_(user, body); }));
       case 'meeting_save':
-        return jsonOut_(withLock_(function() { return handleMeetingSave_(user, body); }));
+        return jsonOut_(withSomityLock_(body.somity_id, function() { return handleMeetingSave_(user, body); }));
       case 'share_transfer_save':
-        return jsonOut_(withLock_(function() { return handleShareTransferSave_(user, body); }));
+        return jsonOut_(withSomityLock_(body.somity_id, function() { return handleShareTransferSave_(user, body); }));
       case 'committee_save':
-        return jsonOut_(withLock_(function() { return handleCommitteeSave_(user, body); }));
+        return jsonOut_(withSomityLock_(body.somity_id, function() { return handleCommitteeSave_(user, body); }));
       case 'exit_settlement_execute':
-        return jsonOut_(withLock_(function() { return handleExitSettlementExecute_(user, body); }));
+        return jsonOut_(withSomityLock_(body.somity_id, function() { return handleExitSettlementExecute_(user, body); }));
       case 'fiscal_year_close':
-        return jsonOut_(withLock_(function() { return handleFiscalYearClose_(user, body); }));
+        return jsonOut_(withSomityLock_(body.somity_id, function() { return handleFiscalYearClose_(user, body); }));
       case 'ledger_edit_safe':
-        return jsonOut_(withLock_(function() { return handleLedgerEditSafe_(user, body); }));
+        return jsonOut_(withSomityLock_(body.somity_id, function() { return handleLedgerEditSafe_(user, body); }));
       case 'fraud_scan':
         return jsonOut_(handleRunFraudScan_(user, body));
       default:
@@ -241,17 +262,35 @@ function doPost(e) {
 function formatAdminPingEvent_(ev, scope) {
   var t = String(ev.type || 'notice');
   var sname = String(ev.sname || 'সমিতি').slice(0, 40);
+  if (scope === 'user_invite') {
+    var isGuar = t === 'guarantor_req';
+    return {
+      id: String(ev.id || ''),
+      type: t,
+      scope: 'user_invite',
+      ts: Number(ev.ts || 0),
+      by_uid: String(ev.by_uid || ''),
+      somity_id: String(ev.sid || ''),
+      title: isGuar ? (sname + ' — জামিনদার সম্মতি অনুরোধ') : 'সমিতিতে যোগদানের আমন্ত্রণ',
+      body: isGuar
+        ? 'একজন সদস্য ঋণের আবেদনে আপনাকে জামিনদার হিসেবে মনোনীত করেছেন। সম্মতি দিতে ট্যাপ করুন।'
+        : ('"' + sname + '"-এর অ্যাডমিন আপনাকে যুক্ত হওয়ার আমন্ত্রণ পাঠিয়েছেন। অনুমোদন করতে ট্যাপ করুন।'),
+      voice_bn: ''
+    };
+  }
   var table = scope === 'app_admin' ? {
     somity_approval: ['নতুন সমিতি অনুমোদন আবেদন', '"' + sname + '" অনুমোদনের অপেক্ষায় আছে', 'নতুন সমিতি খোলার অনুমোদন আবেদন এসেছে। অনুগ্রহ করে অ্যাপ কন্ট্রোল সেন্টার দেখুন।'],
     quota_req: ['নতুন সমিতি কোটা আবেদন', 'একজন অ্যাডমিন নতুন সমিতি খোলার অনুমতি চেয়েছেন', 'নতুন সমিতি কোটা আবেদন এসেছে। অনুগ্রহ করে অ্যাপ কন্ট্রোল সেন্টার দেখুন।'],
     handover_req: ['শিট হ্যান্ডওভার আবেদন', '"' + sname + '" স্ট্যান্ডঅ্যালোন শিট অনুমোদন চেয়েছে', 'নতুন শিট হ্যান্ডওভার আবেদন এসেছে। অনুগ্রহ করে অ্যাপ কন্ট্রোল সেন্টার দেখুন।'],
-    restore_req: ['ব্যাকআপ রিস্টোর আবেদন', '"' + sname + '" ব্যাকআপ রিস্টোরের অনুমোদন চেয়েছে', 'নতুন ব্যাকআপ রিস্টোর আবেদন এসেছে। অনুগ্রহ করে অ্যাপ কন্ট্রোল সেন্টার দেখুন।']
+    restore_req: ['ব্যাকআপ রিস্টোর আবেদন', '"' + sname + '" ব্যাকআপ রিস্টোরের অনুমোদন চেয়েছে', 'নতুন ব্যাকআপ রিস্টোর আবেদন এসেছে। অনুগ্রহ করে অ্যাপ কন্ট্রোল সেন্টার দেখুন।'],
+    phone_change_req: ['মোবাইল নম্বর পরিবর্তনের আবেদন', sname + ' মোবাইল নম্বর পরিবর্তনের অনুমোদন চেয়েছেন', 'নতুন মোবাইল নম্বর পরিবর্তনের আবেদন এসেছে। অনুগ্রহ করে অ্যাপ কন্ট্রোল সেন্টার দেখুন।']
   } : {
     pay_req: [sname + ' — কিস্তি রিকোয়েস্ট', 'একজন সদস্য নতুন কিস্তি বা জমা রিকোয়েস্ট পাঠিয়েছেন', 'আপনার সমিতিতে নতুন কিস্তি রিকোয়েস্ট এসেছে।'],
     loan_pay_req: [sname + ' — ঋণের কিস্তি রিকোয়েস্ট', 'একজন সদস্য ঋণের কিস্তি পেমেন্ট রিকোয়েস্ট পাঠিয়েছেন', 'আপনার সমিতিতে নতুন ঋণের কিস্তি রিকোয়েস্ট এসেছে।'],
     join_req: [sname + ' — নতুন সদস্য আবেদন', 'একজন নতুন সদস্য যোগদানের আবেদন করেছেন', 'আপনার সমিতিতে নতুন সদস্য যোগদানের আবেদন এসেছে।'],
     bank_req: [sname + ' — ব্যাংক রিকোয়েস্ট', 'একজন সদস্য নতুন ব্যাংক অ্যাকাউন্ট রিকোয়েস্ট পাঠিয়েছেন', 'আপনার সমিতিতে নতুন ব্যাংক রিকোয়েস্ট এসেছে।'],
-    loan_event: [sname + ' — ঋণ আপডেট', 'সমিতিতে নতুন ঋণ বা হাওলাত এন্ট্রি করা হয়েছে', 'আপনার সমিতিতে নতুন ঋণ এন্ট্রি হয়েছে।']
+    loan_event: [sname + ' — ঋণ আপডেট', 'সমিতিতে নতুন ঋণ বা হাওলাত এন্ট্রি করা হয়েছে', 'আপনার সমিতিতে নতুন ঋণ এন্ট্রি হয়েছে।'],
+    loan_req: [sname + ' — নতুন ঋণ আবেদন', 'একজন সদস্য নতুন ঋণের জন্য আবেদন করেছেন', 'আপনার সমিতিতে নতুন ঋণের আবেদন এসেছে।']
   };
   var meta = table[t] || ['অ্যাডমিন নোটিশ', 'নতুন রিকোয়েস্ট এসেছে', 'নতুন রিকোয়েস্ট এসেছে। অনুগ্রহ করে অ্যাপ দেখুন।'];
   return {
@@ -295,18 +334,25 @@ function pushAdminPingEvent_(channelKey, eventId, eventType, byUid, somityId, so
 
   var serialized = JSON.stringify(list);
   try { cache.put(key, serialized, 21600); } catch (e) {}
-  try { props.setProperty(key, serialized); } catch (e) {}
+  // Persist admin/invite ring buffer for 6 AM quiet-hours catch-up with 500KB quota guard
+  try {
+    props.setProperty(key, serialized);
+    pruneStalePingProperties_(false);
+  } catch (e) {
+    try { pruneStalePingProperties_(true); props.setProperty(key, serialized); } catch (e2) {}
+  }
 }
 
 function handleFastPing_(params) {
   var idsRaw = String(params.ids || '');
   var adminIdsRaw = String(params.admin_ids || '');
   var wantAppAdmin = String(params.app_admin || '') === '1';
+  var userUid = String(params.uid || '').trim();
 
   var ids = idsRaw ? idsRaw.split(',').map(function(s) { return s.trim(); }).filter(Boolean).slice(0, 30) : [];
   var adminIds = adminIdsRaw ? adminIdsRaw.split(',').map(function(s) { return s.trim(); }).filter(Boolean).slice(0, 30) : [];
 
-  if (!ids.length && !adminIds.length && !wantAppAdmin) {
+  if (!ids.length && !adminIds.length && !wantAppAdmin && !userUid) {
     return { ok: true, pings: {}, admin_events: [], server_ts: Date.now() };
   }
 
@@ -315,6 +361,7 @@ function handleFastPing_(params) {
   var keys = ids.map(function(id) { return 'ping_' + id; });
   adminIds.forEach(function(id) { keys.push('aping_som_' + id); });
   if (wantAppAdmin) keys.push('aping_app_admin');
+  if (userUid) keys.push('aping_usr_' + userUid);
 
   var cached = keys.length ? cache.getAll(keys) : {};
   var result = {};
@@ -363,11 +410,70 @@ function handleFastPing_(params) {
       try { cache.put(key, raw, 21600); } catch (e) {}
     }
   }
-  if (wantAppAdmin) readRing('aping_app_admin', 'app_admin');
+  var reqPk = String(params.pk || '').trim();
+  if (wantAppAdmin) {
+    if (reqPk && reqPk === computePingKey_(userUid || '', true)) {
+      readRing('aping_app_admin', 'app_admin');
+    }
+  }
   adminIds.forEach(function(aid) { readRing('aping_som_' + aid, 'somity_admin'); });
+  if (userUid) {
+    if (reqPk && (reqPk === computePingKey_(userUid, false) || (wantAppAdmin && reqPk === computePingKey_(userUid, true)))) {
+      readRing('aping_usr_' + userUid, 'user_invite');
+    }
+  }
   adminEvents.sort(function(a, b) { return a.ts - b.ts; });
 
   return { ok: true, pings: result, admin_events: adminEvents, server_ts: Date.now() };
+}
+
+function computePingKey_(userId, isSuperAdmin) {
+  var tag = isSuperAdmin ? ('sa:' + String(userId || '')) : ('u:' + String(userId || ''));
+  return sha256Hex_(tag + ':ping_v1:' + getPepper_()).slice(0, 16);
+}
+
+function pruneStalePingProperties_(force) {
+  var cache = CacheService.getScriptCache();
+  if (!force && cache.get('fs_ping_pruned_24h')) return { pruned: 0, remaining: -1, bytes: 0 };
+  var props = PropertiesService.getScriptProperties();
+  var all = props.getProperties();
+  var cutoff = Date.now() - (7 * 86400000);
+  var pruned = 0;
+  var kept = [];
+  var totalBytes = 0;
+  Object.keys(all).forEach(function(k) {
+    if (k.indexOf('ping_') === 0) {
+      // Ephemeral chat pings now live strictly in CacheService -> reclaim all legacy ping_* ScriptProperties!
+      try { props.deleteProperty(k); pruned++; } catch (e0) {}
+      return;
+    }
+    if (k.indexOf('aping_') !== 0) return;
+    var val = String(all[k] || '');
+    var latestTs = 0;
+    var parsed = safeJson_(val, null);
+    if (Array.isArray(parsed)) {
+      parsed.forEach(function(ev) { if (ev && Number(ev.ts || 0) > latestTs) latestTs = Number(ev.ts || 0); });
+    } else if (parsed && parsed.ts) {
+      latestTs = Number(parsed.ts || 0);
+    }
+    if (latestTs > 0 && latestTs < cutoff) {
+      try { props.deleteProperty(k); pruned++; } catch (e2) {}
+    } else {
+      var sz = k.length + val.length;
+      totalBytes += sz;
+      kept.push({ key: k, ts: latestTs, size: sz });
+    }
+  });
+  // Hard 350 KB safety cap well below GAS 500 KB ScriptProperties limit
+  if (totalBytes > 350000) {
+    kept.sort(function(a, b) { return a.ts - b.ts; });
+    for (var i = 0; i < kept.length && totalBytes > 300000; i++) {
+      if (kept[i].key === 'aping_app_admin') continue;
+      try { props.deleteProperty(kept[i].key); totalBytes -= kept[i].size; pruned++; } catch (e3) {}
+    }
+  }
+  try { cache.put('fs_ping_pruned_24h', '1', 21600); } catch (e4) {}
+  return { pruned: pruned, remaining: kept.length, bytes: Math.max(0, totalBytes) };
 }
 
 function updatePingCache_(somityId, type, byName, summaryText, byUid, chType, targetUid) {
@@ -380,8 +486,8 @@ function updatePingCache_(somityId, type, byName, summaryText, byUid, chType, ta
     target_uid: String(targetUid || '')
   });
   var key = 'ping_' + somityId;
+  // Ephemeral chat/notice pings stored strictly in CacheService (6h TTL) -> zero ScriptProperties 500KB bloat!
   try { CacheService.getScriptCache().put(key, payload, 21600); } catch (e) {}
-  try { PropertiesService.getScriptProperties().setProperty(key, payload); } catch (e) {}
 }
 
 function checkLoginThrottle_(phone) {
@@ -429,7 +535,8 @@ function handleRegister_(body) {
   var now = Date.now();
   var tokenExp = now + SESSION_TTL_MS_;
 
-  appendPlainTextRow_(usersSh, [userId, phone, name, passHash, salt, recHash, tokenHash, tokenExp, now], [1]);
+  ensureUsersMustChangePinCol_(usersSh);
+  appendPlainTextRow_(usersSh, [userId, phone, name, passHash, salt, recHash, tokenHash, tokenExp, now, 'no', '{}'], [1]);
 
   var linkedCount = autoLinkShadowMembers_(master, phone, userId);
   var userObj = { user_id: userId, phone: phone, name: name };
@@ -447,11 +554,15 @@ function handleRegister_(body) {
     ok: true,
     user: userObj,
     is_app_admin: isAppAdmin_(userObj),
+    ping_key: computePingKey_(userId, isAppAdmin_(userObj)),
     app_config: getPublicAppConfig_(master),
     somity_quota: computeUserSomityQuota_(master, userObj),
     session_token: rawToken,
     linked_somities: linkedCount,
+    must_change_pin: false,
+    user_prefs: {},
     invite_join: inviteJoin,
+    pending_invites: listUserPendingInvites_(master, userId),
     somities: listUserSomities_(master, userId)
   };
 }
@@ -490,25 +601,73 @@ function handleLogin_(body) {
   autoLinkShadowMembers_(master, normPh, uid);
   var userObj = { user_id: uid, phone: normPh, name: String(r[2]) };
 
+  var mustChangePin = String(r[9] || '') === 'yes';
+  var userPrefs = parseUserPrefs_(r[10]);
   return {
     ok: true,
     user: userObj,
     is_app_admin: isAppAdmin_(userObj),
+    ping_key: computePingKey_(uid, isAppAdmin_(userObj)),
+    must_change_pin: mustChangePin,
+    user_prefs: userPrefs,
     app_config: getPublicAppConfig_(master),
     somity_quota: computeUserSomityQuota_(master, userObj),
+    pending_invites: listUserPendingInvites_(master, uid),
+    phone_change_status: getUserPhoneChangeStatus_(master, uid),
     session_token: rawToken,
     somities: listUserSomities_(master, uid)
   };
 }
 
+function ensureUsersMustChangePinCol_(usersSh) {
+  if (!usersSh) return;
+  if (usersSh.getLastColumn() < 10 || String(usersSh.getRange(1, 10).getValue()) !== 'must_change_pin') {
+    usersSh.getRange(1, 10).setValue('must_change_pin');
+  }
+  if (usersSh.getLastColumn() < 11 || String(usersSh.getRange(1, 11).getValue()) !== 'prefs_json') {
+    usersSh.getRange(1, 11).setValue('prefs_json');
+  }
+}
+
+function parseUserPrefs_(raw) {
+  var obj = safeJson_(raw, {});
+  return (obj && typeof obj === 'object' && !Array.isArray(obj)) ? obj : {};
+}
+
+function handleUserPrefsSave_(user, body) {
+  var patch = (body && body.prefs && typeof body.prefs === 'object') ? body.prefs : {};
+  var master = getMasterSS_();
+  var usersSh = master.getSheetByName('Users');
+  ensureUsersMustChangePinCol_(usersSh);
+  var uRow = findRowByCol_(usersSh, 0, user.user_id);
+  if (!uRow) return { ok: false, error: 'ইউজার পাওয়া যায়নি' };
+
+  var cur = parseUserPrefs_(uRow.values[10]);
+  var allowed = ['theme', 'ui_mode', 'ws_view', 'voice_notif_enabled', 'chat_sound', 'onboarding_seen_v1'];
+  allowed.forEach(function(k) {
+    if (patch[k] !== undefined) cur[k] = patch[k];
+  });
+  var serialized = JSON.stringify(cur).slice(0, 2000);
+  usersSh.getRange(uRow.rowIndex, 11).setValue(serialized);
+  return { ok: true, user_prefs: cur };
+}
+
 function handleMe_(user) {
   var master = getMasterSS_();
+  var uRow = findRowByCol_(master.getSheetByName('Users'), 0, user.user_id);
+  var mustChangePin = !!(uRow && String(uRow.values[9] || '') === 'yes');
+  var userPrefs = uRow ? parseUserPrefs_(uRow.values[10]) : {};
   return {
     ok: true,
     user: { user_id: user.user_id, phone: user.phone, name: user.name },
     is_app_admin: isAppAdmin_(user),
+    ping_key: computePingKey_(user.user_id, isAppAdmin_(user)),
+    must_change_pin: mustChangePin,
+    user_prefs: userPrefs,
     app_config: getPublicAppConfig_(master),
     somity_quota: computeUserSomityQuota_(master, user),
+    pending_invites: listUserPendingInvites_(master, user.user_id),
+    phone_change_status: getUserPhoneChangeStatus_(master, user.user_id),
     somities: listUserSomities_(master, user.user_id)
   };
 }
@@ -524,10 +683,13 @@ function handleLogout_(user) {
 function handleChangePin_(user, body) {
   var oldPin = String(body.old_pin || '').trim();
   var newPin = String(body.new_pin || '').trim();
+  var recovery = String(body.recovery_answer || '').trim().toLowerCase();
   if (newPin.length < 4) return { ok: false, error: 'নতুন PIN কমপক্ষে ৪ ডিজিটের দিন' };
+  if (newPin === oldPin) return { ok: false, error: 'নতুন PIN অবশ্যই বর্তমান/অস্থায়ী PIN থেকে আলাদা হতে হবে' };
 
   var master = getMasterSS_();
   var usersSh = master.getSheetByName('Users');
+  ensureUsersMustChangePinCol_(usersSh);
   var rowObj = findRowByCol_(usersSh, 0, user.user_id);
   if (!rowObj) return { ok: false, error: 'ইউজার পাওয়া যায়নি' };
 
@@ -537,7 +699,11 @@ function handleChangePin_(user, body) {
   }
   var newHash = sha256Hex_(newPin + ':' + r[4] + ':' + getPepper_());
   usersSh.getRange(rowObj.rowIndex, 4).setValue(newHash);
-  return { ok: true, message: 'PIN সফলভাবে পরিবর্তন হয়েছে' };
+  if (recovery) {
+    usersSh.getRange(rowObj.rowIndex, 6).setValue(sha256Hex_(recovery + ':' + r[4] + ':' + getPepper_()));
+  }
+  usersSh.getRange(rowObj.rowIndex, 10).setValue('no');
+  return { ok: true, must_change_pin: false, message: 'PIN সফলভাবে পরিবর্তন হয়েছে ✓' };
 }
 
 function handleIssuePinReset_(adminUser, body) {
@@ -595,7 +761,9 @@ function handleConfirmPinReset_(body) {
   if (!verified) { recordLoginFailure_(phone); return { ok: false, error: 'রিকভারি উত্তর বা এডমিন রিসেট কোড মেলেনি' }; }
   clearLoginFailure_(phone);
   var newHash = sha256Hex_(newPin + ':' + r[4] + ':' + getPepper_());
+  ensureUsersMustChangePinCol_(usersSh);
   usersSh.getRange(uRow.rowIndex, 4).setValue(newHash);
+  usersSh.getRange(uRow.rowIndex, 10).setValue('no');
   return { ok: true, message: 'PIN সফলভাবে রিসেট হয়েছে। এখন লগইন করুন।' };
 }
 
@@ -851,12 +1019,69 @@ function sha256Hex_(input) {
   }).join('');
 }
 
+function safeJson_(raw, fallback) {
+  if (raw === null || raw === undefined || raw === '') return fallback;
+  if (typeof raw === 'object') return raw;
+  try {
+    var parsed = JSON.parse(String(raw));
+    return parsed === null || parsed === undefined ? fallback : parsed;
+  } catch (e) {
+    return fallback;
+  }
+}
+
 function withLock_(fn) {
   var lock = LockService.getScriptLock();
   lock.waitLock(25000);
   try { return fn(); } finally { lock.releaseLock(); }
 }
 
+function withSomityLock_(somityId, fn) {
+  var sid = String(somityId || '').trim();
+  if (!sid) return withLock_(fn);
+  var cache = CacheService.getScriptCache();
+  var key = 'slock_' + sid;
+  var token = Utilities.getUuid();
+  var deadline = Date.now() + 12000;
+  var acquired = false;
+  while (Date.now() < deadline) {
+    if (!cache.get(key)) {
+      try { cache.put(key, token, 25); } catch (e) {}
+      if (cache.get(key) === token) { acquired = true; break; }
+    }
+    Utilities.sleep(150);
+  }
+  if (!acquired) return withLock_(fn);
+  try {
+    return fn();
+  } finally {
+    try { if (cache.get(key) === token) cache.remove(key); } catch (e2) {}
+  }
+}
+
+function markHumanSheetsDirty_(somityId) {
+  var sid = String(somityId || '').trim();
+  if (!sid) return;
+  try { CacheService.getScriptCache().put('hs_dirty_' + sid, '1', 21600); } catch (e) {}
+}
+
 function jsonOut_(obj) {
   return ContentService.createTextOutput(JSON.stringify(obj)).setMimeType(ContentService.MimeType.JSON);
+}
+
+function keepWarm_() {
+  try {
+    CacheService.getScriptCache().put('fs_warm_ts', String(Date.now()), 900);
+  } catch (e) {}
+}
+
+function setupKeepWarmTrigger() {
+  var triggers = ScriptApp.getProjectTriggers();
+  for (var i = 0; i < triggers.length; i++) {
+    if (triggers[i].getHandlerFunction() === 'keepWarm_') {
+      ScriptApp.deleteTrigger(triggers[i]);
+    }
+  }
+  ScriptApp.newTrigger('keepWarm_').timeBased().everyMinutes(10).create();
+  return { ok: true, message: 'GAS Keep-Warm 10-min trigger activated' };
 }

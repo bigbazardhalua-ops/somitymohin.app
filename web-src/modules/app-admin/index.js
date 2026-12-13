@@ -18,6 +18,9 @@
     var pQta = (res.stats && res.stats.pending_quotas) || 0;
     var qtaTabEl = document.getElementById('sa-tab-qta');
     if (qtaTabEl) qtaTabEl.textContent = pQta > 0 ? ('কোটা (' + FS.toBn(pQta) + ')') : 'কোটা';
+    var pPhm = (res.stats && res.stats.pending_phone_changes) || 0;
+    var phmTabEl = document.getElementById('sa-tab-phm');
+    if (phmTabEl) phmTabEl.textContent = pPhm > 0 ? ('নম্বর (' + FS.toBn(pPhm) + ')') : 'নম্বর';
 
     var slot = document.getElementById('sa-slot');
     if (!slot) return;
@@ -26,6 +29,7 @@
     else if (activeTab === 'handovers') renderHandoversTab(slot, res);
     else if (activeTab === 'restores') renderRestoresTab(slot, res);
     else if (activeTab === 'quotas') renderQuotasTab(slot, res);
+    else if (activeTab === 'phone_changes') renderPhoneChangesTab(slot, res);
     else if (activeTab === 'broadcast') renderBroadcastApk(slot, res);
     else renderSystemTools(slot, res);
   }
@@ -59,6 +63,7 @@
           '<button class="seg-tab ' + (activeTab === 'handovers' ? 'active' : '') + '" data-sat="handovers" id="sa-tab-ho">হ্যান্ডওভার</button>' +
           '<button class="seg-tab ' + (activeTab === 'restores' ? 'active' : '') + '" data-sat="restores" id="sa-tab-rst">রিস্টোর</button>' +
           '<button class="seg-tab ' + (activeTab === 'quotas' ? 'active' : '') + '" data-sat="quotas" id="sa-tab-qta">কোটা</button>' +
+          '<button class="seg-tab ' + (activeTab === 'phone_changes' ? 'active' : '') + '" data-sat="phone_changes" id="sa-tab-phm">নম্বর</button>' +
           '<button class="seg-tab ' + (activeTab === 'broadcast' ? 'active' : '') + '" data-sat="broadcast">নোটিশ/APK</button>' +
           '<button class="seg-tab ' + (activeTab === 'system' ? 'active' : '') + '" data-sat="system">সার্ভার</button>' +
         '</div>' +
@@ -320,15 +325,58 @@
           '<button id="btn-sa-def-url" class="btn btn-sm btn-green">ডিফল্ট লাইভ সার্ভার</button>' +
           '<button id="btn-sa-loc-url" class="btn btn-sm">লোকাল টেস্ট মোড</button>' +
         '</div>' +
-      '</div>';
+      '</div>' +
+      (function() {
+        var cLogs = (data && Array.isArray(data.crash_logs)) ? data.crash_logs : [];
+        return '<div class="neo-card">' +
+          '<div class="row-between" style="margin-bottom:8px;">' +
+            '<div><strong>রিমোট ক্র্যাশ ও এরর লগ (' + FS.toBn(cLogs.length) + ')</strong><div class="muted">সর্বশেষ ডিভাইস এরর (Zero-PII স্যানিটাইজড)</div></div>' +
+            (cLogs.length ? '<button id="btn-sa-clear-crash" class="btn btn-sm btn-danger">সব মুছুন</button>' : '') +
+          '</div>' +
+          (cLogs.length === 0
+            ? '<div class="neo-inset muted-center">কোনো ক্র্যাশ বা এরর রিপোর্ট নেই ✓</div>'
+            : cLogs.slice(0, 10).map(function(cl) {
+                return '<div class="neo-inset" style="margin-bottom:6px;font-size:12px;">' +
+                  '<div class="row-between"><strong>' + FS.esc(cl.source || 'runtime') + '</strong><span class="muted">v' + FS.esc(cl.app_version || '') + ' • ' + FS.formatDateBn(cl.ts) + '</span></div>' +
+                  '<div style="color:var(--accent);margin-top:2px;">' + FS.esc(cl.message) + '</div>' +
+                '</div>';
+              }).join('')) +
+        '</div>';
+      })();
+
+    if (document.getElementById('btn-sa-clear-crash')) {
+      document.getElementById('btn-sa-clear-crash').onclick = async function() {
+        var r = await FS.Api.call('admin_crash_logs_clear', {});
+        FS.UI.toast(r.ok ? r.message : (r.error || 'ব্যর্থ'));
+        if (r.ok) FS.AppAdmin.render(document.getElementById('view-app-admin'), true);
+      };
+    }
 
     document.getElementById('btn-sa-fixer').onclick = async function() {
+      var btnFix = document.getElementById('btn-sa-fixer');
       var out = document.getElementById('sa-tool-out');
-      out.textContent = 'সব সমিতির শিট স্ক্যান ও ফিক্স করা হচ্ছে...';
-      var r = await FS.Api.call('admin_sheet_fixer', {});
-      out.innerHTML = r.ok
-        ? '<span class="badge badge-green">' + FS.esc(r.message) + ' (পিরিয়ড ফিক্স: ' + FS.toBn(r.fixed_ledger_periods || 0) + ')</span>'
-        : '<span class="badge badge-coral">' + FS.esc(r.error || 'ব্যর্থ') + '</span>';
+      btnFix.disabled = true;
+      var offset = 0, totFixed = 0, totPer = 0, totPruned = 0, pingKb = 0, lastMsg = '';
+      while (true) {
+        out.textContent = 'ব্যাচ স্ক্যান ও ফিক্স চলছে (সমিতি #' + FS.toBn(offset + 1) + ' থেকে)...';
+        var r = await FS.Api.call('admin_sheet_fixer', { offset: offset, limit: 10 });
+        if (!r || !r.ok) {
+          out.innerHTML = '<span class="badge badge-coral">' + FS.esc((r && r.error) || 'ব্যর্থ') + '</span>';
+          btnFix.disabled = false;
+          return;
+        }
+        totFixed += Number(r.fixed_somities || 0);
+        totPer += Number(r.fixed_ledger_periods || 0);
+        if (offset === 0) {
+          totPruned = Number(r.pruned_ping_keys || 0);
+          pingKb = Number(r.ping_storage_kb || 0);
+        }
+        lastMsg = r.message || '';
+        if (!r.has_more || Number(r.next_offset || 0) <= offset) break;
+        offset = Number(r.next_offset);
+      }
+      btnFix.disabled = false;
+      out.innerHTML = '<span class="badge badge-green">' + FS.esc(lastMsg) + ' (মোট ফিক্স: ' + FS.toBn(totFixed) + ', পিরিয়ড: ' + FS.toBn(totPer) + ', ক্লিন পিং: ' + FS.toBn(totPruned) + ', প্রপার্টিজ: ' + FS.toBn(pingKb) + ' KB)</span>';
     };
     document.getElementById('btn-sa-mbk').onclick = async function() {
       var out = document.getElementById('sa-tool-out');
@@ -497,6 +545,52 @@
         var id = btn.getAttribute('data-qta-id');
         btn.disabled = true;
         var res = await FS.Api.call('admin_quota_review', { req_id: id, decision: dec });
+        FS.UI.toast(res.ok ? res.message : (res.error || 'ব্যর্থ'));
+        if (res.ok) FS.AppAdmin.render(document.getElementById('view-app-admin'), true);
+        else btn.disabled = false;
+      };
+    });
+  }
+
+  function renderPhoneChangesTab(slot, data) {
+    var list = data.phone_change_requests || [];
+    if (!list.length) {
+      slot.innerHTML = '<div class="neo-card muted-center">মোবাইল নম্বর পরিবর্তনের কোনো আবেদন এখনো আসেনি।</div>';
+      return;
+    }
+    slot.innerHTML =
+      '<div class="neo-card" style="padding:12px 14px;">' +
+        '<strong>মোবাইল নম্বর মাইগ্রেশন আবেদন (' + FS.toBn(list.length) + ')</strong>' +
+        '<div class="muted">অনুমোদন দিলে মাস্টার অ্যাকাউন্ট ও সব সমিতিতে ইউজারের নম্বর নিরাপদে আপডেট হয়ে যাবে।</div>' +
+      '</div>' +
+      list.map(function(p) {
+        var bCls = p.status === 'pending' ? 'badge-coral' : (p.status === 'approved' ? 'badge-green' : '');
+        var bTxt = p.status === 'pending' ? 'পেন্ডিং' : (p.status === 'approved' ? 'মাইগ্রেট সম্পন্ন ✓' : 'বাতিল');
+        return '<div class="neo-card">' +
+          '<div class="row-between" style="align-items:flex-start;">' +
+            '<div>' +
+              '<div style="font-weight:700;font-size:15px;">' + FS.esc(p.user_name) + '</div>' +
+              '<div class="muted">' + FS.toBn(p.old_phone) + ' → <strong>' + FS.toBn(p.new_phone) + '</strong> • ' + FS.formatDateBn(p.created_at) + '</div>' +
+              '<div class="muted" style="margin-top:4px;">কারণ: ' + FS.esc(p.reason || '-') + '</div>' +
+              (p.admin_note ? '<div class="muted" style="margin-top:2px;">নোট: ' + FS.esc(p.admin_note) + '</div>' : '') +
+            '</div>' +
+            '<span class="badge ' + bCls + '">' + bTxt + '</span>' +
+          '</div>' +
+          (p.status === 'pending'
+            ? '<div class="row-gap" style="margin-top:10px;justify-content:flex-end;">' +
+                '<button class="btn btn-sm btn-green" data-phm-dec="approve" data-phm-id="' + FS.esc(p.req_id) + '">অনুমোদন ও মাইগ্রেট</button>' +
+                '<button class="btn btn-sm btn-danger" data-phm-dec="reject" data-phm-id="' + FS.esc(p.req_id) + '">বাতিল</button>' +
+              '</div>'
+            : '') +
+        '</div>';
+      }).join('');
+
+    slot.querySelectorAll('[data-phm-dec]').forEach(function(btn) {
+      btn.onclick = async function() {
+        var dec = btn.getAttribute('data-phm-dec');
+        var id = btn.getAttribute('data-phm-id');
+        btn.disabled = true;
+        var res = await FS.Api.call('admin_phone_change_review', { req_id: id, decision: dec });
         FS.UI.toast(res.ok ? res.message : (res.error || 'ব্যর্থ'));
         if (res.ok) FS.AppAdmin.render(document.getElementById('view-app-admin'), true);
         else btn.disabled = false;

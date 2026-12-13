@@ -266,12 +266,23 @@
 
       var html = '';
 
-      // 1. Pinned Official Notice Banner
+      // 0. Pending Consent Invites from Other Somities (1-Tap Accept/Decline directly on Home!)
+      if (FS.Launcher && typeof FS.Launcher.renderPendingInvitesHtml === 'function') {
+        html += FS.Launcher.renderPendingInvitesHtml(session && session.pending_invites);
+      }
+
+      // 1. Pinned Official Notice Banner (Strip invite code from Home page for clean first-page UI; Admin sees it in Somity/Launcher)
       if (pinned) {
-        html += '<div class="glass-card" style="border-left:4px solid var(--accent);padding:12px 14px;">' +
-          '<div class="row-between"><span class="badge badge-coral">পিন্ড নোটিশ</span><span class="muted">' + FS.formatDateBn(pinned.created_at) + '</span></div>' +
-          '<div style="margin-top:6px;font-weight:700;">' + FS.esc(pinned.text) + '</div>' +
-        '</div>';
+        var pinText = String(pinned.text || '');
+        if (isMemberView || state.role === 'member') {
+          pinText = pinText.replace(/\s*ইনভাইট\s*কোড\s*[:：]\s*FS-[A-Z0-9-]+\.?/gi, '').trim();
+        }
+        if (pinText) {
+          html += '<div class="glass-card" style="border-left:4px solid var(--accent);padding:12px 14px;">' +
+            '<div class="row-between"><span class="badge badge-coral">পিন্ড নোটিশ</span><span class="muted">' + FS.formatDateBn(pinned.created_at) + '</span></div>' +
+            '<div style="margin-top:6px;font-weight:700;">' + FS.esc(pinText) + '</div>' +
+          '</div>';
+        }
       }
 
       // 1.5 Hybrid Workspace View Toggle for Owner & Staff (Admin Panel <-> My Member View)
@@ -301,6 +312,20 @@
         html += '<div class="glass-card row-between" style="padding:11px 14px;">' +
           '<div><strong>' + FS.toBn(state.join_requests.length) + ' জন নতুন যোগদানের আবেদন</strong><div class="muted">সদস্য ট্যাবে অ্যাপ্রুভ করুন</div></div>' +
           '<button id="hm-go-reqs" class="btn btn-sm btn-blue">অ্যাপ্রুভ</button>' +
+        '</div>';
+      }
+      var pendingLoanReqs = (state.loan_requests || []).filter(function(r) { return r.status === 'pending'; });
+      if (showAdminFeatures && FS.hasPerm(state, 'can_manage_loans') && pendingLoanReqs.length > 0) {
+        html += '<div class="glass-card row-between" style="border-left:4px solid var(--accent-blue);padding:11px 14px;">' +
+          '<div><strong>' + FS.toBn(pendingLoanReqs.length) + 'টি নতুন ঋণ আবেদন</strong><div class="muted">হিসাব → ঋণ ট্যাবে পর্যালোচনা করুন</div></div>' +
+          '<button id="hm-go-loanreqs" class="btn btn-sm btn-blue">দেখুন</button>' +
+        '</div>';
+      }
+      var myGuarReqs = (state.loan_requests || []).filter(function(r) { return r.guarantor_user_id === myUid && r.guarantor_status === 'pending' && r.status === 'awaiting_guarantor'; });
+      if (myGuarReqs.length > 0) {
+        html += '<div class="glass-card row-between" style="border-left:4px solid #F59E0B;padding:11px 14px;">' +
+          '<div><strong>' + FS.toBn(myGuarReqs.length) + 'টি জামিনদার সম্মতির অনুরোধ</strong><div class="muted">সম্মতি বা বাতিল করতে আমার ঋণ ট্যাবে যান</div></div>' +
+          '<button id="hm-go-myguar" class="btn btn-sm btn-gold">দেখুন</button>' +
         '</div>';
       }
 
@@ -581,6 +606,12 @@
 
       container.innerHTML = html;
 
+      if (FS.Launcher && typeof FS.Launcher.bindPendingInviteButtons === 'function') {
+        FS.Launcher.bindPendingInviteButtons(container, function(res, dec) {
+          if (dec === 'accept' && res.somity_id) FS.App.openSomity(res.somity_id);
+          else FS.SomityHome.render(container, state);
+        });
+      }
       container.querySelectorAll('[data-ws-view]').forEach(function(b) {
         b.onclick = function() {
           FS.setWorkspaceView(b.getAttribute('data-ws-view'));
@@ -615,6 +646,16 @@
       }
       if (document.getElementById('hm-go-reqs')) {
         document.getElementById('hm-go-reqs').onclick = function() { FS.MembersPolicy.setSubTab('members'); FS.App.switchTab('somity'); };
+      }
+      if (document.getElementById('hm-go-loanreqs')) {
+        document.getElementById('hm-go-loanreqs').onclick = function() { FS.Ledger.setSubTab('loans'); FS.App.switchTab('ledger'); };
+      }
+      if (document.getElementById('hm-go-myguar')) {
+        document.getElementById('hm-go-myguar').onclick = function() {
+          if (state.role !== 'member' && typeof FS.setWorkspaceView === 'function') FS.setWorkspaceView('member');
+          FS.Ledger.setSubTab('my_loans');
+          FS.App.switchTab('ledger');
+        };
       }
       if (document.getElementById('qa-collect')) {
         document.getElementById('qa-collect').onclick = function() { FS.Ledger.openAddTxModal(state); };

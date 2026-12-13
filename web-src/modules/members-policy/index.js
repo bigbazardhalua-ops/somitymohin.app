@@ -4,20 +4,11 @@
   var activeSub = 'members';
   var statusFilter = 'active';
   var searchQuery = '';
-
-  function computeMemberBalance(state, memberId) {
-    var bal = 0;
-    (state.ledger || []).forEach(function(t) {
-      if (t.member_id !== memberId || String(t.is_voided) === 'yes') return;
-      var amt = Number(t.amount || 0);
-      if (t.type === 'deposit' || t.type === 'installment' || t.type === 'onetime_capital' || t.type === 'dividend') bal += amt;
-      else if (t.type === 'withdraw') bal -= amt;
-    });
-    return bal;
-  }
+  var areaFilter = 'all';
+  var memPageSize = 50;
 
   function parseNominee(raw) {
-    try { return JSON.parse(raw || '{}') || {}; } catch (e) { return {}; }
+    return FS.safeJson ? FS.safeJson(raw, {}) : {};
   }
 
   function avatarHtml(m) {
@@ -29,8 +20,9 @@
   }
 
   FS.MembersPolicy = {
+    avatarHtml: avatarHtml,
     openDigitalPassbook: function(state, memberId) { openDigitalPassbook(state, memberId); },
-    openSelfProfileModal: function(state, memberId) { openSelfProfileModal(state, memberId); },
+    openSelfProfileModal: function(state, memberId) { FS._MembersPolicyExt.openSelfProfileModal(state, memberId); },
     setSubTab: function(sub) {
       activeSub = sub || 'members';
     },
@@ -83,13 +75,13 @@
       var slot = document.getElementById('mp-slot');
       if (activeSub === 'hub' && FS.AdminHub) FS.AdminHub.render(slot, state);
       else if (activeSub === 'members') renderMembers(slot, state, canApprove, isMemberView);
-      else if (activeSub === 'policy') renderPolicy(slot, state, canPolicy);
+      else if (activeSub === 'policy') FS._MembersPolicyExt.renderPolicy(slot, state, canPolicy);
       else if (activeSub === 'backup' && canBackup) {
         if (FS.Reports && typeof FS.Reports.renderBackupPanel === 'function') {
           FS.Reports.renderBackupPanel(slot, state);
         }
       } else {
-        renderSettings(slot, state);
+        FS._MembersPolicyExt.renderSettings(slot, state);
       }
     }
   };
@@ -138,13 +130,41 @@
       '</div>';
     }
 
-    // Search + Filter Chips
+    var canInspectStaff = !forceMemberView && (isAdmin || ['owner', 'admin', 'auditor', 'cashier', 'officer'].indexOf(state.role) !== -1 || FS.hasPerm(state, 'can_view_audit') || FS.hasPerm(state, 'can_collect'));
+    var dueMemberIds = {};
+    var dueCount = 0;
+    if (canInspectStaff && FS.LedgerCalc) {
+      var dueCalc = FS.LedgerCalc.compute(state);
+      (dueCalc.defaulters || []).forEach(function(d) {
+        if (d && d.member) { dueMemberIds[d.member.member_id] = d.due; dueCount++; }
+      });
+    } else if (statusFilter === 'due') {
+      statusFilter = 'active';
+    }
+
+    var distinctAreas = [];
+    allMembers.forEach(function(m) {
+      var a = String(m.area || 'সাধারণ').trim() || 'সাধারণ';
+      if (distinctAreas.indexOf(a) === -1) distinctAreas.push(a);
+    });
+    if (areaFilter !== 'all' && distinctAreas.indexOf(areaFilter) === -1) areaFilter = 'all';
+
+    // Fast Search + Area Filter + Privacy-Safe Filter Chips
     html +=
-      '<input id="mem-search" class="neo-input" value="' + FS.esc(searchQuery) + '" placeholder="নাম, মোবাইল নম্বর বা এরিয়া দিয়ে খুঁজুন..." style="margin-bottom:10px;" />' +
+      '<div class="row-gap" style="margin-bottom:10px;flex-wrap:nowrap;">' +
+        '<input id="mem-search" class="neo-input" value="' + FS.esc(searchQuery) + '" placeholder="নাম, #নম্বর, মোবাইল বা এলাকা খুঁজুন..." style="flex:1;" />' +
+        (distinctAreas.length > 1
+          ? '<select id="mem-area-filter" class="neo-select" style="width:128px;padding:9px 8px;font-size:12px;">' +
+              '<option value="all">সব এলাকা</option>' +
+              distinctAreas.map(function(a) { return '<option value="' + FS.esc(a) + '" ' + (areaFilter === a ? 'selected' : '') + '>' + FS.esc(a) + '</option>'; }).join('') +
+            '</select>'
+          : '') +
+      '</div>' +
       '<div class="chip-bar">' +
         '<button class="chip-btn ' + (statusFilter === 'active' ? 'active' : '') + '" data-mf="active">সক্রিয় (' + FS.toBn(activeCount) + ')</button>' +
-        '<button class="chip-btn ' + (statusFilter === 'offline' ? 'active' : '') + '" data-mf="offline">অফলাইন সদস্য (' + FS.toBn(offlineCount) + ')</button>' +
-        '<button class="chip-btn ' + (statusFilter === 'left' ? 'active' : '') + '" data-mf="left">বিদায়ী/স্থগিত (' + FS.toBn(leftCount) + ')</button>' +
+        (canInspectStaff ? '<button class="chip-btn ' + (statusFilter === 'due' ? 'active' : '') + '" data-mf="due">বকেয়া আছে (' + FS.toBn(dueCount) + ')</button>' : '') +
+        '<button class="chip-btn ' + (statusFilter === 'offline' ? 'active' : '') + '" data-mf="offline">অফলাইন (' + FS.toBn(offlineCount) + ')</button>' +
+        '<button class="chip-btn ' + (statusFilter === 'left' ? 'active' : '') + '" data-mf="left">বিদায়ী (' + FS.toBn(leftCount) + ')</button>' +
         '<button class="chip-btn ' + (statusFilter === 'all' ? 'active' : '') + '" data-mf="all">সব (' + FS.toBn(allMembers.length) + ')</button>' +
       '</div>' +
       '<div id="mem-list-box"></div>';
@@ -155,8 +175,10 @@
       var ql = searchQuery.toLowerCase();
       var filtered = allMembers.filter(function(m) {
         if (statusFilter === 'active' && m.status !== 'active') return false;
+        if (statusFilter === 'due' && (!canInspectStaff || !dueMemberIds[m.member_id])) return false;
         if (statusFilter === 'offline' && (m.status !== 'active' || !!m.user_id)) return false;
         if (statusFilter === 'left' && m.status === 'active') return false;
+        if (areaFilter !== 'all' && (String(m.area || 'সাধারণ').trim() || 'সাধারণ') !== areaFilter) return false;
         if (!ql) return true;
         return String(m.name || '').toLowerCase().indexOf(ql) !== -1 ||
                String(m.phone || '').indexOf(ql) !== -1 ||
@@ -173,11 +195,13 @@
       var curSess = FS.Auth.getSession();
       var myUidNow = curSess && curSess.user ? curSess.user.user_id : '';
       var canInspectAll = !forceMemberView && (isAdmin || ['owner', 'admin', 'auditor'].indexOf(state.role) !== -1 || FS.hasPerm(state, 'can_view_audit'));
+      var visibleMems = filtered.slice(0, memPageSize);
+      var savingsMap = (FS.LedgerCalc ? FS.LedgerCalc.compute(state).memberSavings : {}) || {};
 
-      listBox.innerHTML = filtered.map(function(m) {
+      listBox.innerHTML = visibleMems.map(function(m) {
         var isMe = !!(myUidNow && m.user_id === myUidNow);
         var canSeePrivate = canInspectAll || isMe;
-        var bal = canSeePrivate ? computeMemberBalance(state, m.member_id) : 0;
+        var bal = canSeePrivate ? Number(savingsMap[m.member_id] || 0) : 0;
         var isLeft = m.status !== 'active';
         var nom = canSeePrivate ? parseNominee(m.nominee_json) : {};
         return '<div class="neo-card" style="' + (isLeft ? 'opacity:0.68;' : '') + '">' +
@@ -210,7 +234,16 @@
             (isAdmin && (state.role === 'owner' || m.role !== 'owner') ? '<button class="btn btn-sm btn-gold" data-edit-mem="' + FS.esc(m.member_id) + '">ম্যানেজ</button>' : '') +
           '</div>' +
         '</div>';
-      }).join('');
+      }).join('') + (filtered.length > visibleMems.length
+        ? '<button id="btn-mem-more" class="btn btn-sm btn-blue" style="width:100%;margin-top:6px;">আরও সদস্য দেখুন (বাকি ' + FS.toBn(filtered.length - visibleMems.length) + ' জন)</button>'
+        : '');
+
+      if (document.getElementById('btn-mem-more')) {
+        document.getElementById('btn-mem-more').onclick = function() {
+          memPageSize += 50;
+          drawList();
+        };
+      }
 
       listBox.querySelectorAll('[data-passbook]').forEach(function(b) {
         b.onclick = function() { openDigitalPassbook(state, b.getAttribute('data-passbook')); };
@@ -222,7 +255,7 @@
         b.onclick = function() { FS.KycIdCard.openKycModal(state, b.getAttribute('data-kyc')); };
       });
       listBox.querySelectorAll('[data-self-prof]').forEach(function(b) {
-        b.onclick = function() { openSelfProfileModal(state, b.getAttribute('data-self-prof')); };
+        b.onclick = function() { FS._MembersPolicyExt.openSelfProfileModal(state, b.getAttribute('data-self-prof')); };
       });
       listBox.querySelectorAll('[data-rate]').forEach(function(b) {
         b.onclick = function() { FS.SmartPay.openRateHistoryModal(state, b.getAttribute('data-rate')); };
@@ -236,11 +269,20 @@
 
     document.getElementById('mem-search').oninput = function(e) {
       searchQuery = e.target.value;
+      memPageSize = 50;
       drawList();
     };
+    if (document.getElementById('mem-area-filter')) {
+      document.getElementById('mem-area-filter').onchange = function(e) {
+        areaFilter = e.target.value || 'all';
+        memPageSize = 50;
+        drawList();
+      };
+    }
     slot.querySelectorAll('[data-mf]').forEach(function(btn) {
       btn.onclick = function() {
         statusFilter = btn.getAttribute('data-mf');
+        memPageSize = 50;
         slot.querySelectorAll('[data-mf]').forEach(function(x) { x.classList.toggle('active', x === btn); });
         drawList();
       };
@@ -294,6 +336,8 @@
       '<div class="neo-inset muted" style="margin-bottom:10px;">অ্যাপ না থাকলেও সদস্য যোগ করে হিসাব শুরু করা যাবে। পরে ওই মোবাইল নম্বরে অ্যাকাউন্ট খুললেই তাঁর সব সঞ্চয় ও পাসবই অটোমেটিক যুক্ত হয়ে যাবে।</div>' +
       '<label class="field-lbl">সদস্যের পূর্ণ নাম *</label><input id="am-name" class="neo-input" placeholder="যেমন: মো. রফিকুল ইসলাম" />' +
       '<label class="field-lbl">মোবাইল নম্বর *</label><input id="am-phone" class="neo-input" type="tel" placeholder="01XXXXXXXXX" />' +
+      '<label class="field-lbl">অস্থায়ী লগইন PIN (ঐচ্ছিক — ৪+ ডিজিট, প্রথম লগইনে ইউজার বাধ্যতামূলক বদলাবেন)</label>' +
+      '<input id="am-pin" class="neo-input" type="text" inputmode="numeric" placeholder="যেমন: 1234 (না দিলে অফলাইন সদস্য থাকবে)" />' +
       '<div class="grid-2">' +
         '<div><label class="field-lbl">এরিয়া / জোন</label><input id="am-area" class="neo-input" value="সাধারণ" /></div>' +
         '<div><label class="field-lbl">শেয়ার সংখ্যা</label><input id="am-shares" type="number" class="neo-input" value="1" /></div>' +
@@ -328,10 +372,17 @@
           if (f) { photoData = await FS.UI.compressImageFile(f, 200); FS.UI.toast('ছবি প্রস্তুত'); }
         };
         document.getElementById('btn-am-save').onclick = async function() {
+          var mNameVal = document.getElementById('am-name').value.trim();
+          var mPhoneVal = document.getElementById('am-phone').value.trim();
+          var initPinVal = document.getElementById('am-pin').value.trim();
+          if (initPinVal && initPinVal.length < 4) return FS.UI.toast('অস্থায়ী PIN কমপক্ষে ৪ ডিজিটের দিন');
+          var initPinHash = initPinVal ? await FS.Auth.hashPin(mPhoneVal, initPinVal) : '';
           var res = await FS.Api.call('member_add_shadow', {
             somity_id: FS.App.activeSomityId,
-            name: document.getElementById('am-name').value.trim(),
-            phone: document.getElementById('am-phone').value.trim(),
+            name: mNameVal,
+            phone: mPhoneVal,
+            initial_pin: initPinVal,
+            initial_pin_hash: initPinHash,
             area: document.getElementById('am-area').value.trim() || 'সাধারণ',
             shares: Math.max(0, Number(document.getElementById('am-shares').value === '' ? 1 : document.getElementById('am-shares').value)),
             role: document.getElementById('am-role').value,
@@ -350,7 +401,33 @@
           });
           if (!res.ok) return FS.UI.toast(res.error || 'সদস্য যোগ করতে ব্যর্থ');
           FS.UI.closeModal();
-          FS.UI.toast(res.auto_linked ? 'সদস্য যুক্ত ও অ্যাপ অ্যাকাউন্ট অটো-লিংক হয়েছে!' : 'অফলাইন সদস্য যুক্ত হয়েছে (লগইনে অটো-লিংক হবে)');
+          if (res.invited) {
+            FS.UI.toast(res.message || 'ব্যবহারকারীর কাছে যোগদানের আমন্ত্রণ পাঠানো হয়েছে ✓');
+            FS.App.refreshActive(true);
+            return;
+          }
+          if (res.temp_pin_set && initPinVal) {
+            var somName = (state.settings && state.settings.name) || 'সমিতি';
+            var shareMsg = 'আসসালামু আলাইকুম ' + mNameVal + ', আপনাকে "' + somName + '"-এ যুক্ত করা হয়েছে। ফ্রেন্ডস সমবায় সমিতি অ্যাপে লগইন করুন — মোবাইল: ' + mPhoneVal + ', অস্থায়ী PIN: ' + initPinVal + ' (প্রথম লগইনে নতুন PIN সেট করতে হবে)।';
+            FS.UI.openModal('সদস্য ও অস্থায়ী PIN প্রস্তুত ✓',
+              '<div class="neo-inset" style="margin-bottom:12px;font-size:13px;">' +
+                '<div><strong>নাম:</strong> ' + FS.esc(mNameVal) + '</div>' +
+                '<div><strong>মোবাইল:</strong> ' + FS.toBn(mPhoneVal) + '</div>' +
+                '<div><strong>অস্থায়ী PIN:</strong> <span class="badge badge-coral">' + FS.esc(initPinVal) + '</span></div>' +
+                '<div class="muted" style="margin-top:6px;">প্রথমবার লগইন করামাত্রই সদস্যকে নিজের নতুন গোপন PIN সেট করতে হবে।</div>' +
+              '</div>' +
+              '<div class="grid-2" style="gap:8px;">' +
+                '<button id="btn-tpin-sms" class="btn btn-sm btn-blue">SMS পাঠান</button>' +
+                '<button id="btn-tpin-wa" class="btn btn-sm btn-green">WhatsApp পাঠান</button>' +
+              '</div>',
+              function() {
+                document.getElementById('btn-tpin-sms').onclick = function() { FS.UI.sendFreeSms(mPhoneVal, shareMsg); };
+                document.getElementById('btn-tpin-wa').onclick = function() { FS.UI.sendFreeWhatsApp(mPhoneVal, shareMsg); };
+              }
+            );
+          } else {
+            FS.UI.toast(res.auto_linked ? 'সদস্য যুক্ত ও অ্যাপ অ্যাকাউন্ট অটো-লিংক হয়েছে!' : 'অফলাইন সদস্য যুক্ত হয়েছে (লগইনে অটো-লিংক হবে)');
+          }
           FS.App.refreshActive(true);
         };
       }
@@ -601,291 +678,6 @@
             );
           };
         }
-      }
-    );
-  }
-
-  /* ==================== 2. VERSIONED POLICY ENGINE & ACKNOWLEDGEMENT LOG ==================== */
-  function renderPolicy(slot, state, isAdmin) {
-    var policies = (state.policies || []).slice().sort(function(a, b) { return Number(a.version) - Number(b.version); });
-    var latest = policies[policies.length - 1];
-    var clauses = [];
-    var rules = {};
-    try { clauses = latest ? JSON.parse(latest.clauses_bn || '[]') : []; } catch (e) {}
-    try { rules = latest ? JSON.parse(latest.rules_json || '{}') : {}; } catch (e) {}
-
-    var ver = latest ? Number(latest.version || 1) : 1;
-    var session = FS.Auth.getSession();
-    var myUid = session && session.user ? session.user.user_id : '';
-    var activeMems = (state.members || []).filter(function(m) { return m.status === 'active'; });
-    var acks = (state.policy_acks || []).filter(function(a) { return Number(a.policy_version) === ver; });
-    var ackUids = acks.map(function(a) { return a.user_id; });
-    var iAcked = ackUids.indexOf(myUid) !== -1;
-    var ackPct = activeMems.length ? Math.min(100, Math.round((acks.length / activeMems.length) * 100)) : 0;
-
-    var st = state.settings || {};
-    var instVal = rules.installment || st.installment_amount || 500;
-    var dueVal = rules.due_day || st.due_day || 10;
-    var fineVal = rules.fine !== undefined ? rules.fine : (st.late_fine || 0);
-    var loanX = rules.max_loan_multiplier || st.max_loan_multiplier || 3;
-
-    var prevVersionsHtml = policies.length > 1 ? (
-      '<div class="neo-card">' +
-        '<div style="font-weight:700;margin-bottom:8px;">পূর্ববর্তী নীতিমালা ভার্শন হিস্ট্রি (' + FS.toBn(policies.length - 1) + ')</div>' +
-        policies.slice(0, -1).reverse().map(function(p) {
-          var pCl = [];
-          try { pCl = JSON.parse(p.clauses_bn || '[]'); } catch (e) {}
-          return '<div class="neo-inset" style="margin-bottom:8px;">' +
-            '<div class="row-between"><strong>ভার্সন ' + FS.toBn(p.version) + '</strong><span class="muted">' + FS.esc(p.updated_by || '') + ' • ' + FS.formatDateBn(p.updated_at) + '</span></div>' +
-            '<div class="muted" style="margin-top:4px;">' + FS.toBn(pCl.length) + 'টি ধারা ছিল</div>' +
-          '</div>';
-        }).join('') +
-      '</div>'
-    ) : '';
-
-    slot.innerHTML =
-      '<div class="neo-card">' +
-        '<div class="row-between" style="margin-bottom:10px;">' +
-          '<div>' +
-            '<h3 style="margin:0;">সমিতির নীতিমালা (ভার্সন ' + FS.toBn(ver) + ')</h3>' +
-            '<div class="muted">সর্বশেষ আপডেট: ' + FS.esc(latest ? latest.updated_by : '-') + ' • ' + FS.formatDateBn(latest ? latest.updated_at : 0) + '</div>' +
-          '</div>' +
-          (isAdmin ? '<button id="btn-edit-pol" class="btn btn-sm btn-gold">আপডেট করুন</button>' : '') +
-        '</div>' +
-        '<div class="grid-2" style="margin-bottom:12px;">' +
-          '<div class="neo-inset" style="padding:9px;"><div class="muted">প্রতি শেয়ার কিস্তি</div><strong>' + FS.taka(instVal) + '</strong></div>' +
-          '<div class="neo-inset" style="padding:9px;"><div class="muted">কিস্তির শেষ তারিখ</div><strong>প্রতি মাসের ' + FS.toBn(dueVal) + ' তারিখ</strong></div>' +
-          '<div class="neo-inset" style="padding:9px;"><div class="muted">বিলম্ব জরিমানা</div><strong>' + FS.taka(fineVal) + '</strong></div>' +
-          '<div class="neo-inset" style="padding:9px;"><div class="muted">সর্বোচ্চ ঋণ সীমা</div><strong>সঞ্চয়ের ' + FS.toBn(loanX) + ' গুণ</strong></div>' +
-        '</div>' +
-        clauses.map(function(cl, i) {
-          return '<div class="neo-inset policy-clause-item">' +
-            '<span class="policy-clause-num">' + FS.toBn(i + 1) + '</span>' +
-            '<div>' + FS.esc(cl) + '</div>' +
-          '</div>';
-        }).join('') +
-        '<div class="neo-inset" style="margin-top:12px;">' +
-          '<div class="row-between" style="margin-bottom:6px;">' +
-            '<span style="font-weight:700;font-size:12.5px;">সদস্যদের ডিজিটাল সম্মতি (' + FS.toBn(acks.length) + '/' + FS.toBn(activeMems.length) + ')</span>' +
-            '<button id="btn-view-acks" class="btn btn-sm">তালিকা দেখুন</button>' +
-          '</div>' +
-          '<div class="neo-prog-track"><div class="neo-prog-fill" style="width:' + ackPct + '%;"></div></div>' +
-        '</div>' +
-        (!iAcked
-          ? '<button id="btn-ack-pol" class="btn btn-green" style="width:100%;margin-top:12px;">' + FSIcons.svg('check', 16) + ' আমি ভার্সন ' + FS.toBn(ver) + ' নীতিমালায় একমত</button>'
-          : '<div class="badge badge-green" style="margin-top:10px;">✓ আপনি বর্তমান ভার্সন ' + FS.toBn(ver) + '-এ সম্মতি দিয়েছেন</div>') +
-      '</div>' +
-      prevVersionsHtml;
-
-    document.getElementById('btn-view-acks').onclick = function() {
-      var listHtml = activeMems.map(function(m) {
-        var ok = m.user_id && ackUids.indexOf(m.user_id) !== -1;
-        return '<div class="neo-inset row-between" style="margin-bottom:6px;">' +
-          '<span><strong>' + FS.esc(m.name) + '</strong> <span class="muted">#' + FS.esc(FS.padMemberNo(m.member_no)) + '</span></span>' +
-          (ok ? '<span class="badge badge-green">একমত ✓</span>' : '<span class="badge badge-coral">বাকি আছে</span>') +
-        '</div>';
-      }).join('');
-      FS.UI.openModal('নীতিমালা সম্মতি তালিকা (v' + FS.toBn(ver) + ')', listHtml);
-    };
-
-    if (document.getElementById('btn-ack-pol')) {
-      document.getElementById('btn-ack-pol').onclick = async function() {
-        var myM = activeMems.find(function(x) { return x.user_id === myUid; });
-        var res = await FS.Api.call('policy_ack', {
-          somity_id: FS.App.activeSomityId,
-          member_id: myM ? myM.member_id : '',
-          version: ver
-        });
-        if (res.ok) {
-          FS.UI.toast('আপনার ডিজিটাল সম্মতি সংরক্ষিত হয়েছে ✓');
-          FS.App.refreshActive(true);
-        }
-      };
-    }
-
-    if (document.getElementById('btn-edit-pol')) {
-      document.getElementById('btn-edit-pol').onclick = function() {
-        FS.UI.openModal('নীতিমালা আপডেট (নতুন ভার্সন ' + FS.toBn(ver + 1) + ')',
-          '<div class="grid-2">' +
-            '<div><label class="field-lbl">মাসিক কিস্তি (৳)</label><input id="pu-inst" type="number" class="neo-input" value="' + instVal + '" /></div>' +
-            '<div><label class="field-lbl">শেষ তারিখ</label><input id="pu-due" type="number" class="neo-input" value="' + dueVal + '" /></div>' +
-          '</div>' +
-          '<div class="grid-2">' +
-            '<div><label class="field-lbl">বিলম্ব জরিমানা (৳)</label><input id="pu-fine" type="number" class="neo-input" value="' + fineVal + '" /></div>' +
-            '<div><label class="field-lbl">সর্বোচ্চ ঋণ (গুণ)</label><input id="pu-loanx" type="number" class="neo-input" value="' + loanX + '" /></div>' +
-          '</div>' +
-          '<label class="field-lbl">বাংলা নীতিমালার ধারা (প্রতি লাইনে একটি ধারা)</label>' +
-          '<textarea id="pu-clauses" class="neo-textarea" rows="6">' + FS.esc(clauses.join('\n')) + '</textarea>' +
-          '<button id="btn-pu-save" class="btn btn-coral" style="width:100%;margin-top:14px;">প্রকাশ করুন ও চ্যাটে পিন্ড নোটিশ দিন</button>',
-          function() {
-            document.getElementById('btn-pu-save').onclick = async function() {
-              var nextClauses = document.getElementById('pu-clauses').value.split('\n').map(function(x) { return x.trim(); }).filter(Boolean);
-              if (!nextClauses.length) return FS.UI.toast('কমপক্ষে ১টি ধারা লিখুন');
-              var res = await FS.Api.call('policy_update', {
-                somity_id: FS.App.activeSomityId,
-                rules: {
-                  installment: Number(document.getElementById('pu-inst').value || instVal),
-                  due_day: Number(document.getElementById('pu-due').value || dueVal),
-                  fine: Number(document.getElementById('pu-fine').value || 0),
-                  max_loan_multiplier: Number(document.getElementById('pu-loanx').value || loanX)
-                },
-                clauses_bn: nextClauses
-              });
-              if (!res.ok) return FS.UI.toast(res.error || 'আপডেট ব্যর্থ');
-              FS.UI.closeModal();
-              FS.UI.toast('নীতিমালা ভার্সন ' + FS.toBn(res.version) + ' প্রকাশিত ও চ্যাটে নোটিশ গেছে');
-              FS.App.refreshActive(true);
-            };
-          }
-        );
-      };
-    }
-  }
-
-  /* ==================== 3. DYNAMIC BRANDING & MODULE TOGGLE SETTINGS ==================== */
-  function renderSettings(slot, state) {
-    var st = state.settings || {};
-    var mods = Object.assign({ tan_somity: false, dps_fdr: false, officer_mode: false, office_finance: true, investments_land: true }, st.modules || {});
-    var patch = {};
-
-    slot.innerHTML =
-      '<div class="neo-card">' +
-        '<h3 style="margin:0 0 10px;">সমিতি ব্র্যান্ডিং (আইকন, সিল ও স্বাক্ষর)</h3>' +
-        '<label class="field-lbl">সমিতির নাম</label>' +
-        '<input id="st-name" class="neo-input" value="' + FS.esc(st.name || '') + '" />' +
-        '<div class="grid-2">' +
-          '<div><label class="field-lbl">সমিতির শুরুর মাস-বছর</label><input id="st-start-mo" type="month" class="neo-input" value="' + FS.esc(st.start_month || FS.curPeriod()) + '" /></div>' +
-          '<div><label class="field-lbl">প্রাথমিক জমা / শেয়ার (৳)</label><input id="st-init-dep" type="number" class="neo-input" value="' + Number(st.initial_deposit_per_share || 0) + '" /></div>' +
-        '</div>' +
-        '<div class="grid-2">' +
-          '<div><label class="field-lbl">প্রতি শেয়ার কিস্তি (৳)</label><input id="st-inst" type="number" class="neo-input" value="' + (st.installment_amount || 500) + '" /></div>' +
-          '<div><label class="field-lbl">শেষ তারিখ (১-২৮)</label><input id="st-due" type="number" class="neo-input" value="' + (st.due_day || 10) + '" /></div>' +
-        '</div>' +
-        '<div class="grid-2">' +
-          '<div><label class="field-lbl">বিলম্ব জরিমানা (৳)</label><input id="st-fine" type="number" class="neo-input" value="' + (st.late_fine || 0) + '" /></div>' +
-          '<div><label class="field-lbl">সর্বোচ্চ ঋণ (গুণ)</label><input id="st-loanx" type="number" class="neo-input" value="' + (st.max_loan_multiplier || 3) + '" /></div>' +
-        '</div>' +
-        '<div class="neo-inset" style="margin-top:10px;">' +
-          '<div class="row-between"><span>স্বয়ংক্রিয় দশমিক শেয়ার মোড (মোট মূলধন ÷ শেয়ার মূল্য)</span>' +
-            '<input type="checkbox" id="st-dec-share" ' + (st.auto_decimal_shares ? 'checked' : '') + ' /></div>' +
-          '<label class="field-lbl">১ শেয়ারের মূল্য (৳ — যেমন ১,০০,০০০)</label>' +
-          '<input id="st-share-unit" type="number" class="neo-input" value="' + (st.share_unit_value || 100000) + '" />' +
-        '</div>' +
-        '<label class="field-lbl">সমিতির আইকন / লোগো</label>' +
-        '<div class="brand-asset-row"><img id="prev-icon" class="brand-asset-prev" src="' + FS.esc(st.icon_data_url || './icon-192.png') + '" alt="" /><input id="st-icon" type="file" accept="image/*" class="neo-input" style="flex:1;" /></div>' +
-        '<label class="field-lbl">অফিশিয়াল সিল (PNG রসিদে অটো বসবে)</label>' +
-        '<div class="brand-asset-row"><img id="prev-seal" class="brand-asset-prev" src="' + FS.esc(st.seal_data_url || './favicon.png') + '" alt="" /><input id="st-seal" type="file" accept="image/*" class="neo-input" style="flex:1;" /></div>' +
-        '<label class="field-lbl">সভাপতি / কোষাধ্যক্ষের স্বাক্ষর</label>' +
-        '<div class="brand-asset-row"><img id="prev-sig" class="brand-asset-prev" src="' + FS.esc(st.signature_data_url || './favicon.png') + '" alt="" /><input id="st-sig" type="file" accept="image/*" class="neo-input" style="flex:1;" /></div>' +
-        '<label class="field-lbl">ঐচ্ছিক মডিউল (অন / অফ সুইচ)</label>' +
-        '<div class="neo-inset" id="st-mod-box" style="display:flex;flex-direction:column;gap:10px;"></div>' +
-        '<button id="btn-st-save" class="btn btn-coral" style="width:100%;margin-top:16px;">সব সেটিংস সেভ করুন</button>' +
-      '</div>' +
-      '<div class="glass-card row-between">' +
-        '<div><strong>সময়মতো ব্যাকগ্রাউন্ড নোটিফিকেশন</strong><div class="muted">Zero-API পিং চালু রাখতে Battery Unrestricted দিন</div></div>' +
-        '<button id="btn-bat-opt" class="btn btn-sm btn-gold">চালু করুন</button>' +
-      '</div>';
-
-    function drawMods() {
-      var list = [
-        ['tan_somity', 'টান সমিতি (স্বচ্ছ ডিজিটাল ড্র)'],
-        ['dps_fdr', 'DPS ও FDR (মেয়াদি আমানত)'],
-        ['officer_mode', 'Officer / মাঠকর্মী আদায় ও হ্যান্ডওভার'],
-        ['office_finance', 'সমিতির অফিস আয়-ব্যয়'],
-        ['investments_land', 'মাল্টি-ব্যাংক, বিনিয়োগ ও জমি মডিউল']
-      ];
-      document.getElementById('st-mod-box').innerHTML = list.map(function(d) {
-        return '<div class="row-between"><span>' + d[1] + '</span>' +
-          '<button type="button" class="neo-switch ' + (mods[d[0]] ? 'on' : '') + '" data-st-tg="' + d[0] + '"><span class="thumb"></span></button></div>';
-      }).join('');
-      slot.querySelectorAll('[data-st-tg]').forEach(function(b) {
-        b.onclick = function() {
-          var k = b.getAttribute('data-st-tg');
-          mods[k] = !mods[k];
-          drawMods();
-        };
-      });
-    }
-    drawMods();
-
-    [['st-icon', 'icon_data_url', 'prev-icon'], ['st-seal', 'seal_data_url', 'prev-seal'], ['st-sig', 'signature_data_url', 'prev-sig']].forEach(function(row) {
-      document.getElementById(row[0]).onchange = async function(e) {
-        var f = e.target.files && e.target.files[0];
-        if (!f) return;
-        var dataUrl = await FS.UI.compressImageFile(f, 220);
-        patch[row[1]] = dataUrl;
-        document.getElementById(row[2]).src = dataUrl;
-        FS.UI.toast('ছবি কমপ্রেস ও প্রিভিউ প্রস্তুত');
-      };
-    });
-
-    document.getElementById('btn-st-save').onclick = async function() {
-      patch.name = document.getElementById('st-name').value.trim() || st.name;
-      patch.start_month = FS.normalizePeriod(document.getElementById('st-start-mo').value || FS.curPeriod());
-      patch.initial_deposit_per_share = Math.max(0, Number(document.getElementById('st-init-dep').value || 0));
-      patch.installment_amount = Math.max(10, Number(document.getElementById('st-inst').value || 500));
-      patch.due_day = Math.max(1, Math.min(28, Number(document.getElementById('st-due').value || 10)));
-      patch.late_fine = Math.max(0, Number(document.getElementById('st-fine').value || 0));
-      patch.max_loan_multiplier = Math.max(1, Number(document.getElementById('st-loanx').value || 3));
-      patch.auto_decimal_shares = !!document.getElementById('st-dec-share').checked;
-      patch.share_unit_value = Math.max(10, Number(document.getElementById('st-share-unit').value || 100000));
-      patch.modules = mods;
-
-      var res = await FS.Api.call('somity_update_settings', { somity_id: FS.App.activeSomityId, settings: patch });
-      if (!res.ok) return FS.UI.toast(res.error || 'সেটিংস সেভ ব্যর্থ');
-      if (Array.isArray(res.somities)) {
-        var s = FS.Auth.getSession();
-        if (s) { s.somities = res.somities; FS.Auth.saveSession(s); }
-      }
-      FS.UI.toast('সমিতি সেটিংস ও ব্র্যান্ডিং সেভ হয়েছে ✓');
-      FS.App.refreshActive(true);
-    };
-
-    document.getElementById('btn-bat-opt').onclick = function() {
-      if (global.FriendsBridge && typeof global.FriendsBridge.requestIgnoreBatteryOpt === 'function') {
-        global.FriendsBridge.requestIgnoreBatteryOpt();
-      } else {
-        FS.UI.toast('Android APK-তে এই বাটন সরাসরি Battery Unrestricted সেটিং খুলবে');
-      }
-    };
-  }
-
-  function openSelfProfileModal(state, memberId) {
-    var m = (state.members || []).find(function(x) { return x.member_id === memberId; });
-    if (!m) return;
-    var newPhoto = undefined;
-
-    FS.UI.openModal('আমার প্রোফাইল আপডেট (ছবি ও ঠিকানা)',
-      '<div class="neo-inset muted" style="margin-bottom:10px;font-size:12px;">আপনার নাম, মোবাইল নম্বর ও শেয়ার শুধু সমিতি অ্যাডমিন পরিবর্তন করতে পারবেন। এখান থেকে আপনি নিজের ছবি ও ঠিকানা/এলাকা আপডেট করতে পারবেন।</div>' +
-      '<div style="text-align:center;margin-bottom:10px;">' +
-        '<img id="sp-prof-prev" src="' + FS.esc(m.photo_url || './icon-192.png') + '" width="76" height="76" style="border-radius:50%;object-fit:cover;box-shadow:var(--shadow-out-sm);" alt="" />' +
-      '</div>' +
-      '<label class="field-lbl">নতুন প্রোফাইল ছবি (ঐচ্ছিক)</label>' +
-      '<input id="sp-prof-photo" type="file" accept="image/*" class="neo-input" />' +
-      '<label class="field-lbl">আমার ঠিকানা / এলাকা</label>' +
-      '<input id="sp-prof-area" class="neo-input" value="' + FS.esc(m.area || 'সাধারণ') + '" placeholder="গ্রাম / পাড়া / এলাকা" />' +
-      '<button id="btn-sp-prof-save" class="btn btn-coral" style="width:100%;margin-top:14px;">প্রোফাইল সেভ করুন</button>',
-      function() {
-        document.getElementById('sp-prof-photo').onchange = async function(e) {
-          var f = e.target.files && e.target.files[0];
-          if (!f) return;
-          newPhoto = await FS.UI.compressImageFile(f, 200);
-          document.getElementById('sp-prof-prev').src = newPhoto;
-          FS.UI.toast('নতুন ছবি প্রস্তুত');
-        };
-        document.getElementById('btn-sp-prof-save').onclick = async function() {
-          var payload = {
-            somity_id: FS.App.activeSomityId,
-            area: document.getElementById('sp-prof-area').value.trim() || 'সাধারণ'
-          };
-          if (newPhoto !== undefined) payload.photo_url = newPhoto;
-          var btn = document.getElementById('btn-sp-prof-save');
-          btn.disabled = true; btn.textContent = 'সেভ হচ্ছে...';
-          var r = await FS.Api.call('member_self_profile_save', payload);
-          btn.disabled = false;
-          FS.UI.toast(r.ok ? r.message : (r.error || 'ব্যর্থ'));
-          if (r.ok) { FS.UI.closeModal(); FS.App.refreshActive(true); }
-        };
       }
     );
   }

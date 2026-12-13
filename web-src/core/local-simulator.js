@@ -28,6 +28,9 @@
       handovers: [],
       restore_requests: [],
       quota_requests: [],
+      member_invites: [],
+      crash_logs: [],
+      phone_change_requests: [],
       admin_ping_rings: {},
       app_config: defaultLocalAppConfig()
     });
@@ -35,6 +38,9 @@
     if (!Array.isArray(db.handovers)) db.handovers = [];
     if (!Array.isArray(db.restore_requests)) db.restore_requests = [];
     if (!Array.isArray(db.quota_requests)) db.quota_requests = [];
+    if (!Array.isArray(db.member_invites)) db.member_invites = [];
+    if (!Array.isArray(db.crash_logs)) db.crash_logs = [];
+    if (!Array.isArray(db.phone_change_requests)) db.phone_change_requests = [];
     if (!db.admin_ping_rings || typeof db.admin_ping_rings !== 'object') db.admin_ping_rings = {};
     return db;
   }
@@ -42,6 +48,10 @@
   function isLocalAppAdmin(u) {
     var saPh = global.__FS_TEST_SA_PHONE__ || '';
     return !!(u && saPh && FS.normalizePhone(u.phone) === FS.normalizePhone(saPh));
+  }
+
+  function localPingKey(uid, isSuper) {
+    return (isSuper ? 'pk_sa_' : 'pk_u_') + String(uid || '');
   }
 
   function computeLocalSomityQuota(db, u) {
@@ -129,7 +139,7 @@
     arr.push({
       id: idStr,
       type: String(eventType || 'notice'),
-      scope: channelKey === 'app_admin' ? 'app_admin' : 'somity_admin',
+      scope: channelKey === 'app_admin' ? 'app_admin' : (String(channelKey).indexOf('usr_') === 0 ? 'user_invite' : 'somity_admin'),
       ts: Date.now(),
       by_uid: String(byUid || ''),
       somity_id: String(somityId || ''),
@@ -139,6 +149,12 @@
     });
     if (arr.length > 10) arr = arr.slice(arr.length - 10);
     db.admin_ping_rings[channelKey] = arr;
+  }
+
+  function listLocalPendingInvites(db, uid) {
+    return (db.member_invites || []).filter(function(x) {
+      return x && x.target_user_id === uid && x.status === 'pending';
+    }).slice().reverse();
   }
 
   function localDispatch(action, body) {
@@ -163,6 +179,8 @@
         name: String(body.name).trim(),
         pin_hash: String(body.pin_hash || body.pin),
         recovery: String(body.recovery_answer || '').trim().toLowerCase(),
+        must_change_pin: false,
+        prefs: {},
         created_at: now
       };
       db.users.push(u);
@@ -201,11 +219,15 @@
         ok: true,
         user: { user_id: u.user_id, phone: u.phone, name: u.name },
         is_app_admin: isLocalAppAdmin(u),
+        ping_key: localPingKey(u.user_id, isLocalAppAdmin(u)),
         app_config: db.app_config,
         somity_quota: computeLocalSomityQuota(db, u),
         session_token: FS.uuid('TOK'),
+        must_change_pin: false,
+        user_prefs: u.prefs || {},
         linked_somities: linked,
         invite_join: inviteJoin,
+        pending_invites: listLocalPendingInvites(db, u.user_id),
         somities: listLocalSomities(db, u.user_id)
       };
     }
@@ -226,8 +248,13 @@
         ok: true,
         user: { user_id: found.user_id, phone: found.phone, name: found.name },
         is_app_admin: isLocalAppAdmin(found),
+        ping_key: localPingKey(found.user_id, isLocalAppAdmin(found)),
+        must_change_pin: !!found.must_change_pin,
+        user_prefs: found.prefs || {},
         app_config: db.app_config,
         somity_quota: computeLocalSomityQuota(db, found),
+        pending_invites: listLocalPendingInvites(db, found.user_id),
+        phone_change_status: (db.phone_change_requests || []).slice().reverse().find(function(p) { return p.user_id === found.user_id; }) || null,
         session_token: FS.uuid('TOK'),
         somities: listLocalSomities(db, found.user_id)
       };
@@ -241,6 +268,7 @@
       if (!ansOk && !codeObj) return { ok: false, error: 'রিকভারি উত্তর বা এডমিন রিসেট কোড মেলেনি' };
       if (codeObj) codeObj.used = true;
       u2.pin_hash = String(body.new_pin_hash || body.new_pin || '');
+      u2.must_change_pin = false;
       saveLocalDB(db);
       return { ok: true, message: 'PIN সফলভাবে রিসেট হয়েছে। এখন লগইন করুন।' };
     }
@@ -254,20 +282,79 @@
         ok: true,
         user: { user_id: curUser.user_id, phone: curUser.phone, name: curUser.name },
         is_app_admin: isLocalAppAdmin(curUser),
+        ping_key: localPingKey(curUser.user_id, isLocalAppAdmin(curUser)),
+        must_change_pin: !!curUser.must_change_pin,
+        user_prefs: curUser.prefs || {},
         app_config: db.app_config,
         somity_quota: computeLocalSomityQuota(db, curUser),
+        pending_invites: listLocalPendingInvites(db, uid),
+        phone_change_status: (db.phone_change_requests || []).slice().reverse().find(function(p) { return p.user_id === uid; }) || null,
         somities: listLocalSomities(db, uid)
       };
     }
     if (action === 'logout') return { ok: true };
 
+    if (action === 'user_prefs_save') {
+      var patchP = (body && body.prefs && typeof body.prefs === 'object') ? body.prefs : {};
+      if (!curUser.prefs || typeof curUser.prefs !== 'object') curUser.prefs = {};
+      ['theme', 'ui_mode', 'ws_view', 'voice_notif_enabled', 'chat_sound', 'onboarding_seen_v1'].forEach(function(k) {
+        if (patchP[k] !== undefined) curUser.prefs[k] = patchP[k];
+      });
+      saveLocalDB(db);
+      return { ok: true, user_prefs: curUser.prefs };
+    }
+
     if (action === 'change_pin') {
-      if (curUser.pin_hash !== String(body.old_pin_hash || body.old_pin || '')) {
+      var oldHVal = String(body.old_pin_hash || body.old_pin || '');
+      var newHVal = String(body.new_pin_hash || body.new_pin || '');
+      if (curUser.pin_hash !== oldHVal) {
         return { ok: false, error: 'বর্তমান PIN সঠিক নয়' };
       }
-      curUser.pin_hash = String(body.new_pin_hash || body.new_pin || '');
+      if ((body.new_pin && String(body.new_pin).trim() === String(body.old_pin || '').trim()) || newHVal === oldHVal) {
+        return { ok: false, error: 'নতুন PIN অবশ্যই বর্তমান/অস্থায়ী PIN থেকে আলাদা হতে হবে' };
+      }
+      curUser.pin_hash = newHVal;
+      curUser.must_change_pin = false;
+      if (body.recovery_answer && String(body.recovery_answer).trim()) {
+        curUser.recovery = String(body.recovery_answer).trim().toLowerCase();
+      }
       saveLocalDB(db);
-      return { ok: true, message: 'PIN সফলভাবে পরিবর্তন হয়েছে' };
+      return { ok: true, must_change_pin: false, message: 'PIN সফলভাবে পরিবর্তন হয়েছে ✓' };
+    }
+
+    if (action === 'member_invite_respond') {
+      var invId = String(body.invite_id || '');
+      var dec = String(body.decision || '');
+      if (!invId || (dec !== 'accept' && dec !== 'decline')) return { ok: false, error: 'সঠিক সিদ্ধান্ত দিন' };
+      var inv = (db.member_invites || []).find(function(x) { return x.invite_id === invId; });
+      if (!inv) return { ok: false, error: 'আমন্ত্রণ পাওয়া যায়নি' };
+      if (inv.target_user_id !== uid) return { ok: false, error: 'এই আমন্ত্রণটি আপনার অ্যাকাউন্টের জন্য নয়' };
+      if (inv.status !== 'pending') return { ok: false, error: 'ইতিমধ্যেই প্রসেস করা হয়েছে' };
+      inv.updated_at = now;
+      if (dec === 'decline') {
+        inv.status = 'declined';
+        saveLocalDB(db);
+        return { ok: true, status: 'declined', pending_invites: listLocalPendingInvites(db, uid), somities: listLocalSomities(db, uid), message: 'সমিতিতে যোগদানের আমন্ত্রণ বাতিল করা হয়েছে।' };
+      }
+      var tSo = db.somities[inv.somity_id];
+      if (!tSo) return { ok: false, error: 'সমিতিটি আর সক্রিয় নেই' };
+      if (!(tSo.members || []).some(function(m) { return m.user_id === uid || m.phone === curUser.phone; })) {
+        var nextMNo = String(tSo.members.length + 1).padStart(3, '0');
+        tSo.members.push({
+          member_id: 'M_' + nextMNo, user_id: uid, phone: curUser.phone, name: curUser.name,
+          member_no: nextMNo, shares: inv.shares, role: inv.role || 'member', status: 'active',
+          area: inv.area || 'সাধারণ', nominee_json: '{}', photo_url: '', perms_json: '{}', kyc_json: '{}',
+          config_json: inv.config_json || '{}', joined_at: now, updated_at: now
+        });
+        pushLocalAudit(tSo, curUser, 'MEMBER_INVITE_ACCEPTED', 'M_' + nextMNo, { invite_id: invId });
+      }
+      inv.status = 'accepted';
+      saveLocalDB(db);
+      return {
+        ok: true, status: 'accepted', somity_id: inv.somity_id, somity_name: tSo.settings.name,
+        pending_invites: listLocalPendingInvites(db, uid), somities: listLocalSomities(db, uid),
+        message: '"' + tSo.settings.name + '"-এ সফলভাবে যুক্ত হয়েছেন ✓'
+      };
     }
 
     if (action === 'admin_overview') {
@@ -296,13 +383,16 @@
           suspended_somities: sList.filter(function(x) { return x.status === 'suspended'; }).length,
           pending_handovers: db.handovers.filter(function(h) { return h.status === 'pending'; }).length,
           pending_restores: db.restore_requests.filter(function(r) { return r.status === 'pending'; }).length,
-          pending_quotas: db.quota_requests.filter(function(q) { return q.status === 'pending'; }).length
+          pending_quotas: db.quota_requests.filter(function(q) { return q.status === 'pending'; }).length,
+        pending_phone_changes: db.phone_change_requests.filter(function(p) { return p.status === 'pending'; }).length
         },
         app_config: db.app_config,
         somities: sList,
         handover_requests: db.handovers.slice().reverse(),
         restore_requests: db.restore_requests.slice().reverse(),
-        quota_requests: db.quota_requests.slice().reverse()
+        quota_requests: db.quota_requests.slice().reverse(),
+        phone_change_requests: db.phone_change_requests.slice().reverse(),
+        crash_logs: db.crash_logs.slice().reverse().slice(0, 25)
       };
     }
 
@@ -341,7 +431,106 @@
         fixCnt++;
       });
       saveLocalDB(db);
-      return { ok: true, fixed_somities: fixCnt, fixed_ledger_periods: 0, fixed_member_nos: 0, message: 'লোকাল ডাটা ফরম্যাট ফিক্স সম্পন্ন (' + fixCnt + 'টি সমিতি)' };
+      var sfOff = Math.max(0, Number((body && body.offset) || 0));
+      var sfLim = Math.max(1, Math.min(25, Number((body && body.limit) || 10)));
+      var sfBatch = Math.max(0, Math.min(sfLim, fixCnt - sfOff));
+      var sfNext = sfOff + sfBatch;
+      var sfMore = sfNext < fixCnt;
+      return {
+        ok: true, offset: sfOff, next_offset: sfNext, total_somities: fixCnt, has_more: sfMore,
+        pruned_ping_keys: 0, ping_storage_kb: 1, fixed_somities: sfBatch, fixed_ledger_periods: 0, fixed_member_nos: 0,
+        message: sfMore ? ('ব্যাচ সম্পন্ন (' + sfNext + '/' + fixCnt + 'টি সমিতি)...') : ('লোকাল ডাটা ফরম্যাট ফিক্স সম্পন্ন (' + fixCnt + 'টি সমিতি)')
+      };
+    }
+
+    if (action === 'client_error_report') {
+      var items = Array.isArray(body.logs) ? body.logs.slice(0, 10) : [{ source: body.source || 'runtime', message: body.message || '', stack: body.stack || '', ts: now }];
+      var savedN = 0;
+      items.forEach(function(it) {
+        if (!it || !it.message) return;
+        db.crash_logs.push({
+          log_id: FS.uuid('CL'), ts: Number(it.ts || now), user_id: uid,
+          app_version: String(body.app_version || FS.APP_VERSION),
+          source: String(it.source || 'runtime').slice(0, 50),
+          message: String(it.message || '').replace(/01[3-9]\d{8}/g, '[PHONE]').slice(0, 260),
+          stack: String(it.stack || '').replace(/01[3-9]\d{8}/g, '[PHONE]').slice(0, 360)
+        });
+        savedN++;
+      });
+      if (db.crash_logs.length > 500) db.crash_logs = db.crash_logs.slice(db.crash_logs.length - 500);
+      saveLocalDB(db);
+      return { ok: true, saved: savedN, message: savedN + 'টি এরর লগ সার্ভারে পাঠানো হয়েছে ✓' };
+    }
+
+    if (action === 'phone_change_request') {
+      var curH = String(body.current_pin_hash || body.current_pin || '');
+      if (curUser.pin_hash !== curH) return { ok: false, error: 'বর্তমান PIN সঠিক নয়' };
+      var newPh = FS.normalizePhone(body.new_phone);
+      if (!newPh || newPh.length < 10) return { ok: false, error: 'সঠিক নতুন মোবাইল নম্বর দিন (১১ ডিজিট)' };
+      if (newPh === curUser.phone) return { ok: false, error: 'নতুন নম্বরটি বর্তমান নম্বরের চেয়ে আলাদা হতে হবে' };
+      var phReason = String(body.reason || '').trim().slice(0, 220);
+      if (phReason.length < 3) return { ok: false, error: 'নম্বর পরিবর্তনের সংক্ষিপ্ত কারণ লিখুন' };
+      if (db.users.some(function(x) { return x.phone === newPh; })) {
+        return { ok: false, error: 'এই নতুন নম্বরে ইতিমধ্যেই অন্য একটি অ্যাকাউন্ট নিবন্ধিত আছে' };
+      }
+      if (db.phone_change_requests.some(function(p) { return p.user_id === uid && p.status === 'pending'; })) {
+        return { ok: false, error: 'আপনার একটি নম্বর পরিবর্তনের আবেদন ইতিমধ্যেই পেন্ডিং আছে।' };
+      }
+      var phReq = {
+        req_id: FS.uuid('PHM'), user_id: uid, user_name: curUser.name,
+        old_phone: curUser.phone, new_phone: newPh, reason: phReason,
+        status: 'pending', admin_note: '', reviewed_by: '', created_at: now, updated_at: now
+      };
+      db.phone_change_requests.push(phReq);
+      pushLocalAdminPing(db, 'app_admin', phReq.req_id, 'phone_change_req', uid, '', curUser.name);
+      saveLocalDB(db);
+      return { ok: true, req_id: phReq.req_id, status: 'pending', phone_change_status: phReq, message: 'মোবাইল নম্বর পরিবর্তনের আবেদন অ্যাপ অ্যাডমিনের কাছে পাঠানো হয়েছে ✓' };
+    }
+
+    if (action === 'admin_phone_change_review') {
+      if (!isLocalAppAdmin(curUser)) return { ok: false, error: 'শুধু অ্যাপ অ্যাডমিন এটি চালাতে পারবেন', code: 'FORBIDDEN' };
+      var pr = db.phone_change_requests.find(function(x) { return x.req_id === body.req_id; });
+      if (!pr) return { ok: false, error: 'আবেদন পাওয়া যায়নি' };
+      if (pr.status !== 'pending') return { ok: false, error: 'ইতিমধ্যেই প্রসেস করা হয়েছে' };
+      pr.reviewed_by = curUser.name;
+      pr.updated_at = now;
+      if (body.decision === 'reject') {
+        pr.status = 'rejected';
+        pr.admin_note = String(body.admin_note || 'অ্যাপ অ্যাডমিন বাতিল করেছেন');
+        saveLocalDB(db);
+        return { ok: true, status: 'rejected', message: 'নম্বর পরিবর্তনের আবেদন বাতিল করা হয়েছে।' };
+      }
+      var conflictU = db.users.find(function(x) { return x.phone === pr.new_phone && x.user_id !== pr.user_id; });
+      if (conflictU) return { ok: false, error: 'নতুন নম্বরটি ইতিমধ্যেই অন্য অ্যাকাউন্টে ব্যবহৃত হচ্ছে' };
+      var tUser = db.users.find(function(x) { return x.user_id === pr.user_id; });
+      if (!tUser) return { ok: false, error: 'মূল অ্যাকাউন্ট পাওয়া যায়নি' };
+      tUser.phone = pr.new_phone;
+      if (body.new_pin_hash) tUser.pin_hash = String(body.new_pin_hash);
+      var migCnt = 0;
+      Object.keys(db.somities).forEach(function(sid) {
+        var so = db.somities[sid];
+        var mm = (so.members || []).find(function(m) { return m.user_id === pr.user_id || m.phone === pr.old_phone; });
+        if (mm) {
+          mm.phone = pr.new_phone;
+          mm.updated_at = now;
+          pushLocalAudit(so, curUser, 'PHONE_MIGRATED', mm.member_id, { old_phone: pr.old_phone, new_phone: pr.new_phone });
+          migCnt++;
+        }
+      });
+      (db.join_requests || []).forEach(function(jr) { if (jr.user_id === pr.user_id || jr.phone === pr.old_phone) jr.phone = pr.new_phone; });
+      (db.member_invites || []).forEach(function(iv) { if (iv.target_user_id === pr.user_id || iv.target_phone === pr.old_phone) iv.target_phone = pr.new_phone; });
+      (db.pin_resets || []).forEach(function(prst) { if (prst.phone === pr.old_phone) prst.used = true; });
+      pr.status = 'approved';
+      pr.admin_note = String(body.admin_note || ('সফলভাবে ' + migCnt + 'টি সমিতিতে মাইগ্রেট হয়েছে'));
+      saveLocalDB(db);
+      return { ok: true, status: 'approved', migrated_somities: migCnt, message: pr.user_name + '-এর নম্বর ' + pr.new_phone + '-এ নিরাপদে মাইগ্রেট সম্পন্ন ✓' };
+    }
+
+    if (action === 'admin_crash_logs_clear') {
+      if (!isLocalAppAdmin(curUser)) return { ok: false, error: 'শুধু অ্যাপ অ্যাডমিন এটি চালাতে পারবেন', code: 'FORBIDDEN' };
+      db.crash_logs = [];
+      saveLocalDB(db);
+      return { ok: true, message: 'সব ক্র্যাশ লগ পরিষ্কার করা হয়েছে ✓' };
     }
 
     if (action === 'admin_global_backup') {
@@ -407,6 +596,8 @@
       });
       FS.Store.setGlobal('local_backups_' + rr.somity_id, curList.slice(0, 12));
       db.somities[rr.somity_id] = JSON.parse(JSON.stringify(foundBk.data));
+      db.somities[rr.somity_id].settings = db.somities[rr.somity_id].settings || {};
+      db.somities[rr.somity_id].settings.restore_epoch = now;
       pushLocalAudit(db.somities[rr.somity_id], curUser, 'CLOUD_RESTORE', rr.somity_id, { req_id: rr.req_id, file_id: rr.file_id });
       rr.status = 'approved';
       rr.admin_note = String(body.admin_note || 'অ্যাপ অ্যাডমিন কর্তৃক রিস্টোর সম্পন্ন');
@@ -568,9 +759,9 @@
         accounts_summary: [{ account_type: 'cash', balance: 0 }, { account_type: 'bkash', balance: 0 }, { account_type: 'nagad', balance: 0 }, { account_type: 'bank', balance: 0 }],
         members: [{ member_id: 'M_001', user_id: uid, phone: curUser.phone, name: curUser.name, member_no: '001', shares: ownerSh, role: 'owner', status: 'active', area: 'মূল শাখা', nominee_json: '{}', photo_url: '', joined_at: now, updated_at: now }],
         payment_channels: [], payment_requests: [], bank_requests: [],
-        bank_accounts: [], bank_txns: [], assets: [], governance: [],
+        bank_accounts: [], bank_txns: [], assets: [], governance: [], loan_requests: [],
         ledger: [], loans: [], schemes: [],
-        chat: [{ msg_id: FS.uuid('MSG'), client_uuid: 'init_' + sid, channel: 'announcements', sender_id: uid, sender_name: curUser.name, text: 'স্বাগতম! "' + name + '" সফলভাবে চালু হয়েছে। ইনভাইট কোড: ' + code, reply_to: '', poll_json: '', is_pinned: 'yes', created_at: now, updated_at: now }],
+        chat: [{ msg_id: FS.uuid('MSG'), client_uuid: 'init_' + sid, channel: 'announcements', sender_id: uid, sender_name: curUser.name, text: 'স্বাগতম! "' + name + '" সফলভাবে চালু হয়েছে।', reply_to: '', poll_json: '', is_pinned: 'yes', created_at: now, updated_at: now }],
         audit: [{ audit_id: FS.uuid('AUD'), actor_id: uid, actor_name: curUser.name, action: 'SOMITY_CREATE', target_id: sid, detail_json: JSON.stringify({ invite_code: code }), created_at: now }]
       };
       if (initSt === 'pending') pushLocalAdminPing(db, 'app_admin', 'SOM_' + sid, 'somity_approval', uid, sid, name);
@@ -603,7 +794,7 @@
     if (!sObj) return { ok: false, error: 'সমিতি পাওয়া যায়নি' };
     if (sObj.status === 'suspended') return { ok: false, error: 'এই সমিতিটি সাময়িকভাবে স্থগিত করা হয়েছে।' };
     var myMem = (sObj.members || []).find(function(m) { return m.user_id === uid && m.status === 'active'; });
-    var isBackupAction = ['backup_create', 'backup_list', 'backup_restore', 'backup_restore_request', 'backup_restore_status'].indexOf(action) !== -1;
+    var isBackupAction = ['backup_create', 'backup_list', 'backup_restore', 'backup_restore_request', 'backup_restore_status', 'member_transfer_owner'].indexOf(action) !== -1;
     if (!myMem && !(isBackupAction && isLocalAppAdmin(curUser))) {
       return { ok: false, error: 'আপনি এই সমিতির সক্রিয় সদস্য নন' };
     }
@@ -658,24 +849,64 @@
         return { ok: false, error: 'এই মোবাইল নম্বরের সদস্য ইতিমধ্যেই যুক্ত আছেন' };
       }
       var matchU = db.users.find(function(x) { return x.phone === mPhone; });
-      var no2 = String(sObj.members.length + 1).padStart(3, '0');
       var mRole = ['member', 'auditor', 'officer', 'cashier', 'admin'].indexOf(body.role) !== -1 ? body.role : 'member';
       if (mRole === 'admin' && !isOwner) mRole = 'member';
+      var mShares = (body.shares !== undefined && body.shares !== '') ? Math.max(0, Number(body.shares)) : 1;
+      var mArea = String(body.area || 'সাধারণ').trim();
+      var mCfgStr = JSON.stringify(body.config || {});
+
+      if (matchU) {
+        if ((db.member_invites || []).some(function(x) { return x.somity_id === targetSomityId && x.target_user_id === matchU.user_id && x.status === 'pending'; })) {
+          return { ok: false, error: 'এই ব্যবহারকারীর কাছে ইতিমধ্যেই যোগদানের আমন্ত্রণ পাঠানো আছে (অনুমোদনের অপেক্ষায়)।' };
+        }
+        var invObj = {
+          invite_id: FS.uuid('INV'), somity_id: targetSomityId, somity_name: sObj.settings.name,
+          target_user_id: matchU.user_id, target_phone: mPhone, target_name: mName,
+          role: mRole, shares: mShares, area: mArea, invited_by_id: uid, invited_by_name: curUser.name,
+          config_json: mCfgStr, status: 'pending', created_at: now, updated_at: now
+        };
+        db.member_invites.push(invObj);
+        pushLocalAdminPing(db, 'usr_' + matchU.user_id, invObj.invite_id, 'somity_invite', uid, targetSomityId, sObj.settings.name);
+        pushLocalAudit(sObj, curUser, 'MEMBER_INVITE_SENT', invObj.invite_id, { phone: mPhone, role: mRole });
+        saveLocalDB(db);
+        return { ok: true, invited: true, invite_id: invObj.invite_id, message: 'এই নম্বরে আগে থেকেই অ্যাকাউন্ট আছে — তাঁর কাছে যোগদানের আমন্ত্রণ পাঠানো হয়েছে। তিনি অনুমোদন করলে যুক্ত হবেন ✓' };
+      }
+
+      var linkedUserId = '';
+      var tempPinSet = false;
+      var initPinRaw = String(body.initial_pin || '').trim();
+      if (initPinRaw) {
+        if (initPinRaw.length < 4) return { ok: false, error: 'অস্থায়ী PIN কমপক্ষে ৪ ডিজিটের হতে হবে' };
+        var createdU = {
+          user_id: FS.uuid('U').toUpperCase(),
+          phone: mPhone,
+          name: mName,
+          pin_hash: String(body.initial_pin_hash || initPinRaw),
+          recovery: '',
+          must_change_pin: true,
+          created_at: now
+        };
+        db.users.push(createdU);
+        linkedUserId = createdU.user_id;
+        tempPinSet = true;
+      }
+
+      var no2 = String(sObj.members.length + 1).padStart(3, '0');
       var mem = {
         member_id: 'M_' + no2,
-        user_id: matchU ? matchU.user_id : '',
+        user_id: linkedUserId,
         phone: mPhone,
         name: mName,
         member_no: no2,
-        shares: (body.shares !== undefined && body.shares !== '') ? Math.max(0, Number(body.shares)) : 1,
+        shares: mShares,
         role: mRole,
         status: 'active',
-        area: String(body.area || 'সাধারণ').trim(),
+        area: mArea,
         nominee_json: JSON.stringify(body.nominee || {}),
         photo_url: String(body.photo_url || ''),
         perms_json: JSON.stringify(body.perms || {}),
         kyc_json: JSON.stringify(body.kyc || {}),
-        config_json: JSON.stringify(body.config || {}),
+        config_json: mCfgStr,
         joined_at: now,
         updated_at: now
       };
@@ -691,7 +922,7 @@
       }
       pushLocalAudit(sObj, curUser, 'MEMBER_ADD_SHADOW', mem.member_id, { name: mName, phone: mPhone, auto_linked: !!matchU });
       saveLocalDB(db);
-      return { ok: true, member_id: mem.member_id, auto_linked: !!matchU };
+      return { ok: true, member_id: mem.member_id, auto_linked: !!linkedUserId, temp_pin_set: tempPinSet };
     }
 
     if (action === 'member_update') {
@@ -731,18 +962,22 @@
     }
 
     if (action === 'member_transfer_owner') {
-      if (!isOwner) return { ok: false, error: 'শুধু বর্তমান প্রতিষ্ঠাতা (Owner) দায়িত্ব হস্তান্তর করতে পারবেন' };
+      if (!isOwner && !isLocalAppAdmin(curUser)) return { ok: false, error: 'শুধু বর্তমান প্রতিষ্ঠাতা (Owner) বা অ্যাপ অ্যাডমিন দায়িত্ব হস্তান্তর করতে পারবেন' };
       var nextOwner = (sObj.members || []).find(function(m) { return m.member_id === body.target_member_id; });
       if (!nextOwner || nextOwner.status !== 'active' || !nextOwner.user_id) {
         return { ok: false, error: 'নতুন প্রতিষ্ঠাতা হিসেবে শুধু অ্যাপে যুক্ত সক্রিয় সদস্যকে নির্বাচন করা যাবে' };
       }
+      var curOwnerM = (sObj.members || []).find(function(m) { return m.role === 'owner'; });
+      if (curOwnerM && curOwnerM.member_id === nextOwner.member_id) {
+        return { ok: false, error: 'এই সদস্য ইতিমধ্যেই প্রতিষ্ঠাতা (Owner) আছেন' };
+      }
+      if (curOwnerM) { curOwnerM.role = 'admin'; curOwnerM.updated_at = now; }
       nextOwner.role = 'owner';
       nextOwner.updated_at = now;
-      myMem.role = 'admin';
-      myMem.updated_at = now;
+      sObj.owner_id = nextOwner.user_id;
       pushLocalAudit(sObj, curUser, 'OWNER_TRANSFER', nextOwner.member_id, { new_owner: nextOwner.name });
       saveLocalDB(db);
-      return { ok: true, message: 'প্রতিষ্ঠাতার দায়িত্ব "' + nextOwner.name + '"-এর কাছে হস্তান্তর হয়েছে' };
+      return { ok: true, message: 'প্রতিষ্ঠাতার দায়িত্ব "' + nextOwner.name + '"-এর কাছে হস্তান্তর হয়েছে ✓' };
     }
 
     if (action === 'issue_pin_reset') {
@@ -1110,6 +1345,98 @@
       return { ok: true, sale_id: slId, profit_loss: pl, message: 'সম্পদ বিক্রয়/ভাঙানো সম্পন্ন ✓' };
     }
 
+    if (action === 'loan_req_submit') {
+      if (!Array.isArray(sObj.loan_requests)) sObj.loan_requests = [];
+      var lrAmt = Number(body.amount || 0);
+      if (lrAmt <= 0) return { ok: false, error: 'ঋণের সঠিক পরিমাণ (৳) দিন' };
+      var lrEmi = Math.max(1, Math.min(60, Number(body.emi_count || 10)));
+      var lrPurp = String(body.purpose || '').trim().slice(0, 220);
+      if (lrPurp.length < 3) return { ok: false, error: 'ঋণের কারণ সংক্ষেপে লিখুন' };
+      if (sObj.loan_requests.some(function(x) { return x.member_id === myMem.member_id && (x.status === 'pending' || x.status === 'awaiting_guarantor'); })) {
+        return { ok: false, error: 'আপনার একটি ঋণ আবেদন ইতিমধ্যেই প্রক্রিয়াধীন আছে।' };
+      }
+      var gMid = String(body.guarantor_member_id || '').trim();
+      var gUid = '', gName = '', gSt = 'none', rqSt = 'pending';
+      if (gMid) {
+        if (gMid === myMem.member_id) return { ok: false, error: 'আপনি নিজেই নিজের জামিনদার হতে পারবেন না' };
+        var gm = (sObj.members || []).find(function(m) { return m.member_id === gMid && m.status === 'active'; });
+        if (!gm) return { ok: false, error: 'নির্বাচিত জামিনদার সক্রিয় সদস্য নন' };
+        gUid = gm.user_id || '';
+        gName = gm.name || '';
+        gSt = gUid ? 'pending' : 'offline_named';
+        rqSt = gUid ? 'awaiting_guarantor' : 'pending';
+      }
+      var lreq = {
+        lreq_id: FS.uuid('LRQ'), member_id: myMem.member_id, user_id: uid, member_name: myMem.name,
+        amount: lrAmt, emi_count: lrEmi, purpose: lrPurp,
+        guarantor_member_id: gMid, guarantor_user_id: gUid, guarantor_name: gName,
+        guarantor_status: gSt, status: rqSt, admin_note: '', reviewed_by: '', loan_id: '',
+        created_at: now, updated_at: now
+      };
+      sObj.loan_requests.push(lreq);
+      if (rqSt === 'awaiting_guarantor' && gUid) pushLocalAdminPing(db, 'usr_' + gUid, lreq.lreq_id, 'guarantor_req', uid, targetSomityId, sObj.settings.name);
+      else pushLocalAdminPing(db, 'som_' + targetSomityId, lreq.lreq_id, 'loan_req', uid, targetSomityId, sObj.settings.name);
+      saveLocalDB(db);
+      return { ok: true, lreq_id: lreq.lreq_id, status: rqSt, message: rqSt === 'awaiting_guarantor' ? 'জামিনদারের কাছে সম্মতি অনুরোধ পাঠানো হয়েছে ✓' : 'ঋণ আবেদন অ্যাডমিনের কাছে পাঠানো হয়েছে ✓' };
+    }
+
+    if (action === 'loan_req_guarantor') {
+      if (!Array.isArray(sObj.loan_requests)) sObj.loan_requests = [];
+      var gr = sObj.loan_requests.find(function(x) { return x.lreq_id === body.lreq_id; });
+      if (!gr) return { ok: false, error: 'ঋণ আবেদন পাওয়া যায়নি' };
+      if (gr.guarantor_user_id !== uid) return { ok: false, error: 'আপনি এই আবেদনের মনোনীত জামিনদার নন' };
+      if (gr.guarantor_status !== 'pending' || gr.status !== 'awaiting_guarantor') return { ok: false, error: 'ইতিমধ্যেই প্রসেস করা হয়েছে' };
+      gr.updated_at = now;
+      if (body.decision === 'decline') {
+        gr.guarantor_status = 'declined'; gr.status = 'rejected'; gr.admin_note = 'জামিনদার সম্মতি দেননি'; gr.reviewed_by = curUser.name;
+        saveLocalDB(db);
+        return { ok: true, status: 'rejected', message: 'জামিনদারের অনুরোধ বাতিল করা হয়েছে।' };
+      }
+      gr.guarantor_status = 'accepted'; gr.status = 'pending';
+      pushLocalAdminPing(db, 'som_' + targetSomityId, gr.lreq_id + '_G', 'loan_req', gr.user_id, targetSomityId, sObj.settings.name);
+      saveLocalDB(db);
+      return { ok: true, status: 'pending', message: 'জামিনদার সম্মতি দেওয়া হয়েছে ✓' };
+    }
+
+    if (action === 'loan_req_review') {
+      if (!resolveLocalPerms(myMem).can_manage_loans) return { ok: false, error: 'ঋণ অনুমোদনের অনুমতি আপনার নেই' };
+      if (!Array.isArray(sObj.loan_requests)) sObj.loan_requests = [];
+      var lr = sObj.loan_requests.find(function(x) { return x.lreq_id === body.lreq_id; });
+      if (!lr) return { ok: false, error: 'ঋণ আবেদন পাওয়া যায়নি' };
+      if (lr.status !== 'pending' && lr.status !== 'awaiting_guarantor') return { ok: false, error: 'ইতিমধ্যেই প্রসেস করা হয়েছে' };
+      if (lr.user_id === uid && !isOwner) return { ok: false, error: 'নিজের ঋণের আবেদন নিজে অনুমোদন করা যাবে না' };
+      lr.updated_at = now;
+      lr.reviewed_by = curUser.name;
+      if (body.decision === 'reject') {
+        lr.status = 'rejected'; lr.admin_note = String(body.admin_note || 'অ্যাডমিন কর্তৃক বাতিল');
+        saveLocalDB(db);
+        return { ok: true, status: 'rejected', message: 'ঋণের আবেদন বাতিল করা হয়েছে।' };
+      }
+      if (lr.status === 'awaiting_guarantor') return { ok: false, error: 'জামিনদার এখনো সম্মতি দেননি' };
+      var disbR = localDispatch('loan_advanced_create', {
+        user_id: uid, somity_id: targetSomityId, direction: 'given', party_type: 'member',
+        member_id: lr.member_id, party_name: lr.member_name,
+        principal: Number(body.principal || lr.amount),
+        profit_rate: Number(body.profit_rate !== undefined ? body.profit_rate : 10),
+        emi_count: Number(body.emi_count || lr.emi_count || 10),
+        account_type: String(body.account_type || 'cash'),
+        guarantors: lr.guarantor_member_id ? [lr.guarantor_member_id] : [],
+        note: lr.purpose
+      });
+      if (!disbR || !disbR.ok) return disbR || { ok: false, error: 'ঋণ বিতরণে ব্যর্থ' };
+      // Reload DB after nested dispatch saved it
+      db = getLocalDB();
+      sObj = db.somities[targetSomityId];
+      var lrSaved = (sObj.loan_requests || []).find(function(x) { return x.lreq_id === body.lreq_id; });
+      if (lrSaved) {
+        lrSaved.status = 'approved'; lrSaved.loan_id = disbR.loan_id;
+        lrSaved.admin_note = String(body.admin_note || 'অনুমোদিত ও বিতরণকৃত');
+        lrSaved.reviewed_by = curUser.name; lrSaved.updated_at = now;
+        saveLocalDB(db);
+      }
+      return { ok: true, status: 'approved', loan_id: disbR.loan_id, message: lr.member_name + '-এর ঋণ অনুমোদন ও বিতরণ সম্পন্ন ✓' };
+    }
+
     if (action === 'loan_advanced_create') {
       if (!resolveLocalPerms(myMem).can_manage_loans) return { ok: false, error: 'ঋণ পরিচালনার অনুমতি নেই' };
       var lPrin = Number(body.principal || 0);
@@ -1237,12 +1564,42 @@
       var fy = String(body.fiscal_year || '').replace(/[^0-9]/g, '').slice(0, 4);
       if (fy.length !== 4) return { ok: false, error: 'সঠিক ৪ ডিজিটের অর্থবছর দিন' };
       sObj.settings.locked_years = Array.isArray(sObj.settings.locked_years) ? sObj.settings.locked_years : [];
-      if (body.unlock) sObj.settings.locked_years = sObj.settings.locked_years.filter(function(y) { return y !== fy; });
+      var unlk = !!body.unlock;
+      if (unlk) sObj.settings.locked_years = sObj.settings.locked_years.filter(function(y) { return y !== fy; });
       else if (sObj.settings.locked_years.indexOf(fy) === -1) sObj.settings.locked_years.push(fy);
       sObj.governance = sObj.governance || [];
-      sObj.governance.push({ gov_id: FS.uuid('FY'), kind: 'fiscal_close', ref_no: fy, title: 'অর্থবছর ' + fy + (body.unlock ? ' আনলক' : ' ক্লোজ ও লক'), record_date: new Date().toISOString().slice(0, 10), status: body.unlock ? 'আনলক' : 'লকড', meta_json: JSON.stringify({ fiscal_year: fy, closing_balance: Number(body.closing_balance || 0), unlock: !!body.unlock }), created_by: curUser.name, created_at: now, updated_at: now });
+      var archSum = null;
+      if (!unlk) {
+        var yrLed = (sObj.ledger || []).filter(function(tx) {
+          return String(tx.is_voided) !== 'yes' && FS.normalizePeriod(tx.period).slice(0, 4) === fy;
+        });
+        var sIn = 0, wOut = 0, iTot = 0, eTot = 0, lOut = 0, lIn = 0;
+        yrLed.forEach(function(tx) {
+          var a = Number(tx.amount || 0);
+          var t = String(tx.type || '');
+          if (t === 'installment' || t === 'deposit' || t === 'onetime_capital') sIn += a;
+          else if (t === 'withdraw') wOut += a;
+          else if (t === 'fine' || t === 'office_income' || t === 'invest_profit') iTot += a;
+          else if (t === 'office_expense' || t === 'invest_loss' || t === 'dividend') eTot += a;
+          else if (t === 'loan_disburse') lOut += a;
+          else if (t === 'loan_repay') lIn += a;
+        });
+        archSum = {
+          fiscal_year: fy, entry_count: yrLed.length, savings_in: Math.round(sIn),
+          withdraw_out: Math.round(wOut), income_total: Math.round(iTot), expense_total: Math.round(eTot),
+          loan_disbursed: Math.round(lOut), loan_repaid: Math.round(lIn),
+          closing_balance: Number(body.closing_balance || 0), archived_at: now
+        };
+      }
+      sObj.governance.push({
+        gov_id: FS.uuid('FY'), kind: 'fiscal_close', ref_no: fy,
+        title: 'অর্থবছর ' + fy + (unlk ? ' আনলক' : ' ক্লোজ ও আর্কাইভ'),
+        record_date: new Date(now).toISOString().slice(0, 10), status: unlk ? 'আনলক' : 'আর্কাইভড ও লকড',
+        meta_json: JSON.stringify({ fiscal_year: fy, closing_balance: Number(body.closing_balance || 0), unlock: unlk, archive_summary: archSum, archive_file_id: unlk ? '' : ('LOCAL_ARCH_' + fy) }),
+        created_by: curUser.name, created_at: now, updated_at: now
+      });
       saveLocalDB(db);
-      return { ok: true, locked_years: sObj.settings.locked_years, message: 'অর্থবছর ' + fy + (body.unlock ? ' আনলক হয়েছে' : ' সফলভাবে লক হয়েছে ✓') };
+      return { ok: true, locked_years: sObj.settings.locked_years, archive_summary: archSum, message: 'অর্থবছর ' + fy + (unlk ? ' আনলক হয়েছে' : ' ক্লোজ, আর্কাইভ ও লক হয়েছে ✓') };
     }
 
     if (action === 'ledger_edit_safe') {
@@ -1416,7 +1773,8 @@
         assets: sObj.assets || [],
         governance: sObj.governance || [],
         join_requests: mpL.can_approve_members ? pReqs : [],
-        is_delta: false
+        pending_invites: listLocalPendingInvites(db, uid),
+        is_delta: (Number(body.since_ts || 0) > 0 && !(Number((sObj.settings || {}).restore_epoch || 0) > Number(body.restore_epoch || 0)))
       };
     }
 
@@ -1726,6 +2084,8 @@
       }
       if (!restored) return { ok: false, error: 'রিস্টোর ফাইল বা ফরম্যাট সঠিক নয়' };
       db.somities[targetSomityId] = JSON.parse(JSON.stringify(restored));
+      db.somities[targetSomityId].settings = db.somities[targetSomityId].settings || {};
+      db.somities[targetSomityId].settings.restore_epoch = now;
       pushLocalAudit(db.somities[targetSomityId], curUser, 'CLOUD_RESTORE', targetSomityId, { source: body.file_id || 'local_upload' });
       saveLocalDB(db);
       return { ok: true, message: 'ব্যাকআপ সফলভাবে রিস্টোর হয়েছে (আগের অবস্থার সেফটি কপি সংরক্ষিত আছে) ✓' };
@@ -1736,7 +2096,7 @@
 
 
   FS._localDispatch = localDispatch;
-  FS._localFastPing = function(ids, adminIds, wantAppAdmin) {
+  FS._localFastPing = function(ids, adminIds, wantAppAdmin, userUid, pk) {
     var db = getLocalDB();
     var pings = {};
     String(ids || '').split(',').forEach(function(id) {
@@ -1755,13 +2115,22 @@
     });
     var adminEvents = [];
     var rings = db.admin_ping_rings || {};
+    var cleanUid = String(userUid || '').trim();
+    var cleanPk = String(pk || '').trim();
     if (wantAppAdmin && Array.isArray(rings.app_admin)) {
-      adminEvents = adminEvents.concat(rings.app_admin);
+      if (cleanPk && cleanPk === localPingKey(cleanUid, true)) {
+        adminEvents = adminEvents.concat(rings.app_admin);
+      }
     }
     String(adminIds || '').split(',').forEach(function(aid) {
       var k = 'som_' + aid.trim();
       if (aid.trim() && Array.isArray(rings[k])) adminEvents = adminEvents.concat(rings[k]);
     });
+    if (cleanUid && Array.isArray(rings['usr_' + cleanUid])) {
+      if (cleanPk && (cleanPk === localPingKey(cleanUid, false) || (wantAppAdmin && cleanPk === localPingKey(cleanUid, true)))) {
+        adminEvents = adminEvents.concat(rings['usr_' + cleanUid]);
+      }
+    }
     adminEvents.sort(function(a, b) { return (a.ts || 0) - (b.ts || 0); });
     return { ok: true, pings: pings, admin_events: adminEvents, server_ts: Date.now() };
   };

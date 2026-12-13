@@ -280,7 +280,7 @@ function handleMemberRateUpdate_(user, body) {
   mSh.getRange(rObj.rowIndex, 16).setValue(JSON.stringify(curCfg));
   mSh.getRange(rObj.rowIndex, 13).setValue(Date.now());
   appendAudit_(ctx.ss, user, 'MEMBER_RATE_UPDATE', String(rObj.values[0]), curCfg);
-  try { rebuildHumanSheets_(ctx.ss, somityId); } catch (e) {}
+  markHumanSheetsDirty_(somityId);
   return { ok: true, config: curCfg, message: 'সদস্যের চাঁদার হার ও সাবেক জমা আপডেট হয়েছে ✓' };
 }
 
@@ -329,6 +329,6 @@ function handleMemberKycSave_(user, body) {
   mSh.getRange(rObj.rowIndex, 15).setValue(JSON.stringify(cleanKyc));
   mSh.getRange(rObj.rowIndex, 13).setValue(Date.now());
   appendAudit_(ctx.ss, user, 'MEMBER_KYC_SAVE', String(rObj.values[0]), { verified: cleanKyc.verified });
-  try { rebuildHumanSheets_(ctx.ss, somityId); } catch (e) {}
+  markHumanSheetsDirty_(somityId);
   return { ok: true, kyc: cleanKyc, message: 'সদস্যের KYC ও নমিনি তথ্য সংরক্ষিত হয়েছে ✓' };
 }

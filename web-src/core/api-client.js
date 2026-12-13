@@ -5,14 +5,17 @@
   FS.Api = {
     isCloudMode: function() { return !!FS.getApiUrl(); },
 
-    fastPing: async function(somityIdsCsv, adminIdsCsv, isAppAdmin) {
+    fastPing: async function(somityIdsCsv, adminIdsCsv, isAppAdmin, userUid, overridePingKey) {
       var ids = String(somityIdsCsv || '').trim();
       var aIds = String(adminIdsCsv || '').trim();
       var wantAa = !!isAppAdmin;
-      if (!ids && !aIds && !wantAa) return { ok: true, pings: {}, admin_events: [], server_ts: Date.now() };
+      var s = FS.Auth ? FS.Auth.getSession() : null;
+      var uUid = String(userUid || (wantAa && s && s.user ? s.user.user_id : '') || '').trim();
+      var pk = overridePingKey !== undefined ? String(overridePingKey || '').trim() : String((s && s.ping_key) || '').trim();
+      if (!ids && !aIds && !wantAa && !uUid) return { ok: true, pings: {}, admin_events: [], server_ts: Date.now() };
       var url = FS.getApiUrl();
       if (!url) {
-        if (typeof FS._localFastPing === 'function') return FS._localFastPing(ids, aIds, wantAa);
+        if (typeof FS._localFastPing === 'function') return FS._localFastPing(ids, aIds, wantAa, uUid, pk);
         return { ok: false, offline: true };
       }
       try {
@@ -20,6 +23,8 @@
         if (ids) pingUrl += '&ids=' + encodeURIComponent(ids);
         if (aIds) pingUrl += '&admin_ids=' + encodeURIComponent(aIds);
         if (wantAa) pingUrl += '&app_admin=1';
+        if (uUid) pingUrl += '&uid=' + encodeURIComponent(uUid);
+        if (pk) pingUrl += '&pk=' + encodeURIComponent(pk);
         var res = await fetch(pingUrl, { method: 'GET', redirect: 'follow' });
         var txt = await res.text();
         return JSON.parse(txt);

@@ -1,6 +1,6 @@
 {
   "name": "friends-somity-app",
-  "version": "2.0.5",
+  "version": "2.1.2",
   "private": true,
   "type": "module",
   "scripts": {

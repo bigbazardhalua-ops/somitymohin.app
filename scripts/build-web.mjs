@@ -18,15 +18,19 @@ const JS_ORDER = [
   'core/app-lock.js',
   'core/error-logger.js',
   'core/app-updater.js',
+  'modules/launcher/auth.js',
   'modules/launcher/index.js',
   'modules/app-admin/index.js',
   'modules/admin-hub/index.js',
   'modules/somity-home/index.js',
   'modules/smart-pay/index.js',
   'modules/kyc-idcard/index.js',
+  'modules/members-policy/policy-settings.js',
   'modules/members-policy/index.js',
   'modules/bank-invest/index.js',
   'modules/governance/index.js',
+  'modules/ledger/loans.js',
+  'modules/ledger/schemes-audit.js',
   'modules/ledger/index.js',
   'modules/chat/index.js',
   'modules/reports/index.js',
@@ -67,10 +71,10 @@ let cssBundle = '';
 for (const f of fs.readdirSync(cssDir).filter(x => x.endsWith('.css')).sort()) {
   cssBundle += '\n' + fs.readFileSync(path.join(cssDir, f), 'utf8');
 }
-fs.writeFileSync(path.join(OUT_DIR, 'style.css'), '/* Friends Somity v2.0.5 */\n' + compactCss(cssBundle) + '\n', 'utf8');
+fs.writeFileSync(path.join(OUT_DIR, 'style.css'), '/* Friends Somity v2.1.2 */\n' + compactCss(cssBundle) + '\n', 'utf8');
 
 const modeLabel = IS_PROD ? 'PRODUCTION (Stripped)' : 'DEV/TEST (With Local Simulator)';
-let jsBundle = `/* Friends Somity v2.0.5 ${modeLabel} */\n"use strict";\n`;
+let jsBundle = `/* Friends Somity v2.1.2 ${modeLabel} */\n"use strict";\n`;
 let included = 0;
 for (const rel of JS_ORDER) {
   if (IS_PROD && DEV_ONLY_MODULES.has(rel)) continue;

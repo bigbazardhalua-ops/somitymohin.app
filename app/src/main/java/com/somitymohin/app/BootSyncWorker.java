@@ -46,8 +46,9 @@ public class BootSyncWorker extends Worker {
         String idsCsv = sp.getString("somity_ids", "");
         String adminIdsCsv = sp.getString("admin_somity_ids", "");
         boolean isAppAdmin = sp.getBoolean("is_app_admin", false);
+        String myUidParam = sp.getString("user_id", "");
 
-        if (apiUrl.isEmpty() || (idsCsv.isEmpty() && adminIdsCsv.isEmpty() && !isAppAdmin)) {
+        if (apiUrl.isEmpty() || (idsCsv.isEmpty() && adminIdsCsv.isEmpty() && !isAppAdmin && myUidParam.isEmpty())) {
             return Result.success();
         }
 
@@ -56,7 +57,10 @@ public class BootSyncWorker extends Worker {
             urlSb.append(apiUrl.contains("?") ? "&" : "?").append("a=ping");
             if (!idsCsv.isEmpty()) urlSb.append("&ids=").append(URLEncoder.encode(idsCsv, "UTF-8"));
             if (!adminIdsCsv.isEmpty()) urlSb.append("&admin_ids=").append(URLEncoder.encode(adminIdsCsv, "UTF-8"));
+            String pingKey = sp.getString("ping_key", "");
             if (isAppAdmin) urlSb.append("&app_admin=1");
+            if (!myUidParam.isEmpty()) urlSb.append("&uid=").append(URLEncoder.encode(myUidParam, "UTF-8"));
+            if (!pingKey.isEmpty()) urlSb.append("&pk=").append(URLEncoder.encode(pingKey, "UTF-8"));
 
             String body = fetchGetWithRedirects(urlSb.toString(), 5);
             if (body == null) return Result.retry();
@@ -136,9 +140,9 @@ public class BootSyncWorker extends Worker {
             String sid = one.optString("somity_id", "");
             String title = one.optString("title", "নতুন অ্যাডমিন রিকোয়েস্ট");
             String body = one.optString("body", "নতুন রিকোয়েস্ট এসেছে");
-            String voice = one.optString("voice_bn", body);
+            String voice = one.optString("voice_bn", "");
             showAdminRequestNotification(one.optString("id", "adm1"), scope, sid, title, body, null);
-            VoiceNotifier.speakOnce(getApplicationContext(), voice);
+            if (!voice.isEmpty()) VoiceNotifier.speakOnce(getApplicationContext(), voice);
         } else {
             JSONObject latest = fresh.get(fresh.size() - 1);
             String scope = latest.optString("scope", "somity_admin");
@@ -253,6 +257,8 @@ public class BootSyncWorker extends Worker {
         Intent openIntent = new Intent(ctx, MainActivity.class);
         if ("app_admin".equals(scope)) {
             openIntent.putExtra("tab", "app_admin");
+        } else if ("user_invite".equals(scope)) {
+            openIntent.putExtra("tab", "launcher");
         } else {
             openIntent.putExtra("somity_id", somityId);
             openIntent.putExtra("tab", "home");

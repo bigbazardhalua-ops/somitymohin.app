@@ -11,6 +11,7 @@ import android.content.pm.Signature;
 import android.content.pm.SigningInfo;
 import android.widget.Toast;
 import java.security.MessageDigest;
+import java.util.concurrent.Executor;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -35,7 +36,10 @@ import android.widget.FrameLayout;
 import androidx.activity.OnBackPressedCallback;
 import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
+import androidx.annotation.NonNull;
 import androidx.appcompat.app.AppCompatActivity;
+import androidx.biometric.BiometricManager;
+import androidx.biometric.BiometricPrompt;
 import androidx.core.app.ActivityCompat;
 import androidx.core.content.ContextCompat;
 import androidx.core.content.FileProvider;
@@ -69,8 +73,7 @@ public class MainActivity extends AppCompatActivity {
     private WebViewAssetLoader assetLoader;
     private ValueCallback<Uri[]> filePathCallback;
     private PermissionRequest pendingWebPermission;
-    private File pendingApkFile;
-    private volatile boolean apkDownloading = false;
+    private ApkUpdateManager apkUpdateManager;
 
     private final ActivityResultLauncher<Intent> fileChooserLauncher =
             registerForActivityResult(new ActivityResultContracts.StartActivityForResult(), result -> {
@@ -173,9 +176,12 @@ public class MainActivity extends AppCompatActivity {
         });
         ViewCompat.requestApplyInsets(rootContainer);
 
+        apkUpdateManager = new ApkUpdateManager(this, PREFS, this::emitApkProgress);
+
         WebSettings ws = webView.getSettings();
         ws.setJavaScriptEnabled(true);
         ws.setDomStorageEnabled(true);
+        ws.setCacheMode(WebSettings.LOAD_DEFAULT);
         ws.setDatabaseEnabled(true);
         ws.setAllowFileAccess(false);
         ws.setAllowContentAccess(true);
@@ -288,6 +294,13 @@ public class MainActivity extends AppCompatActivity {
                     null));
             return;
         }
+        if ("launcher".equals(tab)) {
+            intent.removeExtra("tab");
+            webView.post(() -> webView.evaluateJavascript(
+                    "if(window.openFromAndroidNotification) window.openFromAndroidNotification('','launcher');",
+                    null));
+            return;
+        }
         if (sid != null && !sid.isEmpty()) {
             String jsSid = JSONObject.quote(sid);
             if (replyText != null && !replyText.trim().isEmpty()) {
@@ -308,85 +321,7 @@ public class MainActivity extends AppCompatActivity {
     @Override
     protected void onResume() {
         super.onResume();
-        if (pendingApkFile == null) {
-            String savedPath = getSharedPreferences(PREFS, MODE_PRIVATE).getString("pending_apk_path", "");
-            if (savedPath != null && !savedPath.isEmpty()) {
-                File f = new File(savedPath);
-                if (f.exists() && f.length() >= 200000) pendingApkFile = f;
-                else getSharedPreferences(PREFS, MODE_PRIVATE).edit().remove("pending_apk_path").apply();
-            }
-        }
-        if (pendingApkFile != null && pendingApkFile.exists()) {
-            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || getPackageManager().canRequestPackageInstalls()) {
-                File apkToInstall = pendingApkFile;
-                pendingApkFile = null;
-                getSharedPreferences(PREFS, MODE_PRIVATE).edit().remove("pending_apk_path").apply();
-                launchApkInstaller(apkToInstall);
-            }
-        }
-    }
-
-    private String parseDriveConfirmUrl(String html, String fallbackUrl) {
-        if (html == null || html.isEmpty()) return null;
-        try {
-            String actionUrl = "https://drive.usercontent.google.com/download";
-            Matcher fm = Pattern.compile("<form[^>]+id=[\"']download-form[\"'][^>]+action=[\"']([^\"']+)[\"']", Pattern.CASE_INSENSITIVE).matcher(html);
-            if (fm.find()) {
-                actionUrl = fm.group(1).replace("&amp;", "&");
-            } else {
-                Matcher fm2 = Pattern.compile("<form[^>]+action=[\"']([^\"']*download[^\"']*)[\"']", Pattern.CASE_INSENSITIVE).matcher(html);
-                if (fm2.find()) actionUrl = fm2.group(1).replace("&amp;", "&");
-            }
-            if (actionUrl.startsWith("/")) {
-                actionUrl = "https://drive.usercontent.google.com" + actionUrl;
-            }
-
-            StringBuilder query = new StringBuilder();
-            Matcher im = Pattern.compile("<input[^>]+type=[\"']hidden[\"'][^>]*>", Pattern.CASE_INSENSITIVE).matcher(html);
-            int foundFields = 0;
-            while (im.find()) {
-                String tag = im.group(0);
-                Matcher nm = Pattern.compile("name=[\"']([^\"']+)[\"']", Pattern.CASE_INSENSITIVE).matcher(tag);
-                Matcher vm = Pattern.compile("value=[\"']([^\"']*)[\"']", Pattern.CASE_INSENSITIVE).matcher(tag);
-                if (nm.find() && vm.find()) {
-                    if (query.length() > 0) query.append("&");
-                    query.append(URLEncoder.encode(nm.group(1), "UTF-8"))
-                         .append("=")
-                         .append(URLEncoder.encode(vm.group(1).replace("&amp;", "&"), "UTF-8"));
-                    foundFields++;
-                }
-            }
-            if (foundFields > 0) {
-                return actionUrl + (actionUrl.contains("?") ? "&" : "?") + query.toString();
-            }
-            Matcher am = Pattern.compile("href=[\"']([^\"']*confirm=[^\"']+)[\"']", Pattern.CASE_INSENSITIVE).matcher(html);
-            if (am.find()) {
-                String href = am.group(1).replace("&amp;", "&");
-                if (href.startsWith("/")) href = "https://drive.google.com" + href;
-                return href;
-            }
-        } catch (Exception ignored) {}
-        return null;
-    }
-
-    private String mergeCookies(String existing, HttpURLConnection conn) {
-        StringBuilder sb = new StringBuilder(existing == null ? "" : existing);
-        try {
-            Map<String, List<String>> hdrs = conn.getHeaderFields();
-            if (hdrs == null) return sb.toString();
-            for (Map.Entry<String, List<String>> entry : hdrs.entrySet()) {
-                if (entry.getKey() != null && entry.getKey().equalsIgnoreCase("Set-Cookie") && entry.getValue() != null) {
-                    for (String ck : entry.getValue()) {
-                        String pair = ck.contains(";") ? ck.substring(0, ck.indexOf(";")).trim() : ck.trim();
-                        if (!pair.isEmpty()) {
-                            if (sb.length() > 0) sb.append("; ");
-                            sb.append(pair);
-                        }
-                    }
-                }
-            }
-        } catch (Exception ignored) {}
-        return sb.toString();
+        if (apkUpdateManager != null) apkUpdateManager.onResumeCheckPendingInstall();
     }
 
     private void emitApkProgress(int pct, String status, long dlKb, long totKb) {
@@ -397,45 +332,12 @@ public class MainActivity extends AppCompatActivity {
                 null));
     }
 
-    private String normalizeApkDownloadUrl(String raw) {
-        String u = raw == null ? "" : raw.trim();
-        if (u.contains("drive.google.com")) {
-            Matcher m = Pattern.compile("/d/([^/?#]+)").matcher(u);
-            String fid = null;
-            if (m.find()) fid = m.group(1);
-            else {
-                Matcher m2 = Pattern.compile("[?&]id=([^&#]+)").matcher(u);
-                if (m2.find()) fid = m2.group(1);
-            }
-            if (fid != null && !fid.isEmpty()) {
-                return "https://drive.usercontent.google.com/download?id=" + fid + "&export=download&confirm=t";
-            }
-        }
-        return u;
-    }
-
-    private void launchApkInstaller(File apkFile) {
-        runOnUiThread(() -> {
-            try {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !getPackageManager().canRequestPackageInstalls()) {
-                    pendingApkFile = apkFile;
-                    getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString("pending_apk_path", apkFile.getAbsolutePath()).apply();
-                    emitApkProgress(100, "need_permission", apkFile.length() / 1024, apkFile.length() / 1024);
-                    Intent permIntent = new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + getPackageName()));
-                    permIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                    startActivity(permIntent);
-                    return;
-                }
-                Uri apkUri = FileProvider.getUriForFile(MainActivity.this, getPackageName() + ".fileprovider", apkFile);
-                Intent install = new Intent(Intent.ACTION_VIEW);
-                install.setDataAndType(apkUri, "application/vnd.android.package-archive");
-                install.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
-                emitApkProgress(100, "installing", apkFile.length() / 1024, apkFile.length() / 1024);
-                startActivity(install);
-            } catch (Exception e) {
-                emitApkProgress(0, "error:" + e.getMessage(), 0, 0);
-            }
-        });
+    private void emitBiometricResult(boolean ok, String msg) {
+        if (webView == null) return;
+        String jsMsg = JSONObject.quote(msg == null ? "" : msg);
+        webView.post(() -> webView.evaluateJavascript(
+                "if(window.onAndroidBiometricResult) window.onAndroidBiometricResult(" + (ok ? "true" : "false") + "," + jsMsg + ");",
+                null));
     }
 
     @Override
@@ -599,127 +501,7 @@ public class MainActivity extends AppCompatActivity {
 
         @JavascriptInterface
         public void downloadAndInstallApk(String rawUrl, String versionName) {
-            if (apkDownloading) return;
-            final String targetUrl = normalizeApkDownloadUrl(rawUrl);
-            if (targetUrl.isEmpty() || !targetUrl.startsWith("https://")) {
-                emitApkProgress(0, "error:অবৈধ ডাউনলোড লিংক", 0, 0);
-                return;
-            }
-            apkDownloading = true;
-            emitApkProgress(2, "downloading", 0, 0);
-            new Thread(() -> {
-                HttpURLConnection conn = null;
-                try {
-                    File updDir = new File(getCacheDir(), "updates");
-                    if (!updDir.exists()) updDir.mkdirs();
-                    File[] oldFiles = updDir.listFiles();
-                    if (oldFiles != null) {
-                        for (File f : oldFiles) {
-                            try { f.delete(); } catch (Exception ignored) {}
-                        }
-                    }
-
-                    String curUrl = targetUrl;
-                    String cookies = "";
-                    int code = 0;
-                    boolean triedHtmlBypass = false;
-
-                    for (int attempt = 0; attempt < 2; attempt++) {
-                        for (int hop = 0; hop <= 6; hop++) {
-                            conn = (HttpURLConnection) new URL(curUrl).openConnection();
-                            conn.setConnectTimeout(20000);
-                            conn.setReadTimeout(45000);
-                            conn.setInstanceFollowRedirects(false);
-                            conn.setRequestMethod("GET");
-                            conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) FriendsSomityUpdater/1.8");
-                            if (!cookies.isEmpty()) conn.setRequestProperty("Cookie", cookies);
-                            code = conn.getResponseCode();
-                            cookies = mergeCookies(cookies, conn);
-                            if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
-                                String loc = conn.getHeaderField("Location");
-                                conn.disconnect();
-                                if (loc == null || loc.isEmpty()) throw new Exception("রিডাইরেক্ট লিংক খালি");
-                                if (loc.startsWith("/")) {
-                                    URL baseU = new URL(curUrl);
-                                    loc = baseU.getProtocol() + "://" + baseU.getHost() + loc;
-                                }
-                                curUrl = loc;
-                                continue;
-                            }
-                            break;
-                        }
-                        if (code != 200 || conn == null) {
-                            throw new Exception("সার্ভার রেসপন্স কোড: " + code);
-                        }
-                        String cType = conn.getContentType();
-                        if (!triedHtmlBypass && cType != null && cType.toLowerCase().contains("text/html")) {
-                            triedHtmlBypass = true;
-                            ByteArrayOutputStream htmlBuf = new ByteArrayOutputStream();
-                            try (InputStream his = conn.getInputStream()) {
-                                byte[] hb = new byte[8192];
-                                int hn;
-                                while ((hn = his.read(hb)) != -1 && htmlBuf.size() < 262144) {
-                                    htmlBuf.write(hb, 0, hn);
-                                }
-                            }
-                            conn.disconnect();
-                            String htmlStr = new String(htmlBuf.toByteArray(), StandardCharsets.UTF_8);
-                            String confirmedUrl = parseDriveConfirmUrl(htmlStr, curUrl);
-                            if (confirmedUrl == null || confirmedUrl.isEmpty()) {
-                                throw new Exception("ড্রাইভ কনফার্মেশন লিংক পাওয়া যায়নি");
-                            }
-                            emitApkProgress(4, "downloading", 0, 0);
-                            curUrl = confirmedUrl;
-                            continue;
-                        }
-                        break;
-                    }
-
-                    long totalBytes = conn.getContentLengthLong();
-                    String safeVer = (versionName == null ? "latest" : versionName).replaceAll("[^a-zA-Z0-9._-]", "_");
-                    File outFile = new File(updDir, "Friends_Somity_" + safeVer + ".apk");
-
-                    long downloaded = 0;
-                    int lastPct = 2;
-                    byte[] header = new byte[2];
-                    int headerRead = 0;
-
-                    try (InputStream is = conn.getInputStream(); FileOutputStream fos = new FileOutputStream(outFile)) {
-                        byte[] buf = new byte[16384];
-                        int n;
-                        while ((n = is.read(buf)) != -1) {
-                            if (headerRead < 2) {
-                                for (int k = 0; k < n && headerRead < 2; k++) {
-                                    header[headerRead++] = buf[k];
-                                }
-                            }
-                            fos.write(buf, 0, n);
-                            downloaded += n;
-                            int pct = totalBytes > 0
-                                    ? Math.min(99, Math.max(3, (int) ((downloaded * 100L) / totalBytes)))
-                                    : Math.min(95, 5 + (int) (downloaded / 65536));
-                            if (pct > lastPct) {
-                                lastPct = pct;
-                                emitApkProgress(pct, "downloading", downloaded / 1024, Math.max(0, totalBytes / 1024));
-                            }
-                        }
-                    }
-
-                    // Validate genuine APK (ZIP magic bytes PK + minimum 200KB size)
-                    if (headerRead < 2 || header[0] != 0x50 || header[1] != 0x4B || outFile.length() < 200000) {
-                        try { outFile.delete(); } catch (Exception ignored) {}
-                        throw new Exception("ডাউনলোডকৃত ফাইলটি বৈধ APK নয়");
-                    }
-
-                    emitApkProgress(100, "ready", outFile.length() / 1024, outFile.length() / 1024);
-                    launchApkInstaller(outFile);
-                } catch (Exception e) {
-                    emitApkProgress(0, "error:" + (e.getMessage() == null ? "ডাউনলোড ব্যর্থ" : e.getMessage()), 0, 0);
-                } finally {
-                    if (conn != null) conn.disconnect();
-                    apkDownloading = false;
-                }
-            }).start();
+            if (apkUpdateManager != null) apkUpdateManager.downloadAndInstall(rawUrl, versionName);
         }
 
         @JavascriptInterface
@@ -740,6 +522,70 @@ public class MainActivity extends AppCompatActivity {
         @JavascriptInterface
         public boolean isVoiceNotifEnabled() {
             return VoiceNotifier.isEnabled(MainActivity.this);
+        }
+
+        @JavascriptInterface
+        public void savePingKey(String pingKey) {
+            getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+                    .putString("ping_key", pingKey == null ? "" : pingKey.trim())
+                    .apply();
+        }
+
+        @JavascriptInterface
+        public boolean canUseBiometric() {
+            try {
+                int authenticators = BiometricManager.Authenticators.BIOMETRIC_WEAK | BiometricManager.Authenticators.DEVICE_CREDENTIAL;
+                return BiometricManager.from(MainActivity.this).canAuthenticate(authenticators) == BiometricManager.BIOMETRIC_SUCCESS;
+            } catch (Exception e) {
+                return false;
+            }
+        }
+
+        @JavascriptInterface
+        public void authenticateBiometric(String title, String subtitle) {
+            runOnUiThread(() -> {
+                try {
+                    Executor executor = ContextCompat.getMainExecutor(MainActivity.this);
+                    BiometricPrompt prompt = new BiometricPrompt(MainActivity.this, executor, new BiometricPrompt.AuthenticationCallback() {
+                        @Override
+                        public void onAuthenticationSucceeded(@NonNull BiometricPrompt.AuthenticationResult result) {
+                            emitBiometricResult(true, "ok");
+                        }
+
+                        @Override
+                        public void onAuthenticationError(int errorCode, @NonNull CharSequence errString) {
+                            emitBiometricResult(false, String.valueOf(errString));
+                        }
+
+                        @Override
+                        public void onAuthenticationFailed() {
+                            // User can retry within the system dialog
+                        }
+                    });
+                    BiometricPrompt.PromptInfo info = new BiometricPrompt.PromptInfo.Builder()
+                            .setTitle(title != null && !title.trim().isEmpty() ? title.trim() : "ফ্রেন্ডস সমবায় সমিতি আনলক")
+                            .setSubtitle(subtitle != null && !subtitle.trim().isEmpty() ? subtitle.trim() : "আপনার ডিভাইসের ফিঙ্গারপ্রিন্ট বা স্ক্রিন লক ব্যবহার করুন")
+                            .setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_WEAK | BiometricManager.Authenticators.DEVICE_CREDENTIAL)
+                            .build();
+                    prompt.authenticate(info);
+                } catch (Exception e) {
+                    emitBiometricResult(false, e.getMessage() == null ? "বায়োমেট্রিক চালু করা যায়নি" : e.getMessage());
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void testVoiceNotification() {
+            VoiceNotifier.speakTest(MainActivity.this, "ফ্রেন্ডস সমবায় সমিতি বাংলা ভয়েস নোটিফিকেশন সঠিকভাবে কাজ করছে।");
+        }
+
+        @JavascriptInterface
+        public boolean isBatteryOptIgnored() {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
+                return pm != null && pm.isIgnoringBatteryOptimizations(getPackageName());
+            }
+            return true;
         }
 
         @JavascriptInterface
