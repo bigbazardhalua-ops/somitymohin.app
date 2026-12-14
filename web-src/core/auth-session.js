@@ -35,6 +35,12 @@
       if (prefs.onboarding_seen_v1 !== undefined && FS.Store) {
         FS.Store.setGlobal('onboarding_seen_v1', !!prefs.onboarding_seen_v1);
       }
+      if (Array.isArray(prefs.chat_hidden_ids) && FS.Store) {
+        FS.Store.setGlobal('chat_hidden_ids', prefs.chat_hidden_ids.slice(-200));
+      }
+      if (prefs.chat_cleared_map && typeof prefs.chat_cleared_map === 'object' && FS.Store) {
+        FS.Store.setGlobal('chat_cleared_map', prefs.chat_cleared_map);
+      }
       if (FS.App && typeof FS.App.updateHeader === 'function') FS.App.updateHeader();
     },
 

@@ -7,6 +7,7 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import androidx.annotation.NonNull;
 import androidx.core.app.NotificationCompat;
+import androidx.core.app.Person;
 import androidx.work.Worker;
 import androidx.work.WorkerParameters;
 import org.json.JSONArray;
@@ -88,7 +89,8 @@ public class BootSyncWorker extends Worker {
                         if (!targetUid.isEmpty() && !targetUid.equals(myUserId)) continue;
                         if (lastSeen > 0) {
                             newAlerts++;
-                            showChatNotification(somityId, ev.optString("title", "ফ্রেন্ডস সমবায় সমিতি"), ev.optString("label", "নতুন বার্তা বা নোটিশ এসেছে"));
+                            String chType = ev.optString("ch_type", "chat");
+                            showChatNotification(somityId, ev.optString("title", "ফ্রেন্ডস সমবায় সমিতি"), ev.optString("label", "নতুন বার্তা বা নোটিশ এসেছে"), chType, byUid);
                         }
                     }
                 }
@@ -219,13 +221,17 @@ public class BootSyncWorker extends Worker {
         return null;
     }
 
-    private void showChatNotification(String somityId, String sender, String msg) {
+    private void showChatNotification(String somityId, String sender, String msg, String chType, String byUid) {
         Context ctx = getApplicationContext();
         int notifId = Math.abs(somityId.hashCode());
 
         Intent openIntent = new Intent(ctx, MainActivity.class);
         openIntent.putExtra("somity_id", somityId);
         openIntent.putExtra("tab", "chat");
+        openIntent.putExtra("channel", chType == null ? "chat" : chType);
+        if ("dm".equals(chType) && byUid != null && !byUid.isEmpty()) {
+            openIntent.putExtra("peer_uid", byUid);
+        }
         openIntent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
         PendingIntent pi = PendingIntent.getActivity(ctx, notifId, openIntent,
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
@@ -236,12 +242,20 @@ public class BootSyncWorker extends Worker {
         PendingIntent rpi = PendingIntent.getActivity(ctx, notifId + 17, replyIntent,
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
 
+        Person me = new Person.Builder().setName("আপনি").build();
+        Person from = new Person.Builder().setName(sender == null || sender.isEmpty() ? "ফ্রেন্ডস সমবায় সমিতি" : sender).build();
+        NotificationCompat.MessagingStyle style = new NotificationCompat.MessagingStyle(me)
+                .setConversationTitle("dm".equals(chType) ? "ব্যক্তিগত মেসেজ" : ("admin_room".equals(chType) ? "কমিটি রুম" : "সমিতি চ্যাট"))
+                .setGroupConversation(!"dm".equals(chType))
+                .addMessage(msg, System.currentTimeMillis(), from);
+
         NotificationCompat.Builder b = new NotificationCompat.Builder(ctx, SomityApplication.CH_CHAT)
                 .setSmallIcon(R.drawable.ic_stat_somity)
                 .setContentTitle(sender)
                 .setContentText(msg)
-                .setStyle(new NotificationCompat.BigTextStyle().bigText(msg))
+                .setStyle(style)
                 .setAutoCancel(true)
+                .setOnlyAlertOnce(false)
                 .setContentIntent(pi)
                 .addAction(0, "দ্রুত উত্তর", rpi)
                 .setPriority(NotificationCompat.PRIORITY_HIGH);

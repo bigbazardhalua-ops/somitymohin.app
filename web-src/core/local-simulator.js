@@ -297,7 +297,7 @@
     if (action === 'user_prefs_save') {
       var patchP = (body && body.prefs && typeof body.prefs === 'object') ? body.prefs : {};
       if (!curUser.prefs || typeof curUser.prefs !== 'object') curUser.prefs = {};
-      ['theme', 'ui_mode', 'ws_view', 'voice_notif_enabled', 'chat_sound', 'onboarding_seen_v1'].forEach(function(k) {
+      ['theme', 'ui_mode', 'ws_view', 'voice_notif_enabled', 'chat_sound', 'onboarding_seen_v1', 'chat_hidden_ids', 'chat_cleared_map'].forEach(function(k) {
         if (patchP[k] !== undefined) curUser.prefs[k] = patchP[k];
       });
       saveLocalDB(db);
@@ -387,7 +387,13 @@
         pending_phone_changes: db.phone_change_requests.filter(function(p) { return p.status === 'pending'; }).length
         },
         app_config: db.app_config,
-        somities: sList,
+        somities: sList.slice(Math.max(0, Number((body && body.branch_offset) || 0)), Math.max(0, Number((body && body.branch_offset) || 0)) + Math.max(10, Math.min(100, Number((body && body.branch_limit) || 50)))),
+        somities_paging: {
+          offset: Math.max(0, Number((body && body.branch_offset) || 0)),
+          limit: Math.max(10, Math.min(100, Number((body && body.branch_limit) || 50))),
+          total: sList.length,
+          has_more: (Math.max(0, Number((body && body.branch_offset) || 0)) + Math.max(10, Math.min(100, Number((body && body.branch_limit) || 50)))) < sList.length
+        },
         handover_requests: db.handovers.slice().reverse(),
         restore_requests: db.restore_requests.slice().reverse(),
         quota_requests: db.quota_requests.slice().reverse(),
@@ -1093,6 +1099,19 @@
       return { ok: true, req_id: pr.req_id, status: 'pending', message: 'পেমেন্ট রিকোয়েস্ট পাঠানো হয়েছে। অ্যাডমিন অ্যাপ্রুভ করলেই আপনার হিসাবে যুক্ত হবে ✓' };
     }
 
+    if (action === 'pay_req_cancel') {
+      var prC = (sObj.payment_requests || []).find(function(x) { return x.req_id === body.req_id; });
+      if (!prC) return { ok: false, error: 'পেমেন্ট রিকোয়েস্ট পাওয়া যায়নি' };
+      if (prC.user_id !== uid) return { ok: false, error: 'আপনি শুধু নিজের পাঠানো রিকোয়েস্ট বাতিল করতে পারবেন' };
+      if (prC.status !== 'pending') return { ok: false, error: 'শুধু পেন্ডিং রিকোয়েস্ট বাতিল করা যায়' };
+      prC.status = 'cancelled';
+      prC.admin_note = 'সদস্য নিজে বাতিল করেছেন';
+      prC.updated_at = now;
+      pushLocalAudit(sObj, curUser, 'PAY_REQ_CANCEL', prC.req_id, { amount: prC.amount });
+      saveLocalDB(db);
+      return { ok: true, status: 'cancelled', message: 'আপনার পেমেন্ট রিকোয়েস্ট বাতিল করা হয়েছে ✓' };
+    }
+
     if (action === 'pay_req_review') {
       if (!resolveLocalPerms(myMem).can_collect) return { ok: false, error: 'পেমেন্ট অনুমোদনের অনুমতি নেই' };
       var prItem = (sObj.payment_requests || []).find(function(x) { return x.req_id === body.req_id; });
@@ -1396,6 +1415,19 @@
       pushLocalAdminPing(db, 'som_' + targetSomityId, gr.lreq_id + '_G', 'loan_req', gr.user_id, targetSomityId, sObj.settings.name);
       saveLocalDB(db);
       return { ok: true, status: 'pending', message: 'জামিনদার সম্মতি দেওয়া হয়েছে ✓' };
+    }
+
+    if (action === 'loan_req_cancel') {
+      var lrC = (sObj.loan_requests || []).find(function(x) { return x.lreq_id === body.lreq_id; });
+      if (!lrC) return { ok: false, error: 'ঋণ আবেদন পাওয়া যায়নি' };
+      if (lrC.user_id !== uid) return { ok: false, error: 'আপনি শুধু নিজের ঋণের আবেদন বাতিল করতে পারবেন' };
+      if (lrC.status !== 'pending' && lrC.status !== 'awaiting_guarantor') return { ok: false, error: 'শুধু পেন্ডিং ঋণ আবেদন বাতিল করা যায়' };
+      lrC.status = 'cancelled';
+      lrC.admin_note = 'সদস্য নিজে বাতিল করেছেন';
+      lrC.updated_at = now;
+      pushLocalAudit(sObj, curUser, 'LOAN_REQ_CANCEL', lrC.lreq_id, { amount: lrC.amount });
+      saveLocalDB(db);
+      return { ok: true, status: 'cancelled', message: 'আপনার ঋণের আবেদন বাতিল করা হয়েছে ✓' };
     }
 
     if (action === 'loan_req_review') {
@@ -1959,6 +1991,38 @@
           if (pm) {
             pm.is_pinned = p.is_pinned ? 'yes' : 'no';
             pm.updated_at = now;
+          }
+          applied.push(uuid);
+        } else if (kind === 'chat_unsend') {
+          var um = (sObj.chat || []).find(function(x) { return x.msg_id === p.msg_id; });
+          if (um) {
+            var isDmU = String(um.channel || '').indexOf('dm::') === 0 || String(um.channel || '').indexOf('dm_') === 0;
+            if (um.sender_id === uid || (!isDmU && isAdmin)) {
+              var uMetaL = FS.safeJson(um.meta_json, {});
+              delete uMetaL.media_type; delete uMetaL.media_url;
+              uMetaL.deleted_for_all = true;
+              uMetaL.deleted_by = curUser.name;
+              uMetaL.deleted_at = now;
+              um.text = '';
+              um.poll_json = '';
+              um.is_pinned = 'no';
+              um.meta_json = JSON.stringify(uMetaL);
+              um.updated_at = now;
+            }
+          }
+          applied.push(uuid);
+        } else if (kind === 'chat_edit') {
+          var em = (sObj.chat || []).find(function(x) { return x.msg_id === p.msg_id; });
+          if (em && em.sender_id === uid) {
+            var eMetaL = FS.safeJson(em.meta_json, {});
+            var nxtTxt = String(p.text || '').trim().slice(0, 2400);
+            if (!eMetaL.deleted_for_all && nxtTxt && (now - Number(em.created_at || 0)) <= 900000) {
+              eMetaL.edited_at = now;
+              if (p.encrypted !== undefined) eMetaL.encrypted = !!p.encrypted;
+              em.text = nxtTxt;
+              em.meta_json = JSON.stringify(eMetaL);
+              em.updated_at = now;
+            }
           }
           applied.push(uuid);
         } else if (kind === 'poll_vote') {

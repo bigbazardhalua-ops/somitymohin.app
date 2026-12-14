@@ -71,15 +71,19 @@ function clearAdminOverviewCache_() {
   try { CacheService.getScriptCache().remove('fs_sa_overview_v1'); } catch (e) {}
 }
 
-function handleAppAdminOverview_(user) {
+function handleAppAdminOverview_(user, body) {
   var gate = requireAppAdmin_(user);
   if (!gate.ok) return gate;
 
+  var bOffset = Math.max(0, Number((body && body.branch_offset) || 0));
+  var bLimit = Math.max(10, Math.min(100, Number((body && body.branch_limit) || 50)));
   var cache = CacheService.getScriptCache();
-  try {
-    var hit = cache.get('fs_sa_overview_v1');
-    if (hit) return JSON.parse(hit);
-  } catch (e) {}
+  if (bOffset === 0 && bLimit === 50) {
+    try {
+      var hit = cache.get('fs_sa_overview_v1');
+      if (hit) return JSON.parse(hit);
+    } catch (e) {}
+  }
 
   var master = getMasterSS_();
   var uRows = master.getSheetByName('Users').getDataRange().getValues();
@@ -144,17 +148,25 @@ function handleAppAdminOverview_(user) {
       crash_logs_count: crashLogs.length
     },
     app_config: ensureGlobalAppConfig_(master),
-    somities: somities,
+    somities: somities.slice(bOffset, bOffset + bLimit),
+    somities_paging: {
+      offset: bOffset,
+      limit: bLimit,
+      total: somities.length,
+      has_more: (bOffset + bLimit) < somities.length
+    },
     handover_requests: handovers,
     restore_requests: restores,
     quota_requests: quotas,
     phone_change_requests: phoneReqs,
     crash_logs: crashLogs
   };
-  try {
-    var jsonStr = JSON.stringify(payload);
-    if (jsonStr.length < 95000) cache.put('fs_sa_overview_v1', jsonStr, 30);
-  } catch (e) {}
+  if (bOffset === 0 && bLimit === 50) {
+    try {
+      var jsonStr = JSON.stringify(payload);
+      if (jsonStr.length < 95000) cache.put('fs_sa_overview_v1', jsonStr, 30);
+    } catch (e) {}
+  }
   return payload;
 }
 

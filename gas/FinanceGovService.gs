@@ -926,3 +926,33 @@ function handleLoanReqReview_(user, body) {
   lrSh.getRange(rObj.rowIndex, 12, 1, 6).setValues([['approved', adminNote || 'অনুমোদিত ও বিতরণকৃত', user.name, String(disbRes.loan_id || ''), r[15], now]]);
   return { ok: true, status: 'approved', loan_id: disbRes.loan_id, message: String(r[3]) + '-এর ঋণ অনুমোদন ও বিতরণ সম্পন্ন ✓' };
 }
+
+function handleLoanReqCancel_(user, body) {
+  var somityId = String(body.somity_id || '');
+  var lreqId = String(body.lreq_id || '').trim();
+  if (!somityId || !lreqId) return { ok: false, error: 'ঋণ আবেদন আইডি দেওয়া হয়নি' };
+  var perm = requireRole_(user.user_id, somityId, null);
+  if (!perm.ok) return perm;
+
+  var ctx = openSomityById_(somityId);
+  if (!ctx) return { ok: false, error: 'সমিতি পাওয়া যায়নি' };
+  ensureFinanceGovTabs_(ctx.ss);
+
+  var lrSh = ctx.ss.getSheetByName('Loan_Requests');
+  var rObj = findRowByCol_(lrSh, 0, lreqId);
+  if (!rObj) return { ok: false, error: 'ঋণ আবেদন পাওয়া যায়নি' };
+
+  var r = rObj.values;
+  if (String(r[2]) !== user.user_id) {
+    return { ok: false, error: 'আপনি শুধু নিজের ঋণের আবেদন বাতিল করতে পারবেন' };
+  }
+  var curSt = String(r[11] || '');
+  if (curSt !== 'pending' && curSt !== 'awaiting_guarantor') {
+    return { ok: false, error: 'শুধু পেন্ডিং ঋণ আবেদন বাতিল করা যায় (' + curSt + ')' };
+  }
+
+  var now = Date.now();
+  lrSh.getRange(rObj.rowIndex, 12, 1, 6).setValues([['cancelled', 'সদস্য নিজে বাতিল করেছেন', user.name, '', r[15], now]]);
+  appendAudit_(ctx.ss, user, 'LOAN_REQ_CANCEL', lreqId, { amount: r[4] });
+  return { ok: true, status: 'cancelled', message: 'আপনার ঋণের আবেদন বাতিল করা হয়েছে ✓' };
+}

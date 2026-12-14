@@ -1012,7 +1012,118 @@ async function run() {
   const codeV212 = fs.readFileSync('gas/Code.gs', 'utf8');
   assert(codeV212.includes('function keepWarm_') && codeV212.includes('function setupKeepWarmTrigger'), 'GAS includes keepWarm_ & setupKeepWarmTrigger to eliminate cold starts');
 
-  console.log(`✅ ALL ${passed}/${passed} v2.1.2 TESTS PASSED (Modular File Splits + esbuild Minify + <script defer> + WebView LOAD_DEFAULT + GAS Keep-Warm).`);
+  // === SECTION 27: v2.1.3 Self-Cancel Pending Pay/Loan Requests, Offline Queue Viewer, Launcher Badges & Admin Overview Pagination ===
+  // 27.1 Member B submits & self-cancels a pending Payment Request and a pending Loan Request (and cannot cancel someone else's!)
+  await FS.Auth.logout(true);
+  await FS.Auth.login('01711000002', '5678'); // Member B
+  const prForCancel = await FS.Api.call('pay_req_submit', { somity_id: sidA, amount: 777, method: 'bkash', trx_id: 'WRONG_TRX_1' });
+  assert(prForCancel.ok && prForCancel.status === 'pending', 'Member B submitted pending pay_req for self-cancel test');
+  const prCancelOk = await FS.Api.call('pay_req_cancel', { somity_id: sidA, req_id: prForCancel.req_id });
+  assert(prCancelOk.ok && prCancelOk.status === 'cancelled', 'Member B self-cancelled own pending pay_req');
+  const prCancelTwice = await FS.Api.call('pay_req_cancel', { somity_id: sidA, req_id: prForCancel.req_id });
+  assert(!prCancelTwice.ok, 'Cannot cancel an already-cancelled pay_req');
+
+  const lrForCancel = await FS.Api.call('loan_req_submit', { somity_id: sidA, amount: 3000, emi_count: 3, purpose: 'ভুল অঙ্ক টেস্ট' });
+  assert(lrForCancel.ok && lrForCancel.status === 'pending', 'Member B submitted pending loan_req for self-cancel test');
+  const lrCancelOk = await FS.Api.call('loan_req_cancel', { somity_id: sidA, lreq_id: lrForCancel.lreq_id });
+  assert(lrCancelOk.ok && lrCancelOk.status === 'cancelled', 'Member B self-cancelled own pending loan_req');
+
+  // 27.2 Admin Overview server-side pagination metadata
+  await FS.Auth.logout(true);
+  await FS.Auth.login('01820906716', '9999'); // Super Admin
+  const ovPaged = await FS.Api.call('admin_overview', { branch_offset: 0, branch_limit: 50 });
+  assert(ovPaged.ok && ovPaged.somities_paging && ovPaged.somities_paging.total >= 2 && ovPaged.somities_paging.offset === 0, 'admin_overview returns server-side somities_paging metadata');
+
+  // 27.3 Static Verification of v2.1.3 UI (Self-Cancel buttons, Sync Queue Modal, Launcher Unread/Request Badges, Branches Load More)
+  const spV213 = fs.readFileSync('web-src/modules/smart-pay/index.js', 'utf8');
+  assert(spV213.includes('data-sp-cancel') && spV213.includes('pay_req_cancel'), 'SmartPay includes 1-tap cancel for pending payment requests');
+  const lgLnV213 = fs.readFileSync('web-src/modules/ledger/loans.js', 'utf8');
+  assert(lgLnV213.includes('data-mlr-cancel') && lgLnV213.includes('loan_req_cancel'), 'Member Own Loans includes 1-tap cancel for pending loan requests');
+  const rtV213 = fs.readFileSync('web-src/entries/runtime.entry.js', 'utf8');
+  assert(rtV213.includes('openSyncQueueModal') && rtV213.includes('btn-sq-retry') && rtV213.includes('data-sq-del'), 'Runtime includes Offline Sync Queue viewer with Retry & Delete controls');
+  const lnV213 = fs.readFileSync('web-src/modules/launcher/index.js', 'utf8');
+  assert(lnV213.includes('FS.Chat.getUnreadCount') && lnV213.includes('adminReqsCnt'), 'Launcher somity cards display unread chat, pending queue & admin request badges');
+  const aaV213 = fs.readFileSync('web-src/modules/app-admin/index.js', 'utf8');
+  assert(aaV213.includes('btn-sa-br-more') && aaV213.includes('branch_offset'), 'App Control Center supports server-side branch pagination');
+
+  // === SECTION 28: v2.1.4 Messenger-Style Chat (MessagingStyle, Status Bar Auto-Clear, Direct Deep-Link, Multi-Select Delete for Me / Everyone, Cloud Clear Chat, 15m Edit, Self-DM Guard & 3-File Split) ===
+  // 28.1 Self-DM client guard + Message Edit (within 15m) + Unsend (Delete for Everyone) + Permission enforcement!
+  await FS.Auth.logout(true);
+  await FS.Auth.login('01711000001', '1234'); // Owner A
+  const pullC28 = await FS.Api.call('sync_pull', { somity_id: sidA, since_ts: 0 });
+  const myUid28 = FS.Auth.getSession().user.user_id;
+  assert(FS.Chat.openDmWith(pullC28, myUid28) === false, 'Client openDmWith strictly blocks self-DM');
+
+  const sendEditTarget = await FS.Api.call('sync_push', {
+    somity_id: sidA,
+    ops: [{ client_uuid: 'OP_MSG_EDIT_214', kind: 'chat_send', payload: { channel: 'general', text: 'আসল বার্তা' } }]
+  });
+  assert(sendEditTarget.ok, 'Sent test message for edit/unsend');
+  const pullAfterSend = await FS.Api.call('sync_pull', { somity_id: sidA, since_ts: 0 });
+  const targetMsg = pullAfterSend.chat.find(m => m.client_uuid === 'OP_MSG_EDIT_214');
+  assert(!!targetMsg, 'Found test message in chat');
+
+  // Edit own message within 15 min -> succeeds with edited_at!
+  await FS.Api.call('sync_push', {
+    somity_id: sidA,
+    ops: [{ client_uuid: 'OP_EDIT_OK_214', kind: 'chat_edit', payload: { msg_id: targetMsg.msg_id, text: 'সংশোধিত বার্তা' } }]
+  });
+  const pullAfterEdit = await FS.Api.call('sync_pull', { somity_id: sidA, since_ts: 0 });
+  const editedMsg = pullAfterEdit.chat.find(m => m.msg_id === targetMsg.msg_id);
+  const editedMeta = FS.safeJson(editedMsg.meta_json, {});
+  assert(editedMsg.text === 'সংশোধিত বার্তা' && !!editedMeta.edited_at, 'chat_edit updates own message within 15m and marks edited_at');
+
+  // Member B tries to edit or unsend Owner A's group message -> MUST be ignored!
+  await FS.Auth.logout(true);
+  await FS.Auth.login('01711000002', '5678'); // Member B
+  await FS.Api.call('sync_push', {
+    somity_id: sidA,
+    ops: [
+      { client_uuid: 'OP_BAD_EDIT_214', kind: 'chat_edit', payload: { msg_id: targetMsg.msg_id, text: 'হ্যাকড টেক্সট' } },
+      { client_uuid: 'OP_BAD_UNSEND_214', kind: 'chat_unsend', payload: { msg_id: targetMsg.msg_id } }
+    ]
+  });
+  const pullAfterBad = await FS.Api.call('sync_pull', { somity_id: sidA, since_ts: 0 });
+  const intactMsg = pullAfterBad.chat.find(m => m.msg_id === targetMsg.msg_id);
+  assert(intactMsg.text === 'সংশোধিত বার্তা' && !FS.safeJson(intactMsg.meta_json, {}).deleted_for_all, 'Non-sender regular member cannot edit or unsend another user message');
+
+  // Owner A unsends own message (Delete for Everyone) -> soft-deleted cleanly!
+  await FS.Auth.logout(true);
+  await FS.Auth.login('01711000001', '1234');
+  await FS.Api.call('sync_push', {
+    somity_id: sidA,
+    ops: [{ client_uuid: 'OP_UNSEND_OK_214', kind: 'chat_unsend', payload: { msg_id: targetMsg.msg_id } }]
+  });
+  const pullAfterUnsend = await FS.Api.call('sync_pull', { somity_id: sidA, since_ts: 0 });
+  const unsentMsg = pullAfterUnsend.chat.find(m => m.msg_id === targetMsg.msg_id);
+  assert(unsentMsg.text === '' && FS.safeJson(unsentMsg.meta_json, {}).deleted_for_all === true, 'chat_unsend soft-deletes message for everyone');
+
+  // 28.2 Cloud-Synced Delete for Me Only (chat_hidden_ids) & Clear Chat (chat_cleared_map) persist across Logout / Clear Data!
+  const clearTsNow = Date.now();
+  const saveChatPrefs = await FS.Api.call('user_prefs_save', {
+    prefs: { chat_hidden_ids: ['MSG_HIDE_1', 'MSG_HIDE_2'], chat_cleared_map: { [`${sidA}::general`]: clearTsNow } }
+  });
+  assert(saveChatPrefs.ok && saveChatPrefs.user_prefs.chat_hidden_ids.includes('MSG_HIDE_1'), 'Cloud user_prefs_save stores chat_hidden_ids & chat_cleared_map');
+  FS.Store.setGlobal('chat_hidden_ids', []);
+  FS.Store.setGlobal('chat_cleared_map', {});
+  await FS.Auth.logout(true);
+  const relogChatPrefs = await FS.Auth.login('01711000001', '1234');
+  assert(relogChatPrefs.ok && FS._ChatActions.getHiddenSet()['MSG_HIDE_1'] === true, 'Delete-for-Me hidden IDs automatically restored from cloud after Clear Data / Logout');
+  assert(FS._ChatActions.getClearedTs(relogChatPrefs.user.user_id, sidA, 'general') === clearTsNow, 'Cloud Clear Chat timestamp automatically restored after Clear Data / Logout');
+  await FS.Api.call('user_prefs_save', { prefs: { chat_hidden_ids: [], chat_cleared_map: {} } });
+
+  // 28.3 Static Verification of 3-File Modular Chat, MessagingStyle, clearChatNotification & Deep-Link
+  assert(fs.existsSync('web-src/modules/chat/actions.js') && fs.existsSync('web-src/modules/chat/inbox.js'), 'Modular chat/actions.js & chat/inbox.js exist');
+  assert(typeof FS._ChatActions.hideMessagesForMe === 'function' && typeof FS._ChatInbox.renderDmDirectory === 'function' && typeof FS.Chat.prepareDeepLinkTarget === 'function', 'All 3 chat modules wired cleanly');
+  const bswV214 = fs.readFileSync(`${javaDir}/BootSyncWorker.java`, 'utf8');
+  assert(bswV214.includes('NotificationCompat.MessagingStyle') && bswV214.includes('peer_uid') && bswV214.includes('androidx.core.app.Person'), 'BootSyncWorker uses MessagingStyle & passes channel/peer_uid deep-link extras');
+  assert(mainJava.includes('clearChatNotification') && mainJava.includes('NotificationManager') && mainJava.includes('peer_uid'), 'MainActivity exposes clearChatNotification & passes channel/peer_uid to JS');
+  const chIdxV214 = fs.readFileSync('web-src/modules/chat/index.js', 'utf8');
+  assert(chIdxV214.includes('FriendsBridge.clearChatNotification') && chIdxV214.includes('chat-date-sep') && chIdxV214.includes('data-lb-msg'), 'Chat auto-clears status bar on view, renders date separators & supports image lightbox');
+  const chActV214 = fs.readFileSync('web-src/modules/chat/actions.js', 'utf8');
+  assert(chActV214.includes('btn-cs-del-me') && chActV214.includes('btn-cs-unsend') && chActV214.includes('btn-cs-edit') && chActV214.includes('openImageLightbox'), 'Chat actions provide multi-select bar with Delete for Me, Delete for Everyone, 15m Edit & Lightbox');
+
+  console.log(`✅ ALL ${passed}/${passed} v2.1.4 TESTS PASSED (Messenger-Style Chat + MessagingStyle + Status Bar Auto-Clear + Direct DM Deep-Link + Multi-Select Delete/Edit + Cloud Clear Chat + 3-File Split).`);
 }
 
 run().catch(err => {

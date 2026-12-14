@@ -1,8 +1,8 @@
 {
   "project": "Friends Somity (ফ্রেন্ডস সমবায় সমিতি)",
   "application_id": "com.somitymohin.app",
-  "version_name": "2.1.2",
-  "version_code": 25,
+  "version_name": "2.1.4",
+  "version_code": 27,
   "architecture": {
     "frontend": "Android WebViewAssetLoader (https://appassets.androidplatform.net/assets/index.html) + IndexedDB TenantStore + Hybrid Smart Auto-Routing + Admin/Member View Toggle + Smart Back Dispatcher + Neo-Glass UI",
     "backend": "Google Apps Script (GAS) Multi-Tenant Sharded Google Sheets + Member Privacy-Transparency Filter + Quota/Restore/Handover Approvals + Drive Backups",
@@ -12,16 +12,16 @@
   },
   "counts": {
     "gas_files": 11,
-    "gas_functions": 166,
+    "gas_functions": 168,
     "web_core_files": 10,
-    "web_modules": 17,
+    "web_modules": 19,
     "web_styles": 11,
     "java_classes": 10,
-    "api_actions": 73,
-    "sync_ops": 10,
+    "api_actions": 75,
+    "sync_ops": 12,
     "sheet_tabs": 26,
-    "bridge_methods": 22,
-    "prod_bundle_bytes": 589239
+    "bridge_methods": 23,
+    "prod_bundle_bytes": 619332
   },
   "api_actions": [
     "admin_crash_logs_clear",
@@ -61,6 +61,7 @@
     "ledger_edit_safe",
     "loan_advanced_create",
     "loan_advanced_repay",
+    "loan_req_cancel",
     "loan_req_guarantor",
     "loan_req_review",
     "loan_req_submit",
@@ -77,6 +78,7 @@
     "member_update",
     "pay_channel_delete",
     "pay_channel_save",
+    "pay_req_cancel",
     "pay_req_review",
     "pay_req_submit",
     "phone_change_request",
@@ -99,9 +101,11 @@
     "user_prefs_save"
   ],
   "sync_ops": [
+    "chat_edit",
     "chat_pin",
     "chat_react",
     "chat_send",
+    "chat_unsend",
     "dividend_distribute",
     "ledger_add",
     "ledger_void",
@@ -141,6 +145,7 @@
   "bridge_methods": [
     "authenticateBiometric",
     "canUseBiometric",
+    "clearChatNotification",
     "downloadAndInstallApk",
     "exitApp",
     "isBatteryOptIgnored",
@@ -171,17 +176,17 @@
       },
       {
         "file": "gas/Code.gs",
-        "lines": 1088,
+        "lines": 1104,
         "functions": 48
       },
       {
         "file": "gas/FinanceGovService.gs",
-        "lines": 929,
-        "functions": 19
+        "lines": 959,
+        "functions": 20
       },
       {
         "file": "gas/LedgerChatService.gs",
-        "lines": 515,
+        "lines": 560,
         "functions": 5
       },
       {
@@ -191,8 +196,8 @@
       },
       {
         "file": "gas/PaymentRequestService.gs",
-        "lines": 335,
-        "functions": 10
+        "lines": 364,
+        "functions": 11
       },
       {
         "file": "gas/ProToolsService.gs",
@@ -206,7 +211,7 @@
       },
       {
         "file": "gas/SuperAdminService.gs",
-        "lines": 529,
+        "lines": 541,
         "functions": 14
       },
       {
@@ -236,6 +241,8 @@
       "web-src/modules/admin-hub/index.js",
       "web-src/modules/app-admin/index.js",
       "web-src/modules/bank-invest/index.js",
+      "web-src/modules/chat/actions.js",
+      "web-src/modules/chat/inbox.js",
       "web-src/modules/chat/index.js",
       "web-src/modules/governance/index.js",
       "web-src/modules/kyc-idcard/index.js",

@@ -1,6 +1,7 @@
 package com.somitymohin.app;
 
 import android.Manifest;
+import android.app.NotificationManager;
 import android.annotation.SuppressLint;
 import android.content.Context;
 import android.content.Intent;
@@ -311,8 +312,14 @@ public class MainActivity extends AppCompatActivity {
                         null));
             } else {
                 String jsTab = JSONObject.quote(tab == null ? "chat" : tab);
+                String ch = intent.getStringExtra("channel");
+                String peerUid = intent.getStringExtra("peer_uid");
+                intent.removeExtra("channel");
+                intent.removeExtra("peer_uid");
+                String jsCh = JSONObject.quote(ch == null ? "" : ch);
+                String jsPeer = JSONObject.quote(peerUid == null ? "" : peerUid);
                 webView.post(() -> webView.evaluateJavascript(
-                        "if(window.openFromAndroidNotification) window.openFromAndroidNotification(" + jsSid + "," + jsTab + ");",
+                        "if(window.openFromAndroidNotification) window.openFromAndroidNotification(" + jsSid + "," + jsTab + "," + jsCh + "," + jsPeer + ");",
                         null));
             }
         }
@@ -586,6 +593,18 @@ public class MainActivity extends AppCompatActivity {
                 return pm != null && pm.isIgnoringBatteryOptimizations(getPackageName());
             }
             return true;
+        }
+
+        @JavascriptInterface
+        public void clearChatNotification(String somityId) {
+            try {
+                NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+                if (nm != null && somityId != null && !somityId.trim().isEmpty()) {
+                    nm.cancel(Math.abs(somityId.trim().hashCode()));
+                }
+                getSharedPreferences(PREFS, MODE_PRIVATE).edit().putInt("w_unread", 0).apply();
+                SomityGlassWidgetProvider.triggerUpdate(MainActivity.this);
+            } catch (Exception ignored) {}
         }
 
         @JavascriptInterface

@@ -219,7 +219,28 @@
             '<button class="btn btn-sm btn-gold" data-sa-bk="' + FS.esc(s.somity_id) + '">ব্যাকআপ</button>' +
           '</div>' +
         '</div>';
-      }).join('');
+      }).join('') + (data.somities_paging && data.somities_paging.has_more
+        ? '<button id="btn-sa-br-more" class="btn btn-sm btn-blue" style="width:100%;margin-top:8px;">আরও সমিতি লোড করুন (' + FS.toBn(all.length) + ' / ' + FS.toBn(data.somities_paging.total) + ')</button>'
+        : '');
+
+      if (document.getElementById('btn-sa-br-more')) {
+        document.getElementById('btn-sa-br-more').onclick = async function() {
+          var mb = document.getElementById('btn-sa-br-more');
+          mb.disabled = true; mb.textContent = 'লোড হচ্ছে...';
+          var nextOff = all.length;
+          var moreRes = await FS.Api.call('admin_overview', { branch_offset: nextOff, branch_limit: 50 });
+          if (moreRes && moreRes.ok && Array.isArray(moreRes.somities)) {
+            var seen = {};
+            all.forEach(function(x) { seen[x.somity_id] = true; });
+            moreRes.somities.forEach(function(x) { if (!seen[x.somity_id]) all.push(x); });
+            data.somities = all;
+            data.somities_paging = moreRes.somities_paging || { offset: nextOff, limit: 50, total: all.length, has_more: false };
+            draw();
+          } else {
+            mb.disabled = false; mb.textContent = 'পুনরায় চেষ্টা করুন';
+          }
+        };
+      }
 
       box.querySelectorAll('[data-sa-st]').forEach(function(b) {
         b.onclick = async function() {

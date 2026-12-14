@@ -1,17 +1,9 @@
-# Friends Somity (`com.somitymohin.app`) — v2.1.2 (Step 3 Modular Splits & Super-Fast Loading) Release Audit Report
+# Friends Somity (`com.somitymohin.app`) — v2.1.4 (Messenger-Style Chat Release) Audit Report
 
-- **Version:** `2.1.2` (`versionCode 25`) — All 3 Zero-Loss, Quota & Speed Milestones Complete!
-- **Step 3 Modular File Splits (Zero Duplication, Zero Broken Closures, Mobile-Friendly Sizes):**
-  1. **GAS Split:** Extracted Somity Quota, Consent Member Invites & Safe Phone Migration from `gas/TenantManager.gs` (590 lines) into `gas/MemberLifecycleService.gs` (465 lines).
-  2. **Android Java Split:** Extracted APK download, Drive confirmation bypass, cookie merging & FileProvider installer from `MainActivity.java` (608 lines) into `ApkUpdateManager.java` (290 lines) while keeping all 22 `@JavascriptInterface` bridge methods intact.
-  3. **Web Module Splits (`scripts/build-web.mjs` concatenates into 1 clean bundle):**
-     - `web-src/modules/launcher/`: `auth.js` + `index.js`
-     - `web-src/modules/ledger/`: `loans.js` + `schemes-audit.js` + `index.js`
-     - `web-src/modules/members-policy/`: `policy-settings.js` + `index.js`
-- **Step 3 Super-Fast Loading (1–2s Startup & Zero Cold-Start Delay):**
-  1. **`esbuild@0.24.2` Minification (`scripts/harden-prod-bundle.mjs`):** Minifies `app.bundle.js` (~40–50% smaller) before fast WebView-safe obfuscation, with automatic fallback if offline.
-  2. **Non-Blocking `<script defer>` (`web-src/index.html`) + `font-display: swap` (`01-tokens-neoglass.css`):** Boot splash renders in 0ms without script or font blocking.
-  3. **WebView Asset Cache (`MainActivity.java`):** Explicitly enables `WebSettings.LOAD_DEFAULT`.
-  4. **GAS Cold-Start Eliminator (`gas/Code.gs`):** Added `keepWarm_()` and 1-click `setupKeepWarmTrigger()` (10-min time trigger).
-- **Zero-Duplicate Verification:** 0 duplicate GAS functions (166 unique across 11 files), 0 duplicate JS module functions, 0 duplicate CSS selectors, 0 missing helpers.
-- **Verified Counts:** 49 JS/MJS/GS, 10 Java (10 classes), 69/69 API actions (73 total), 8/8 Sync ops, 22/22 FriendsBridge methods, 209/209 static test assertions, 0 leaks, 0 client PII, 0 syntax errors.
+- **Version:** `2.1.4` (`versionCode 27`) — Includes v2.1.3 Polish + Full Messenger-Style Chat Upgrade!
+- **Step 2 Messenger-Style Chat Features (Zero Duplication, 3-File Modular Split):**
+  1. **Status Bar Auto-Clear + Direct Channel/DM Deep-Link + `MessagingStyle` (`BootSyncWorker.java`, `MainActivity.java`, `runtime.entry.js`, `chat/index.js`):** Uses `NotificationCompat.MessagingStyle` (`Person`), attaches `channel` & `peer_uid` to tap Intent so tapping jumps directly into the exact group or 1-to-1 DM room, and calls `FriendsBridge.clearChatNotification(somityId)` automatically on viewing chat to clear status bar & reset unread count.
+  2. **Multi-Select Action Bar: Delete for Me Only, Delete for Everyone (Unsend), 15-Min Edit, Copy & Reply (`chat/actions.js`, `gas/LedgerChatService.gs`, `gas/Code.gs`):** Long-press or tap `মার্ক` to select one or more messages; `Delete for Me Only` persists up to 200 `chat_hidden_ids` in cloud user prefs (survives Logout / Clear Data / new phone); `Delete for Everyone` (`chat_unsend`) soft-deletes own messages (or Admin in non-DM rooms) with `🚫 এই বার্তাটি মুছে ফেলা হয়েছে`; `chat_edit` edits own text messages within 15 minutes with `(এডিটেড)` tag.
+  3. **Cloud-Synced Clear Chat & Strict Self-DM Protection (`chat/actions.js`, `chat/index.js`, `core/auth-session.js`):** Confirmation-gated Clear Chat stores `chat_cleared_map` in cloud `Users.prefs_json` so cleared threads stay cleared across devices; client `openDmWith`, inbox directory & server `chat_send` all strictly block self-DM.
+  4. **Messenger Inbox, Date Separators & Image Lightbox (`chat/inbox.js`, `chat/index.js`, `07-chat-voting.css`):** Sorted by most recent conversation with avatars, 1-line previews, short time & red unread dots (`chat-unread-dot`); adds `আজ`/`গতকাল`/date separator pills and full-screen image lightbox zoom + save; cleanly split 860-line chat into `chat/actions.js` (258 lines), `chat/inbox.js` (207 lines), and `chat/index.js` (906 lines).
+- **Verified Counts:** 51 JS/MJS/GS, 10/10 Java lex-verified (0 errors), 168 GAS fns (0 duplicate), 71/71 API actions (75 total), 12 sync ops, 23/23 FriendsBridge methods, 233/233 static test assertions, 0 leaks, 0 client PII, 0 duplicate CSS, 0 syntax errors.

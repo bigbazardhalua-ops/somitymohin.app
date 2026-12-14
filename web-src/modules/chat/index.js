@@ -5,6 +5,7 @@
   var topMode = 'rooms'; // 'recent' | 'rooms' | 'dm'
   var activeChannel = 'general';
   var activeDmPeer = null; // { user_id, name, member_no }
+  var pendingDeepLink = null; // { somity_id, channel, peer_uid }
   var replyTarget = null;
   var searchText = '';
   var chatPageLimit = 100;
@@ -16,20 +17,31 @@
   var QUICK_EMOJIS = ['👍', '❤️', '😂', '🔥', '👏'];
   var QUICK_CHIPS = ['আসসালামু আলাইকুম', 'কিস্তি পাঠিয়ে দিয়েছি ✓', 'ধন্যবাদ', 'মিটিং কবে?', 'আমি একমত 👍'];
 
-  function formatTimeBn(ts) {
+  function formatTimeOnlyBn(ts) {
     if (!ts) return '';
     var d = new Date(Number(ts));
     if (isNaN(d.getTime())) return '';
     var h = d.getHours();
     var m = String(d.getMinutes()).padStart(2, '0');
-    var ampm = h >= 12 ? 'PM' : 'AM';
-    var h12 = h % 12 || 12;
-    return FS.formatDateBn(ts) + ', ' + FS.toBn(h12 + ':' + m) + ' ' + ampm;
+    return FS.toBn((h % 12 || 12) + ':' + m) + (h >= 12 ? ' PM' : ' AM');
   }
 
-  function parseJsonSafe(raw) {
-    if (!raw) return null;
-    try { return typeof raw === 'string' ? JSON.parse(raw) : raw; } catch (e) { return null; }
+  function dateDayKey(ts) {
+    var d = new Date(Number(ts || 0));
+    if (isNaN(d.getTime())) return '';
+    return d.getFullYear() + '-' + (d.getMonth() + 1) + '-' + d.getDate();
+  }
+
+  function formatDateSeparatorBn(ts) {
+    var d = new Date(Number(ts || 0));
+    if (isNaN(d.getTime())) return '';
+    var now = new Date();
+    var todayKey = dateDayKey(now.getTime());
+    var yestKey = dateDayKey(now.getTime() - 86400000);
+    var k = dateDayKey(ts);
+    if (k === todayKey) return 'আজ';
+    if (k === yestKey) return 'গতকাল';
+    return FS.formatDateBn(ts);
   }
 
   function makeDmChannel(uidA, uidB) {
@@ -46,13 +58,29 @@
     return String(m.text || '');
   }
 
-  function getClearedMap(uid, sid) {
-    return FS.Store.getTenant(uid, sid, 'chat_cleared_ts', {});
-  }
-  function setClearedForChannel(uid, sid, ch, ts) {
-    var m = getClearedMap(uid, sid);
-    m[ch] = ts;
-    FS.Store.setTenant(uid, sid, 'chat_cleared_ts', m);
+  function applyPendingDeepLink(state, uid) {
+    if (!pendingDeepLink || pendingDeepLink.somity_id !== FS.App.activeSomityId) return;
+    var dl = pendingDeepLink;
+    pendingDeepLink = null;
+    if (dl.channel === 'dm' && dl.peer_uid && dl.peer_uid !== uid) {
+      var peerM = (state.members || []).find(function(m) { return m.user_id === dl.peer_uid && m.status === 'active'; });
+      topMode = 'dm';
+      activeDmPeer = peerM
+        ? { user_id: peerM.user_id, name: peerM.name, member_no: peerM.member_no }
+        : { user_id: dl.peer_uid, name: 'ব্যক্তিগত চ্যাট', member_no: '-' };
+      replyTarget = null;
+      return;
+    }
+    if (dl.channel === 'admin_room' || dl.channel === 'announcements' || dl.channel === 'notice') {
+      topMode = 'rooms';
+      activeChannel = dl.channel === 'notice' ? 'announcements' : dl.channel;
+      activeDmPeer = null;
+      replyTarget = null;
+      return;
+    }
+    topMode = 'rooms';
+    activeChannel = 'general';
+    activeDmPeer = null;
   }
 
   function getRoomMeta(state) {
@@ -62,6 +90,7 @@
     var isMemView = FS.isMemberViewActive ? FS.isMemberViewActive(state) : (state.role === 'member');
     var isAdmin = !isMemView && FS.hasPerm(state, 'can_post_notice');
     var isCommittee = !isMemView && (['owner', 'admin', 'cashier', 'auditor'].indexOf(state.role) !== -1 || FS.hasPerm(state, 'can_view_audit'));
+    if (activeDmPeer && activeDmPeer.user_id === uid) activeDmPeer = null; // Hard Self-DM guard
     var isDm = topMode === 'dm' && !!activeDmPeer;
     var curChan = isDm ? makeDmChannel(uid, activeDmPeer.user_id) : activeChannel;
     if (!isDm && curChan === 'admin_room' && !isCommittee) curChan = activeChannel = 'general';
@@ -74,12 +103,14 @@
       return Number(a.created_at || 0) - Number(b.created_at || 0);
     });
     var activeMemsCount = (state.members || []).filter(function(m) { return m.status === 'active'; }).length || 1;
-    var clearedBefore = Number(getClearedMap(rm.uid, rm.sid)[rm.curChan] || 0);
+    var clearedBefore = FS._ChatActions ? FS._ChatActions.getClearedTs(rm.uid, rm.sid, rm.curChan) : 0;
+    var hiddenSet = FS._ChatActions ? FS._ChatActions.getHiddenSet() : {};
 
     var msgMap = {};
     allMsgs.forEach(function(m) { msgMap[m.msg_id] = m; });
 
     var filtered = allMsgs.filter(function(m) {
+      if (!m || hiddenSet[m.msg_id]) return false;
       if (clearedBefore > 0 && Number(m.created_at || 0) <= clearedBefore) return false;
       if (!rm.isDm && rm.curChan === 'polls') {
         if (!m.poll_json) return false;
@@ -94,32 +125,44 @@
       return true;
     });
 
-    var pinnedInChannel = filtered.filter(function(m) { return m.is_pinned === 'yes'; }).slice(-1)[0];
+    var pinnedInChannel = filtered.filter(function(m) {
+      return m.is_pinned === 'yes' && !(FS._ChatActions && FS._ChatActions.isMsgDeleted(m));
+    }).slice(-1)[0];
     var olderCount = Math.max(0, filtered.length - chatPageLimit);
     var visibleMsgs = olderCount > 0 ? filtered.slice(filtered.length - chatPageLimit) : filtered;
     var loadMoreHtml = olderCount > 0
       ? '<div style="text-align:center;margin-bottom:10px;"><button type="button" id="btn-chat-load-more" class="btn btn-sm btn-blue">আরও পুরোনো বার্তা দেখুন (বাকি ' + FS.toBn(olderCount) + 'টি)</button></div>'
       : '';
 
+    var prevDayKey = '';
     var listHtml = visibleMsgs.length ? loadMoreHtml + visibleMsgs.map(function(m) {
+      var dayK = dateDayKey(m.created_at);
+      var sepHtml = (dayK && dayK !== prevDayKey)
+        ? '<div class="chat-date-sep"><span class="chat-date-pill">' + FS.esc(formatDateSeparatorBn(m.created_at)) + '</span></div>'
+        : '';
+      prevDayKey = dayK;
+
       var mine = m.sender_id === rm.uid;
       var isNotice = m.channel === 'announcements';
-      var plainText = displayMsgText(rm.sid, m);
-      var isReceiptCard = plainText.indexOf('[রসিদ]') === 0;
-      var poll = parseJsonSafe(m.poll_json);
-      var meta = parseJsonSafe(m.meta_json) || {};
+      var meta = FS.safeJson ? FS.safeJson(m.meta_json, {}) : {};
+      var isDeleted = !!(meta && meta.deleted_for_all);
+      var isSel = FS._ChatActions && FS._ChatActions.isSelected(m.msg_id);
+      var plainText = isDeleted ? '' : displayMsgText(rm.sid, m);
+      var isReceiptCard = !isDeleted && plainText.indexOf('[রসিদ]') === 0;
+      var poll = !isDeleted && FS.safeJson ? FS.safeJson(m.poll_json, null) : null;
 
       var replyHtml = '';
-      if (m.reply_to && msgMap[m.reply_to]) {
+      if (!isDeleted && m.reply_to && msgMap[m.reply_to]) {
         var orig = msgMap[m.reply_to];
-        var origPlain = displayMsgText(rm.sid, orig);
+        var origDel = FS._ChatActions && FS._ChatActions.isMsgDeleted(orig);
+        var origPlain = origDel ? '🚫 মুছে ফেলা বার্তা' : displayMsgText(rm.sid, orig);
         replyHtml = '<div class="chat-reply-quote"><strong>' + FS.esc(orig.sender_name) + '</strong>: ' + FS.esc(origPlain.slice(0, 90)) + '</div>';
       }
 
       var mediaHtml = '';
-      if (meta.media_type === 'image' && meta.media_url) {
-        mediaHtml = '<img src="' + FS.esc(meta.media_url) + '" class="chat-media-img" alt="ছবি" />';
-      } else if (meta.media_type === 'audio' && meta.media_url) {
+      if (!isDeleted && meta.media_type === 'image' && meta.media_url) {
+        mediaHtml = '<img src="' + FS.esc(meta.media_url) + '" class="chat-media-img" style="cursor:pointer;" data-lb-msg="' + FS.esc(m.msg_id) + '" alt="ছবি" />';
+      } else if (!isDeleted && meta.media_type === 'audio' && meta.media_url) {
         mediaHtml = '<audio controls class="chat-audio" src="' + FS.esc(meta.media_url) + '"></audio>';
       }
 
@@ -142,7 +185,7 @@
         '</div>';
       }
 
-      var reacts = meta.reactions || {};
+      var reacts = !isDeleted ? (meta.reactions || {}) : {};
       var reactKeys = Object.keys(reacts).filter(function(ek) { return Array.isArray(reacts[ek]) && reacts[ek].length > 0; });
       var reactBarHtml = reactKeys.length ? (
         '<div class="react-bar">' +
@@ -154,26 +197,30 @@
         '</div>'
       ) : '';
 
-      var bodyHtml = isReceiptCard
-        ? '<div class="chat-receipt-card"><div style="font-weight:700;color:#059669;margin-bottom:3px;">' + FSIcons.svg('receipt', 14) + ' শেয়ারকৃত ডিজিটাল রসিদ</div><div>' + FS.esc(plainText.replace('[রসিদ]', '').trim()) + '</div></div>'
-        : (plainText ? '<div style="white-space:pre-wrap;word-break:break-word;">' + FS.esc(plainText) + '</div>' : '');
+      var bodyHtml = isDeleted
+        ? '<div class="chat-deleted-msg">🚫 এই বার্তাটি মুছে ফেলা হয়েছে</div>'
+        : (isReceiptCard
+          ? '<div class="chat-receipt-card"><div style="font-weight:700;color:#059669;margin-bottom:3px;">' + FSIcons.svg('receipt', 14) + ' শেয়ারকৃত ডিজিটাল রসিদ</div><div>' + FS.esc(plainText.replace('[রসিদ]', '').trim()) + '</div></div>'
+          : (plainText ? '<div style="white-space:pre-wrap;word-break:break-word;">' + FS.esc(plainText) + (meta.edited_at ? '<span class="chat-edited-tag">(এডিটেড)</span>' : '') + '</div>' : ''));
 
       var statusTick = mine ? (m._pending ? ' 🕒' : ' ✓') : '';
-      var encLock = (rm.isDm && FS.DmCrypto && FS.DmCrypto.isEncrypted(m.text)) ? ' 🔒' : '';
+      var encLock = (!isDeleted && rm.isDm && FS.DmCrypto && FS.DmCrypto.isEncrypted(m.text)) ? ' 🔒' : '';
 
-      return '<div class="chat-bubble ' + (mine ? 'mine' : '') + (isNotice ? ' notice' : '') + '" style="' + (m._pending ? 'opacity:0.78;' : '') + '">' +
-        '<div class="chat-meta row-between">' +
-          '<span>' + FS.esc(m.sender_name) + (m.is_pinned === 'yes' ? ' • পিন্ড' : '') + encLock + '</span>' +
-          '<span>' + formatTimeBn(m.created_at) + statusTick + '</span>' +
-        '</div>' +
-        replyHtml + bodyHtml + mediaHtml + pollHtml + reactBarHtml +
-        (!m._pending ?
-          '<div class="chat-bubble-actions">' +
-            '<button type="button" class="chat-act-link" data-react-pick="' + FS.esc(m.msg_id) + '">😊+</button>' +
-            (rm.canWrite ? '<button type="button" class="chat-act-link" data-reply-id="' + FS.esc(m.msg_id) + '">রিপ্লাই</button>' : '') +
-            (rm.isAdmin && !rm.isDm ? '<button type="button" class="chat-act-link" data-pin-id="' + FS.esc(m.msg_id) + '" data-pin-next="' + (m.is_pinned === 'yes' ? '0' : '1') + '">' + (m.is_pinned === 'yes' ? 'আনপিন' : 'পিন') + '</button>' : '') +
-          '</div>' : '') +
-      '</div>';
+      return sepHtml +
+        '<div class="chat-bubble ' + (mine ? 'mine' : '') + (isNotice ? ' notice' : '') + (isSel ? ' selected' : '') + '" data-msg-card="' + FS.esc(m.msg_id) + '" style="' + (m._pending ? 'opacity:0.78;' : '') + '">' +
+          '<div class="chat-meta row-between">' +
+            '<span>' + (isSel ? '☑️ ' : '') + FS.esc(m.sender_name) + (m.is_pinned === 'yes' && !isDeleted ? ' • পিন্ড' : '') + encLock + '</span>' +
+            '<span>' + formatTimeOnlyBn(m.created_at) + statusTick + '</span>' +
+          '</div>' +
+          replyHtml + bodyHtml + mediaHtml + pollHtml + reactBarHtml +
+          (!m._pending ?
+            '<div class="chat-bubble-actions">' +
+              '<button type="button" class="chat-act-link" data-sel-msg="' + FS.esc(m.msg_id) + '">' + (isSel ? 'আনমার্ক' : 'মার্ক') + '</button>' +
+              (!isDeleted ? '<button type="button" class="chat-act-link" data-react-pick="' + FS.esc(m.msg_id) + '">😊+</button>' : '') +
+              (!isDeleted && rm.canWrite ? '<button type="button" class="chat-act-link" data-reply-id="' + FS.esc(m.msg_id) + '">রিপ্লাই</button>' : '') +
+              (!isDeleted && rm.isAdmin && !rm.isDm ? '<button type="button" class="chat-act-link" data-pin-id="' + FS.esc(m.msg_id) + '" data-pin-next="' + (m.is_pinned === 'yes' ? '0' : '1') + '">' + (m.is_pinned === 'yes' ? 'আনপিন' : 'পিন') + '</button>' : '') +
+            '</div>' : '') +
+        '</div>';
     }).join('') : '<div class="muted-center">এই চ্যানেলে এখনো কোনো বার্তা নেই।</div>';
 
     return { listHtml: listHtml, msgMap: msgMap, pinnedInChannel: pinnedInChannel, clearedBefore: clearedBefore };
@@ -181,12 +228,47 @@
 
   function bindMessageActions(scrollEl, state, rm, msgMap) {
     if (!scrollEl) return;
+    function rerenderRoom() {
+      if (lastContainer) FS.Chat.render(lastContainer, state);
+    }
+
+    scrollEl.querySelectorAll('[data-sel-msg]').forEach(function(btn) {
+      btn.onclick = function(e) {
+        if (e && e.stopPropagation) e.stopPropagation();
+        if (FS._ChatActions) FS._ChatActions.toggleSelect(btn.getAttribute('data-sel-msg'));
+        rerenderRoom();
+      };
+    });
+
+    scrollEl.querySelectorAll('[data-msg-card]').forEach(function(card) {
+      var mid = card.getAttribute('data-msg-card');
+      card.oncontextmenu = function(e) {
+        if (e && e.preventDefault) e.preventDefault();
+        if (FS._ChatActions) { FS._ChatActions.toggleSelect(mid); rerenderRoom(); }
+      };
+      card.onclick = function(e) {
+        if (!FS._ChatActions || !FS._ChatActions.hasSelection()) return;
+        if (e && e.target && e.target.closest && e.target.closest('button,a,audio,img')) return;
+        FS._ChatActions.toggleSelect(mid);
+        rerenderRoom();
+      };
+    });
+
+    scrollEl.querySelectorAll('[data-lb-msg]').forEach(function(img) {
+      img.onclick = function() {
+        var m = msgMap[img.getAttribute('data-lb-msg')];
+        if (!m || !FS._ChatActions) return;
+        var meta = FS.safeJson ? FS.safeJson(m.meta_json, {}) : {};
+        FS._ChatActions.openImageLightbox(meta.media_url, m.sender_name, formatTimeOnlyBn(m.created_at));
+      };
+    });
+
     scrollEl.querySelectorAll('[data-reply-id]').forEach(function(btn) {
       btn.onclick = function() {
         var m = msgMap[btn.getAttribute('data-reply-id')];
         if (!m) return;
         replyTarget = { msg_id: m.msg_id, sender_name: m.sender_name, text: displayMsgText(rm.sid, m) };
-        if (lastContainer) FS.Chat.render(lastContainer, state);
+        rerenderRoom();
         var inp = document.getElementById('chat-input');
         if (inp) inp.focus();
       };
@@ -228,14 +310,50 @@
         FS.UI.toast('আপনার ভোট গৃহীত হয়েছে ✓');
       };
     });
+    var moreBtn = document.getElementById('btn-chat-load-more');
+    if (moreBtn) {
+      moreBtn.onclick = function() {
+        chatPageLimit += 100;
+        rerenderRoom();
+      };
+    }
   }
 
   FS.Chat = {
+    hasActiveSelection: function() { return !!(FS._ChatActions && FS._ChatActions.hasSelection()); },
+    clearSelection: function() {
+      if (FS._ChatActions) FS._ChatActions.clearSelection();
+      if (lastContainer && FS.App && FS.App.activeSomityId) {
+        var s = FS.Auth.getSession();
+        if (s && s.user) FS.Chat.render(lastContainer, FS.Store.getSomityState(s.user.user_id, FS.App.activeSomityId));
+      }
+    },
+    prepareDeepLinkTarget: function(somityId, channel, peerUid) {
+      pendingDeepLink = {
+        somity_id: String(somityId || ''),
+        channel: String(channel || ''),
+        peer_uid: String(peerUid || '')
+      };
+    },
+    openDmWith: function(state, peerUid) {
+      var s = FS.Auth ? FS.Auth.getSession() : null;
+      var myUid = s && s.user ? s.user.user_id : '';
+      if (!peerUid || peerUid === myUid) return false; // Strict Self-DM block!
+      var peerM = (state && state.members || []).find(function(m) { return m.user_id === peerUid && m.status === 'active'; });
+      if (!peerM) return false;
+      topMode = 'dm';
+      activeDmPeer = { user_id: peerM.user_id, name: peerM.name, member_no: peerM.member_no };
+      replyTarget = null;
+      if (FS._ChatActions) FS._ChatActions.clearSelection();
+      if (lastContainer) FS.Chat.render(lastContainer, state);
+      return true;
+    },
     isInDmRoom: function() { return topMode === 'dm' && !!activeDmPeer; },
     exitDmRoom: function() {
       if (topMode === 'dm' && activeDmPeer) {
         activeDmPeer = null;
         replyTarget = null;
+        if (FS._ChatActions) FS._ChatActions.clearSelection();
         if (lastContainer && FS.App && FS.App.activeSomityId) {
           var s = FS.Auth.getSession();
           if (s && s.user) FS.Chat.render(lastContainer, FS.Store.getSomityState(s.user.user_id, FS.App.activeSomityId));
@@ -249,9 +367,9 @@
       activeChannel = ch || 'general';
       activeDmPeer = null;
       replyTarget = null;
+      if (FS._ChatActions) FS._ChatActions.clearSelection();
     },
 
-    // Updates ONLY #chat-scroll in place so keyboard focus & input text NEVER break during send/poll/search!
     updateMessagesInPlace: function(state) {
       var scrollEl = document.getElementById('chat-scroll');
       if (!scrollEl || !state) return;
@@ -261,12 +379,6 @@
       scrollEl.innerHTML = built.listHtml;
       scrollEl.scrollTop = scrollEl.scrollHeight;
       bindMessageActions(scrollEl, state, rm, built.msgMap);
-    if (document.getElementById('btn-chat-load-more')) {
-      document.getElementById('btn-chat-load-more').onclick = function() {
-        chatPageLimit += 100;
-        FS.Chat.render(container, state);
-      };
-    }
 
       var pinSlot = document.getElementById('chat-pin-slot');
       if (pinSlot) {
@@ -282,8 +394,9 @@
       var lastSeen = Number(FS.Store.getTenant(userId, somityId, 'last_chat_seen_ts', 0));
       var msgs = state.chat || [];
       if (lastSeen === 0) return 0;
+      var hiddenSet = FS._ChatActions ? FS._ChatActions.getHiddenSet() : {};
       return msgs.filter(function(m) {
-        return Number(m.created_at || 0) > lastSeen && m.sender_id !== userId;
+        return !hiddenSet[m.msg_id] && Number(m.created_at || 0) > lastSeen && m.sender_id !== userId;
       }).length;
     },
 
@@ -293,6 +406,10 @@
         return Math.max(acc, Number(m.created_at || 0));
       }, Date.now());
       FS.Store.setTenant(userId, somityId, 'last_chat_seen_ts', maxTs);
+      // Immediately clear Android status bar notification for this somity when user views chat!
+      if (global.FriendsBridge && typeof global.FriendsBridge.clearChatNotification === 'function') {
+        global.FriendsBridge.clearChatNotification(somityId);
+      }
     },
 
     openNotificationArchiveModal: function(state) {
@@ -305,6 +422,7 @@
       function buildItems() {
         var out = [];
         (state.chat || []).forEach(function(m) {
+          if (FS._ChatActions && FS._ChatActions.isMsgDeleted(m)) return;
           if (m.channel === 'announcements' || m.is_pinned === 'yes' || m.poll_json) {
             out.push({
               id: 'N_CH_' + m.msg_id,
@@ -315,67 +433,63 @@
             });
           }
         });
-        (state.audit || []).slice(-35).forEach(function(a) {
+        (state.payment_requests || []).slice(-12).forEach(function(pr) {
           out.push({
-            id: 'N_AU_' + a.audit_id,
-            cat: 'audit',
-            title: a.action + ' • ' + (a.actor_name || ''),
-            body: 'টার্গেট: ' + (a.target_id || '-'),
-            ts: Number(a.created_at || 0)
+            id: 'N_PR_' + pr.req_id,
+            cat: 'finance',
+            title: 'পেমেন্ট রিকোয়েস্ট (' + (pr.status === 'approved' ? 'অনুমোদিত' : (pr.status === 'rejected' ? 'বাতিল' : 'পেন্ডিং')) + ')',
+            body: pr.member_name + ' • ' + FS.taka(pr.amount) + ' (' + pr.method + ')',
+            ts: Number(pr.updated_at || pr.created_at || 0)
           });
         });
-        return out.sort(function(a, b) { return b.ts - a.ts; });
+        (state.governance || []).slice(-10).forEach(function(g) {
+          out.push({
+            id: 'N_GV_' + g.gov_id,
+            cat: 'gov',
+            title: 'গভর্নেন্স: ' + g.title,
+            body: g.ref_no + ' • ' + g.record_date + ' (' + g.status + ')',
+            ts: Number(g.created_at || 0)
+          });
+        });
+        return out.sort(function(a, b) { return b.ts - a.ts; }).slice(0, 40);
       }
 
-      FS.UI.openModal('পূর্ণ নোটিফিকেশন আর্কাইভ',
+      var items = buildItems();
+      FS.UI.openModal('নোটিফিকেশন আর্কাইভ (' + FS.toBn(items.length) + ')',
         '<div class="row-between" style="margin-bottom:8px;">' +
           '<div class="chip-bar" style="padding:0;">' +
-            '<button class="chip-btn active" data-nf="all">সব</button>' +
-            '<button class="chip-btn" data-nf="unread">অপঠিত</button>' +
-            '<button class="chip-btn" data-nf="notice">নোটিশ/পোল</button>' +
-            '<button class="chip-btn" data-nf="audit">অডিট</button>' +
+            [['all', 'সব'], ['notice', 'নোটিশ'], ['finance', 'হিসাব'], ['gov', 'গভর্নেন্স']].map(function(c) {
+              return '<button class="chip-btn ' + (filterCat === c[0] ? 'active' : '') + '" data-ncat="' + c[0] + '">' + c[1] + '</button>';
+            }).join('') +
           '</div>' +
-          '<button id="btn-nf-markall" class="btn btn-sm btn-green">সব পঠিত</button>' +
+          '<button id="btn-n-markall" class="btn btn-sm btn-green">সব পঠিত</button>' +
         '</div>' +
-        '<div id="nf-list-box" style="max-height:55vh;overflow-y:auto;"></div>',
+        '<div id="notif-arch-list"></div>',
         function(root) {
-          var allItems = buildItems();
           function draw() {
-            var list = allItems.filter(function(it) {
-              if (filterCat === 'unread') return !seenSet[it.id];
-              if (filterCat === 'notice') return it.cat === 'notice';
-              if (filterCat === 'audit') return it.cat === 'audit';
-              return true;
-            });
-            var box = document.getElementById('nf-list-box');
-            box.innerHTML = list.length ? list.map(function(it) {
-              var isUnread = !seenSet[it.id];
-              return '<div class="neo-inset" style="margin-bottom:7px;cursor:pointer;' + (isUnread ? 'border-left:4px solid var(--accent);' : 'opacity:0.8;') + '" data-nf-read="' + FS.esc(it.id) + '">' +
-                '<div class="row-between"><strong style="font-size:12.5px;">' + FS.esc(it.title) + '</strong><span class="muted">' + formatTimeBn(it.ts) + '</span></div>' +
-                '<div class="muted" style="margin-top:3px;">' + FS.esc(String(it.body).slice(0, 140)) + '</div>' +
-              '</div>';
-            }).join('') : '<div class="muted-center">এই ফিল্টারে কোনো নোটিফিকেশন নেই।</div>';
-
-            box.querySelectorAll('[data-nf-read]').forEach(function(el) {
-              el.onclick = function() {
-                seenSet[el.getAttribute('data-nf-read')] = Date.now();
-                FS.Store.setTenant(uid, sid, 'notif_seen_ids', seenSet);
-                draw();
-              };
-            });
+            var filtered = filterCat === 'all' ? items : items.filter(function(x) { return x.cat === filterCat; });
+            document.getElementById('notif-arch-list').innerHTML = filtered.length === 0
+              ? '<div class="neo-inset muted-center">এই ক্যাটাগরিতে কোনো নোটিফিকেশন নেই।</div>'
+              : filtered.map(function(it) {
+                  var isRead = !!seenSet[it.id];
+                  return '<div class="notif-arch-item ' + (isRead ? 'read' : '') + '">' +
+                    '<div class="row-between"><strong>' + FS.esc(it.title) + '</strong><span class="muted" style="font-size:11px;">' + FS.formatDateBn(it.ts) + '</span></div>' +
+                    '<div class="muted" style="margin-top:3px;">' + FS.esc(String(it.body || '').slice(0, 140)) + '</div>' +
+                  '</div>';
+                }).join('');
           }
           draw();
-          root.querySelectorAll('[data-nf]').forEach(function(b) {
+          root.querySelectorAll('[data-ncat]').forEach(function(b) {
             b.onclick = function() {
-              filterCat = b.getAttribute('data-nf');
-              root.querySelectorAll('[data-nf]').forEach(function(x) { x.classList.toggle('active', x === b); });
+              filterCat = b.getAttribute('data-ncat');
+              root.querySelectorAll('[data-ncat]').forEach(function(x) { x.classList.toggle('active', x === b); });
               draw();
             };
           });
-          document.getElementById('btn-nf-markall').onclick = function() {
-            allItems.forEach(function(it) { seenSet[it.id] = Date.now(); });
+          document.getElementById('btn-n-markall').onclick = function() {
+            items.forEach(function(it) { seenSet[it.id] = Date.now(); });
             FS.Store.setTenant(uid, sid, 'notif_seen_ids', seenSet);
-            FS.UI.toast('সব নোটিফিকেশন পঠিত হিসেবে চিহ্নিত ✓');
+            FS.UI.toast('সব নোটিফিকেশন পঠিত হিসেবে চিহ্নিত হয়েছে ✓');
             draw();
           };
         }
@@ -384,63 +498,88 @@
 
     render: function(container, state) {
       lastContainer = container;
-      var gFlags = (FS.Auth.getAppConfig().feature_flags) || {};
-      if (gFlags.enable_chat === false) {
-        container.innerHTML = '<div class="neo-card muted-center">চ্যাট মডিউলটি বর্তমানে অ্যাপ অ্যাডমিন কর্তৃক বন্ধ রাখা হয়েছে।</div>';
-        return;
-      }
+      var session0 = FS.Auth.getSession();
+      var uid0 = session0 && session0.user ? session0.user.user_id : '';
+      applyPendingDeepLink(state, uid0);
 
       var rm = getRoomMeta(state);
       FS.Chat.markSeen(rm.uid, rm.sid, state);
-      if (FS.App && typeof FS.App.updateUnreadBadge === 'function') FS.App.updateUnreadBadge();
+      var soundOn = FS.getChatSound();
 
       var allMsgs = (state.chat || []).slice().sort(function(a, b) {
         return Number(a.created_at || 0) - Number(b.created_at || 0);
       });
-      var soundOn = FS.getChatSound();
 
       var headerHtml =
-        '<div class="seg-tabs">' +
-          '<button class="seg-tab ' + (topMode === 'recent' ? 'active' : '') + '" data-ctop="recent">রিসেন্ট</button>' +
-          '<button class="seg-tab ' + (topMode === 'rooms' ? 'active' : '') + '" data-ctop="rooms">সমিতি রুম</button>' +
-          '<button class="seg-tab ' + (topMode === 'dm' ? 'active' : '') + '" data-ctop="dm">১-টু-১ মেসেজ</button>' +
-        '</div>' +
         '<div class="row-between" style="margin-bottom:8px;gap:6px;">' +
-          '<input id="chat-search" class="neo-input" value="' + FS.esc(searchText) + '" placeholder="বার্তা বা নাম খুঁজুন..." style="padding:8px 12px;font-size:12.5px;" />' +
-          '<button id="btn-notif-arch" class="btn btn-sm btn-gold" style="white-space:nowrap;">' + FSIcons.svg('bell', 14) + ' আর্কাইভ</button>' +
-          '<button id="btn-chat-sound" class="btn btn-sm" style="white-space:nowrap;">' + (soundOn ? '🔊' : '🔇') + '</button>' +
+          '<div class="seg-tabs" style="flex:1;margin-bottom:0;">' +
+            '<button class="seg-tab ' + (topMode === 'recent' ? 'active' : '') + '" data-cmode="recent">সাম্প্রতিক</button>' +
+            '<button class="seg-tab ' + (topMode === 'rooms' ? 'active' : '') + '" data-cmode="rooms">গ্রুপ</button>' +
+            '<button class="seg-tab ' + (topMode === 'dm' ? 'active' : '') + '" data-cmode="dm">ইনবক্স</button>' +
+          '</div>' +
+          '<button id="btn-notif-arch" class="btn btn-icon" title="নোটিফিকেশন আর্কাইভ">🔔</button>' +
+          '<button id="btn-chat-sound" class="btn btn-icon" title="চ্যাট সাউন্ড">' + (soundOn ? '🔊' : '🔇') + '</button>' +
+        '</div>' +
+        '<div class="chat-search-row">' +
+          '<input id="chat-search-inp" class="neo-input" value="' + FS.esc(searchText) + '" placeholder="বার্তা বা সদস্যের নাম খুঁজুন..." style="padding:8px 12px;font-size:12.5px;" />' +
         '</div>';
 
-      if (topMode === 'recent') {
-        renderRecentThreads(container, state, headerHtml, allMsgs, rm);
-      } else if (topMode === 'dm' && !activeDmPeer) {
-        renderDmDirectory(container, state, headerHtml, allMsgs, rm);
+      var inboxCtx = {
+        searchText: searchText,
+        displayFn: displayMsgText,
+        makeDmChannel: makeDmChannel,
+        bindCommonHeader: bindCommonHeader,
+        openDmPeer: function(peer) {
+          if (!peer || peer.user_id === rm.uid) return;
+          topMode = 'dm';
+          activeDmPeer = peer;
+          replyTarget = null;
+          chatPageLimit = 100;
+          if (FS._ChatActions) FS._ChatActions.clearSelection();
+          FS.Chat.render(container, state);
+        },
+        openRoomChannel: function(ch) {
+          topMode = 'rooms';
+          activeChannel = ch || 'general';
+          activeDmPeer = null;
+          replyTarget = null;
+          chatPageLimit = 100;
+          if (FS._ChatActions) FS._ChatActions.clearSelection();
+          FS.Chat.render(container, state);
+        }
+      };
+
+      if (topMode === 'recent' && FS._ChatInbox) {
+        FS._ChatInbox.renderRecentThreads(container, state, headerHtml, allMsgs, rm, inboxCtx);
+      } else if (topMode === 'dm' && !activeDmPeer && FS._ChatInbox) {
+        FS._ChatInbox.renderDmDirectory(container, state, headerHtml, allMsgs, rm, inboxCtx);
       } else {
         renderActiveRoom(container, state, headerHtml, rm);
       }
     }
   };
 
-  function bindCommonHeader(container, state, isRoomView) {
-    container.querySelectorAll('[data-ctop]').forEach(function(b) {
+  function bindCommonHeader(container, state, inActiveRoom) {
+    container.querySelectorAll('[data-cmode]').forEach(function(b) {
       b.onclick = function() {
-        topMode = b.getAttribute('data-ctop');
+        topMode = b.getAttribute('data-cmode');
         if (topMode !== 'dm') activeDmPeer = null;
         replyTarget = null;
+        if (FS._ChatActions) FS._ChatActions.clearSelection();
         FS.Chat.render(container, state);
       };
     });
-    var sInp = document.getElementById('chat-search');
+    var sInp = document.getElementById('chat-search-inp');
     if (sInp) {
       sInp.oninput = function(e) {
         searchText = e.target.value;
-        if (isRoomView) {
-          var latestState = FS.Store.getSomityState(FS.Auth.getSession().user.user_id, FS.App.activeSomityId);
-          FS.Chat.updateMessagesInPlace(latestState);
+        if (inActiveRoom) {
+          FS.Chat.updateMessagesInPlace(state);
         } else {
+          var pos = sInp.selectionStart || searchText.length;
           FS.Chat.render(container, state);
-          var refocus = document.getElementById('chat-search');
-          if (refocus) { refocus.focus(); refocus.setSelectionRange(searchText.length, searchText.length); }
+          var nextInp = document.getElementById('chat-search-inp');
+          if (nextInp) { nextInp.focus(); try { nextInp.setSelectionRange(pos, pos); } catch (err) {} }
         }
       };
     }
@@ -458,121 +597,9 @@
     }
   }
 
-  function renderRecentThreads(container, state, headerHtml, allMsgs, rm) {
-    var memByUid = {};
-    (state.members || []).forEach(function(m) { if (m.user_id) memByUid[m.user_id] = m; });
-
-    var threadMap = {};
-    allMsgs.forEach(function(m) {
-      var ch = String(m.channel || 'general');
-      if (ch === 'admin_room' && !rm.isCommittee) return;
-      threadMap[ch] = m;
-    });
-
-    var threads = Object.keys(threadMap).map(function(ch) {
-      var last = threadMap[ch];
-      var title = ch === 'general' ? 'সমিতি গ্রুপ চ্যাট'
-        : (ch === 'announcements' ? 'অফিশিয়াল নোটিশ বোর্ড'
-        : (ch === 'admin_room' ? 'কমিটি রুম' : 'ব্যক্তিগত চ্যাট'));
-      var dmPeer = null;
-      if (ch.indexOf('dm::') === 0 || ch.indexOf('dm_') === 0) {
-        var parts = ch.indexOf('dm::') === 0 ? ch.split('::') : [];
-        var meta0 = parseJsonSafe(last.meta_json) || {};
-        var otherUid = parts.length === 3 ? (parts[1] === rm.uid ? parts[2] : parts[1]) : (last.sender_id === rm.uid ? (meta0.dm_to_id || '') : last.sender_id);
-        if (!otherUid || otherUid === rm.uid) return null; // Never show self-DM thread
-        var pm = memByUid[otherUid];
-        title = pm ? pm.name : (last.sender_id === rm.uid ? (meta0.dm_to_name || 'সদস্য') : last.sender_name);
-        dmPeer = { user_id: otherUid, name: title, member_no: pm ? pm.member_no : '-' };
-      }
-      return { ch: ch, title: title, last: last, dmPeer: dmPeer };
-    }).filter(Boolean).sort(function(a, b) { return Number(b.last.created_at || 0) - Number(a.last.created_at || 0); });
-
-    if (searchText) {
-      var q = searchText.toLowerCase();
-      threads = threads.filter(function(t) {
-        return t.title.toLowerCase().indexOf(q) !== -1 || displayMsgText(rm.sid, t.last).toLowerCase().indexOf(q) !== -1;
-      });
-    }
-
-    container.innerHTML = headerHtml +
-      (threads.length === 0
-        ? '<div class="neo-card muted-center">এখনো কোনো সাম্প্রতিক চ্যাট থ্রেড নেই।</div>'
-        : threads.map(function(t) {
-            var isDm = !!t.dmPeer;
-            var prevTxt = displayMsgText(rm.sid, t.last) || 'মিডিয়া বার্তা';
-            return '<div class="neo-card row-between" style="cursor:pointer;padding:13px;" data-open-thr="' + FS.esc(t.ch) + '">' +
-              '<div style="overflow:hidden;">' +
-                '<div><strong>' + FS.esc(t.title) + '</strong> ' + (isDm ? '<span class="badge badge-blue">🔒 DM</span>' : '<span class="badge">রুম</span>') + '</div>' +
-                '<div class="muted" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:3px;">' +
-                  FS.esc(t.last.sender_name) + ': ' + FS.esc(prevTxt.slice(0, 65)) +
-                '</div>' +
-              '</div>' +
-              '<span class="muted" style="white-space:nowrap;font-size:11px;">' + FS.formatDateBn(t.last.created_at) + '</span>' +
-            '</div>';
-          }).join('')
-      );
-
-    bindCommonHeader(container, state, false);
-    container.querySelectorAll('[data-open-thr]').forEach(function(el) {
-      el.onclick = function() {
-        var ch = el.getAttribute('data-open-thr');
-        var found = threads.find(function(x) { return x.ch === ch; });
-        if (found && found.dmPeer) {
-          topMode = 'dm';
-          activeDmPeer = found.dmPeer;
-        } else {
-          topMode = 'rooms';
-          activeChannel = ch;
-          activeDmPeer = null;
-        }
-        FS.Chat.render(container, state);
-      };
-    });
-  }
-
-  function renderDmDirectory(container, state, headerHtml, allMsgs, rm) {
-    var peers = (state.members || []).filter(function(m) {
-      return m.status === 'active' && m.user_id && m.user_id !== rm.uid;
-    });
-    if (searchText) {
-      var q = searchText.toLowerCase();
-      peers = peers.filter(function(m) {
-        return String(m.name || '').toLowerCase().indexOf(q) !== -1 || String(m.phone || '').indexOf(q) !== -1;
-      });
-    }
-
-    container.innerHTML = headerHtml +
-      '<div class="neo-card" style="padding:13px;">' +
-        '<strong>ব্যক্তিগত (১-টু-১) মেসেজের জন্য সদস্য বাছুন (' + FS.toBn(peers.length) + ')</strong>' +
-        '<div class="muted" style="margin-bottom:10px;">🔒 ১-টু-১ ব্যক্তিগত মেসেজ এনক্রিপ্টেড অবস্থায় সংরক্ষিত থাকে — অন্য কোনো সদস্য বা শিট থেকে এটি পড়া যায় না।</div>' +
-        (peers.length === 0
-          ? '<div class="muted-center">অ্যাপে যুক্ত অন্য কোনো সক্রিয় সদস্য এখনো নেই।</div>'
-          : peers.map(function(m) {
-              var dmCh = makeDmChannel(rm.uid, m.user_id);
-              var cnt = allMsgs.filter(function(x) { return x.channel === dmCh; }).length;
-              return '<div class="neo-inset row-between" style="margin-bottom:8px;cursor:pointer;" data-dm-uid="' + FS.esc(m.user_id) + '">' +
-                '<div><strong>' + FS.esc(m.name) + ' <span class="muted">#' + FS.esc(FS.padMemberNo(m.member_no)) + '</span></strong>' +
-                '<div class="muted">' + FS.esc(FS.ROLE_LABELS[m.role] || m.role) + ' • ' + FS.toBn(m.phone) + '</div></div>' +
-                '<span class="badge badge-blue">' + (cnt > 0 ? FS.toBn(cnt) + ' বার্তা' : 'মেসেজ →') + '</span>' +
-              '</div>';
-            }).join('')
-        ) +
-      '</div>';
-
-    bindCommonHeader(container, state, false);
-    container.querySelectorAll('[data-dm-uid]').forEach(function(el) {
-      el.onclick = function() {
-        var peer = peers.find(function(x) { return x.user_id === el.getAttribute('data-dm-uid'); });
-        if (!peer || peer.user_id === rm.uid) return;
-        activeDmPeer = { user_id: peer.user_id, name: peer.name, member_no: peer.member_no };
-        replyTarget = null;
-        FS.Chat.render(container, state);
-      };
-    });
-  }
-
   function renderActiveRoom(container, state, headerHtml, rm) {
     var built = buildMessagesHtml(state, rm);
+    var selectBarHtml = FS._ChatActions ? FS._ChatActions.renderSelectBarHtml(rm, built.msgMap) : '';
 
     var roomSubTabsHtml = '';
     if (rm.isDm) {
@@ -580,8 +607,8 @@
         '<div class="glass-card row-between" style="padding:10px 13px;margin-bottom:10px;">' +
           '<div><strong>' + FS.esc(activeDmPeer.name) + '</strong> <span class="badge badge-blue">🔒 এনক্রিপ্টেড DM</span></div>' +
           '<div class="row-gap" style="gap:6px;">' +
-            '<button id="btn-dm-back" class="btn btn-sm">← তালিকা</button>' +
-            '<button id="btn-chat-clr" class="btn btn-sm">ক্লিয়ার</button>' +
+            '<button id="btn-dm-back" class="btn btn-sm">← ইনবক্স</button>' +
+            '<button id="btn-chat-clr" class="btn btn-sm">' + (built.clearedBefore > 0 ? 'রিসেট' : 'ক্লিয়ার') + '</button>' +
           '</div>' +
         '</div>';
     } else {
@@ -630,7 +657,7 @@
       composerHtml = '<div class="neo-inset muted-center" style="margin-top:10px;">অফিশিয়াল নোটিশ বোর্ডে শুধু এডমিন পোস্ট করতে পারবেন।</div>';
     }
 
-    container.innerHTML = headerHtml + roomSubTabsHtml +
+    container.innerHTML = headerHtml + roomSubTabsHtml + selectBarHtml +
       '<div class="neo-card" style="padding:13px;">' +
         '<div id="chat-pin-slot">' + pinnedStripHtml + '</div>' +
         '<div class="chat-list" id="chat-scroll">' + built.listHtml + '</div>' +
@@ -638,29 +665,49 @@
       '</div>';
 
     var scrollEl = document.getElementById('chat-scroll');
-    if (scrollEl) scrollEl.scrollTop = scrollEl.scrollHeight;
+    if (scrollEl && !(FS._ChatActions && FS._ChatActions.hasSelection())) scrollEl.scrollTop = scrollEl.scrollHeight;
 
     bindCommonHeader(container, state, true);
     bindMessageActions(scrollEl, state, rm, built.msgMap);
 
+    if (FS._ChatActions) {
+      FS._ChatActions.bindSelectBar(container, state, rm, built.msgMap, displayMsgText, function(m) {
+        replyTarget = { msg_id: m.msg_id, sender_name: m.sender_name, text: displayMsgText(rm.sid, m) };
+        FS.Chat.render(container, state);
+        var inp = document.getElementById('chat-input');
+        if (inp) inp.focus();
+      }, function() {
+        var sNow = FS.Auth.getSession();
+        var latestSt = (sNow && sNow.user) ? FS.Store.getSomityState(sNow.user.user_id, rm.sid) : state;
+        FS.Chat.render(container, latestSt);
+      });
+    }
+
     if (document.getElementById('btn-dm-back')) {
-      document.getElementById('btn-dm-back').onclick = function() { activeDmPeer = null; FS.Chat.render(container, state); };
+      document.getElementById('btn-dm-back').onclick = function() {
+        activeDmPeer = null;
+        if (FS._ChatActions) FS._ChatActions.clearSelection();
+        FS.Chat.render(container, state);
+      };
     }
     if (document.getElementById('btn-chat-clr')) {
       document.getElementById('btn-chat-clr').onclick = function() {
-        if (built.clearedBefore > 0) {
-          setClearedForChannel(rm.uid, rm.sid, rm.curChan, 0);
-          FS.UI.toast('ক্লিয়ার করা চ্যাট ফিরিয়ে আনা হয়েছে ✓');
-        } else {
-          setClearedForChannel(rm.uid, rm.sid, rm.curChan, Date.now());
-          FS.UI.toast('শুধু আপনার ডিভাইস থেকে এই চ্যাট ক্লিয়ার করা হয়েছে');
+        if (FS._ChatActions) {
+          FS._ChatActions.confirmClearChat(rm, built.clearedBefore > 0, function() {
+            FS.Chat.render(container, state);
+          });
         }
-        FS.Chat.render(container, state);
       };
     }
 
     container.querySelectorAll('[data-ch]').forEach(function(b) {
-      b.onclick = function() { activeChannel = b.getAttribute('data-ch'); chatPageLimit = 100; replyTarget = null; FS.Chat.render(container, state); };
+      b.onclick = function() {
+        activeChannel = b.getAttribute('data-ch');
+        chatPageLimit = 100;
+        replyTarget = null;
+        if (FS._ChatActions) FS._ChatActions.clearSelection();
+        FS.Chat.render(container, state);
+      };
     });
     if (document.getElementById('btn-cancel-reply')) {
       document.getElementById('btn-cancel-reply').onclick = function() { replyTarget = null; FS.Chat.render(container, state); };
@@ -708,7 +755,6 @@
         optMeta.encrypted = isEnc;
       }
 
-      // 0ms Optimistic UI render + fast 1-tab sync (no redundant double refreshActive!)
       await FS.Sync.enqueueChatFast(rm.sid, 'chat_send', payload, {
         channel: rm.curChan,
         text: wireText,

@@ -97,6 +97,16 @@
       ) : '';
       var cardsHtml = list.length ? list.map(function(s) {
         var ico = s.icon_url || './icon-192.png';
+        var cachedSt = (FS.Store && session.user) ? FS.Store.getSomityState(session.user.user_id, s.somity_id) : null;
+        var unreadChat = (cachedSt && FS.Chat && typeof FS.Chat.getUnreadCount === 'function')
+          ? FS.Chat.getUnreadCount(session.user.user_id, s.somity_id, cachedSt) : 0;
+        var pendingOps = (FS.Sync && session.user) ? FS.Sync.getPendingCount(session.user.user_id, s.somity_id) : 0;
+        var adminReqsCnt = 0;
+        if (cachedSt && s.role !== 'member') {
+          adminReqsCnt += (cachedSt.payment_requests || []).filter(function(r) { return r.status === 'pending'; }).length;
+          adminReqsCnt += (cachedSt.join_requests || []).length;
+          adminReqsCnt += (cachedSt.loan_requests || []).filter(function(r) { return r.status === 'pending'; }).length;
+        }
         return '<div class="neo-card somity-card-item row-between" data-open-somity="' + FS.esc(s.somity_id) + '">' +
           '<div class="row-gap">' +
             '<img src="' + FS.esc(ico) + '" width="50" height="50" style="border-radius:15px;object-fit:cover;box-shadow:var(--shadow-out-sm);" alt="" />' +
@@ -105,6 +115,9 @@
               '<div class="row-gap" style="margin-top:5px;">' +
                 '<span class="badge badge-blue">' + FS.esc(FS.ROLE_LABELS[s.role] || s.role) + '</span>' +
                 (s.role !== 'member' ? '<span class="badge">কোড: ' + FS.esc(s.invite_code) + '</span>' : '') +
+                (unreadChat > 0 ? '<span class="badge badge-coral">💬 ' + FS.toBn(unreadChat > 99 ? '99+' : unreadChat) + '</span>' : '') +
+                (adminReqsCnt > 0 ? '<span class="badge badge-green">🔔 ' + FS.toBn(adminReqsCnt) + ' রিকোয়েস্ট</span>' : '') +
+                (pendingOps > 0 ? '<span class="badge">⏳ ' + FS.toBn(pendingOps) + ' পেন্ডিং</span>' : '') +
                 (s.status === 'pending' ? '<span class="badge badge-coral">অনুমোদন বাকি</span>' : '') +
                 (s.status === 'suspended' ? '<span class="badge badge-coral">স্থগিত</span>' : '') +
               '</div>' +

@@ -300,12 +300,14 @@
         myOwnReqs.slice(0, 6).map(function(rq) {
           var stLbl = rq.status === 'awaiting_guarantor' ? 'জামিনদার অপেক্ষায়'
             : (rq.status === 'pending' ? 'অ্যাডমিন অনুমোদনের অপেক্ষায়'
-            : (rq.status === 'approved' ? 'অনুমোদিত ✓' : 'বাতিল'));
-          var stCls = rq.status === 'approved' ? 'badge-green' : (rq.status === 'rejected' ? 'badge-coral' : 'badge-blue');
+            : (rq.status === 'approved' ? 'অনুমোদিত ✓' : (rq.status === 'cancelled' ? 'বাতিলকৃত' : 'বাতিল')));
+          var stCls = rq.status === 'approved' ? 'badge-green' : ((rq.status === 'rejected' || rq.status === 'cancelled') ? 'badge-coral' : 'badge-blue');
+          var canCancel = rq.status === 'pending' || rq.status === 'awaiting_guarantor';
           return '<div class="neo-inset" style="margin-bottom:7px;padding:9px;font-size:12.5px;">' +
             '<div class="row-between"><strong>' + FS.taka(rq.amount) + ' (' + FS.toBn(rq.emi_count) + ' কিস্তি)</strong><span class="badge ' + stCls + '">' + stLbl + '</span></div>' +
             '<div class="muted" style="margin-top:2px;">' + FS.esc(rq.purpose || '-') + (rq.guarantor_name ? (' • জামিনদার: ' + FS.esc(rq.guarantor_name)) : '') + '</div>' +
             (rq.admin_note ? '<div class="muted" style="margin-top:2px;">নোট: ' + FS.esc(rq.admin_note) + '</div>' : '') +
+            (canCancel ? '<div style="text-align:right;margin-top:6px;"><button type="button" class="btn btn-sm btn-danger" data-mlr-cancel="' + FS.esc(rq.lreq_id) + '">আবেদন বাতিল করুন</button></div>' : '') +
           '</div>';
         }).join('') +
       '</div>'
@@ -334,6 +336,16 @@
 
     slot.innerHTML = guarHtml + applyBtnHtml + reqsHtml + loansHtml;
 
+    slot.querySelectorAll('[data-mlr-cancel]').forEach(function(b) {
+      b.onclick = function() {
+        var lid = b.getAttribute('data-mlr-cancel');
+        FS.UI.confirmModal('ঋণ আবেদন বাতিল', 'আপনি কি আপনার এই পেন্ডিং ঋণ আবেদনটি বাতিল করতে চান?', 'হ্যাঁ, বাতিল করুন', async function() {
+          var r = await FS.Api.call('loan_req_cancel', { somity_id: FS.App.activeSomityId, lreq_id: lid });
+          FS.UI.toast(r.ok ? r.message : (r.error || 'বাতিল করতে ব্যর্থ'));
+          if (r.ok) FS.App.refreshActive(true);
+        }, true);
+      };
+    });
     slot.querySelectorAll('[data-gr-act]').forEach(function(b) {
       b.onclick = async function() {
         b.disabled = true;

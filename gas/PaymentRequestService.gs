@@ -332,3 +332,32 @@ function handleMemberKycSave_(user, body) {
   markHumanSheetsDirty_(somityId);
   return { ok: true, kyc: cleanKyc, message: 'সদস্যের KYC ও নমিনি তথ্য সংরক্ষিত হয়েছে ✓' };
 }
+
+function handlePayReqCancel_(user, body) {
+  var somityId = String(body.somity_id || '');
+  var reqId = String(body.req_id || '').trim();
+  if (!somityId || !reqId) return { ok: false, error: 'রিকোয়েস্ট আইডি দেওয়া হয়নি' };
+  var perm = requireRole_(user.user_id, somityId, null);
+  if (!perm.ok) return perm;
+
+  var ctx = openSomityById_(somityId);
+  if (!ctx) return { ok: false, error: 'সমিতি পাওয়া যায়নি' };
+  ensurePaymentTabs_(ctx.ss);
+
+  var prSh = ctx.ss.getSheetByName('Payment_Requests');
+  var rowObj = findRowByCol_(prSh, 0, reqId);
+  if (!rowObj) return { ok: false, error: 'পেমেন্ট রিকোয়েস্ট পাওয়া যায়নি' };
+
+  var r = rowObj.values;
+  if (String(r[2]) !== user.user_id) {
+    return { ok: false, error: 'আপনি শুধু নিজের পাঠানো রিকোয়েস্ট বাতিল করতে পারবেন' };
+  }
+  if (String(r[13]) !== 'pending') {
+    return { ok: false, error: 'শুধু পেন্ডিং রিকোয়েস্ট বাতিল করা যায় (' + r[13] + ')' };
+  }
+
+  var now = Date.now();
+  prSh.getRange(rowObj.rowIndex, 14, 1, 6).setValues([['cancelled', 'সদস্য নিজে বাতিল করেছেন', user.name, '', r[17], now]]);
+  appendAudit_(ctx.ss, user, 'PAY_REQ_CANCEL', reqId, { amount: r[5] });
+  return { ok: true, status: 'cancelled', message: 'আপনার পেমেন্ট রিকোয়েস্ট বাতিল করা হয়েছে ✓' };
+}

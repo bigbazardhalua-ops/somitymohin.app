@@ -1,4 +1,4 @@
-const CACHE_NAME = 'friends-somity-v2.1.2';
+const CACHE_NAME = 'friends-somity-v2.1.4';
 const ASSETS = [
   './', './index.html', './style.css', './app.bundle.js', './manifest.json',
   './icon-192.png',

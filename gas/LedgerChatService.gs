@@ -442,6 +442,51 @@ function handleSyncPushQueue_(user, body) {
       }
       applied.push(uuid);
 
+    } else if (kind === 'chat_unsend') {
+      var cShU = ss.getSheetByName('Chat_Messages');
+      if (cShU.getLastColumn() < 12 || String(cShU.getRange(1, 12).getValue()) !== 'meta_json') {
+        cShU.getRange(1, 12).setValue('meta_json');
+      }
+      var uRow = findRowByCol_(cShU, 0, p.msg_id);
+      if (uRow) {
+        var uCh = String(uRow.values[2] || 'general');
+        var isDmMsg = uCh.indexOf('dm::') === 0 || uCh.indexOf('dm_') === 0;
+        var isOwnerOrAdmin = ['owner', 'admin'].indexOf(perm.role) !== -1;
+        var isSender = String(uRow.values[3]) === user.user_id;
+        if (isSender || (!isDmMsg && isOwnerOrAdmin)) {
+          var uMeta = safeJson_(uRow.values[11], {});
+          delete uMeta.media_type;
+          delete uMeta.media_url;
+          uMeta.deleted_for_all = true;
+          uMeta.deleted_by = user.name;
+          uMeta.deleted_at = now;
+          cShU.getRange(uRow.rowIndex, 6).setValue('');
+          cShU.getRange(uRow.rowIndex, 8).setValue('');
+          cShU.getRange(uRow.rowIndex, 9).setValue('no');
+          cShU.getRange(uRow.rowIndex, 11, 1, 2).setValues([[now, JSON.stringify(uMeta)]]);
+        }
+      }
+      applied.push(uuid);
+
+    } else if (kind === 'chat_edit') {
+      var cShE = ss.getSheetByName('Chat_Messages');
+      if (cShE.getLastColumn() < 12 || String(cShE.getRange(1, 12).getValue()) !== 'meta_json') {
+        cShE.getRange(1, 12).setValue('meta_json');
+      }
+      var eRow = findRowByCol_(cShE, 0, p.msg_id);
+      if (eRow && String(eRow.values[3]) === user.user_id) {
+        var createdTs = Number(eRow.values[9] || 0);
+        var eMeta = safeJson_(eRow.values[11], {});
+        var nextText = String(p.text || '').trim().slice(0, 2400);
+        if (!eMeta.deleted_for_all && nextText && (now - createdTs) <= 900000) {
+          eMeta.edited_at = now;
+          if (p.encrypted !== undefined) eMeta.encrypted = !!p.encrypted;
+          cShE.getRange(eRow.rowIndex, 6).setValue(nextText);
+          cShE.getRange(eRow.rowIndex, 11, 1, 2).setValues([[now, JSON.stringify(eMeta)]]);
+        }
+      }
+      applied.push(uuid);
+
     } else if (kind === 'poll_vote') {
       var cSh2 = ss.getSheetByName('Chat_Messages');
       var mRow = findRowByCol_(cSh2, 0, p.msg_id);

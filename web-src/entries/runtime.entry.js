@@ -37,8 +37,19 @@
       };
       if (syncBtn) {
         syncBtn.onclick = function() {
-          FS.UI.toast('সিঙ্ক হচ্ছে...');
-          FS.App.refreshActive(true);
+          var sNow = FS.Auth ? FS.Auth.getSession() : null;
+          var uidNow = sNow && sNow.user ? sNow.user.user_id : '';
+          var pendNow = (uidNow && FS.App.activeSomityId && FS.Sync) ? FS.Sync.getPendingCount(uidNow, FS.App.activeSomityId) : 0;
+          if (pendNow > 0) {
+            FS.App.openSyncQueueModal(FS.App.activeSomityId);
+          } else {
+            FS.UI.toast('সিঙ্ক হচ্ছে...');
+            FS.App.refreshActive(true);
+          }
+        };
+        syncBtn.oncontextmenu = function(e) {
+          if (e && e.preventDefault) e.preventDefault();
+          if (FS.App.activeSomityId) FS.App.openSyncQueueModal(FS.App.activeSomityId);
         };
       }
       document.getElementById('btn-theme-toggle').onclick = function() {
@@ -94,6 +105,72 @@
       if (themeBtn) themeBtn.innerHTML = FSIcons.svg(FS.getTheme() === 'dark-glass' ? 'sun' : 'moon', 18);
     },
 
+    openSyncQueueModal: function(somityId) {
+      var session = FS.Auth ? FS.Auth.getSession() : null;
+      var sid = somityId || FS.App.activeSomityId;
+      if (!session || !session.user || !sid) return;
+      var uid = session.user.user_id;
+      var q = FS.Store.getQueue(uid, sid) || [];
+      var KIND_LABELS = {
+        ledger_add: 'লেনদেন / কিস্তি এন্ট্রি',
+        ledger_void: 'লেনদেন বাতিল (Void)',
+        loan_create: 'নতুন ঋণ এন্ট্রি',
+        loan_repay: 'ঋণের কিস্তি পরিশোধ',
+        dividend_distribute: 'লভ্যাংশ বণ্টন',
+        scheme_upsert: 'টান / DPS / FDR আপডেট',
+        chat_send: 'চ্যাট বার্তা',
+        chat_react: 'চ্যাট রিঅ্যাকশন',
+        chat_pin: 'নোটিশ পিন',
+        poll_vote: 'ভোট প্রদান'
+      };
+      var rowsHtml = q.length === 0
+        ? '<div class="neo-inset muted-center" style="color:var(--accent-green);font-weight:700;">কোনো অফলাইন পেন্ডিং এন্ট্রি নেই — সব ডেটা সিঙ্কড ✓</div>'
+        : q.map(function(op) {
+            var p = op.payload || {};
+            var desc = p.amount ? (FS.taka(p.amount) + (p.period ? ' • ' + FS.toBn(p.period) : '')) : (p.text ? String(p.text).slice(0, 45) : (p.note || ''));
+            return '<div class="neo-inset row-between" style="margin-bottom:7px;font-size:12px;gap:8px;">' +
+              '<div><strong>' + FS.esc(KIND_LABELS[op.kind] || op.kind) + '</strong>' +
+                (desc ? '<div class="muted">' + FS.esc(desc) + '</div>' : '') +
+                '<div class="muted" style="font-size:11px;">' + FS.formatDateBn(op.created_at || Date.now()) + '</div></div>' +
+              '<button type="button" class="btn btn-sm btn-danger" data-sq-del="' + FS.esc(op.client_uuid) + '">মুছুন</button>' +
+            '</div>';
+          }).join('');
+
+      FS.UI.openModal('অফলাইন সিঙ্ক কিউ (' + FS.toBn(q.length) + ')',
+        '<div class="muted" style="margin-bottom:10px;font-size:12px;">নেট না থাকলে এন্ট্রিগুলো এখানে জমা থাকে। কোনো এন্ট্রি আটকে গেলে সেটি মুছে বাকিগুলো সিঙ্ক করতে পারবেন।</div>' +
+        '<div style="max-height:46vh;overflow-y:auto;">' + rowsHtml + '</div>' +
+        '<button id="btn-sq-retry" class="btn btn-green" style="width:100%;margin-top:12px;">এখনই সার্ভারে সিঙ্ক করুন ✓</button>',
+        function(root) {
+          document.getElementById('btn-sq-retry').onclick = async function() {
+            var b = document.getElementById('btn-sq-retry');
+            b.disabled = true; b.textContent = 'সিঙ্ক হচ্ছে...';
+            var r = await FS.Sync.flushAndPull(sid, true);
+            b.disabled = false; b.textContent = 'এখনই সার্ভারে সিঙ্ক করুন ✓';
+            FS.App.updateSyncIndicator();
+            FS.App.renderCurrentTab();
+            if (r && r.ok) {
+              FS.UI.closeModal();
+              FS.UI.toast(r.pending > 0 ? (FS.toBn(r.pending) + 'টি এন্ট্রি এখনো বাকি আছে') : 'সব অফলাইন এন্ট্রি সফলভাবে সিঙ্ক হয়েছে ✓');
+            } else {
+              FS.UI.toast((r && r.error) || 'সিঙ্ক করা যায়নি, নেট সংযোগ দেখুন');
+            }
+          };
+          root.querySelectorAll('[data-sq-del]').forEach(function(btn) {
+            btn.onclick = function() {
+              var cid = btn.getAttribute('data-sq-del');
+              FS.UI.confirmModal('পেন্ডিং এন্ট্রি মুছুন', 'আপনি কি এই আটকে থাকা অফলাইন এন্ট্রিটি কিউ থেকে মুছে ফেলতে চান?', 'হ্যাঁ, মুছুন', function() {
+                var curQ = (FS.Store.getQueue(uid, sid) || []).filter(function(x) { return x.client_uuid !== cid; });
+                FS.Store.saveQueue(uid, sid, curQ);
+                FS.App.updateSyncIndicator();
+                FS.UI.toast('অফলাইন এন্ট্রি কিউ থেকে মোছা হয়েছে');
+                FS.App.openSyncQueueModal(sid);
+              }, true);
+            };
+          });
+        }
+      );
+    },
+
     updateSyncIndicator: function() {
       var syncBtn = document.getElementById('btn-sync-now');
       if (!syncBtn) return;
@@ -101,7 +178,7 @@
       var uid = session && session.user ? session.user.user_id : '';
       var p = (uid && FS.App.activeSomityId) ? FS.Sync.getPendingCount(uid, FS.App.activeSomityId) : 0;
       syncBtn.style.color = p > 0 ? '#FA5238' : '';
-      syncBtn.title = p > 0 ? (FS.toBn(p) + 'টি অফলাইন এন্ট্রি পেন্ডিং — ট্যাপ করে সিঙ্ক করুন') : 'সব ডেটা সিঙ্কড';
+      syncBtn.title = p > 0 ? (FS.toBn(p) + 'টি অফলাইন এন্ট্রি পেন্ডিং — ট্যাপ করে সিঙ্ক/কিউ দেখুন') : 'সব ডেটা সিঙ্কড';
     },
 
     updateUnreadBadge: function() {
@@ -430,7 +507,7 @@
     }
   };
 
-  global.openFromAndroidNotification = function(somityId, tab) {
+  global.openFromAndroidNotification = function(somityId, tab, channel, peerUid) {
     if (tab === 'app_admin' && FS.Auth && FS.Auth.isAppAdmin()) {
       FS.App.openAppAdmin();
       return;
@@ -439,7 +516,13 @@
       FS.App.backToLauncher();
       return;
     }
-    if (somityId) FS.App.openSomity(somityId, tab || 'chat');
+    if (somityId) {
+      var targetTab = tab || 'chat';
+      if (targetTab === 'chat' && FS.Chat && typeof FS.Chat.prepareDeepLinkTarget === 'function') {
+        FS.Chat.prepareDeepLinkTarget(somityId, channel || '', peerUid || '');
+      }
+      FS.App.openSomity(somityId, targetTab);
+    }
   };
 
   var lastBackPressTs = 0;
@@ -462,6 +545,10 @@
     }
     // 4. Inside a Somity workspace
     if (FS.App.activeSomityId) {
+      if (FS.App.activeTab === 'chat' && FS.Chat && typeof FS.Chat.hasActiveSelection === 'function' && FS.Chat.hasActiveSelection()) {
+        FS.Chat.clearSelection();
+        return 'clear_chat_selection';
+      }
       if (FS.App.activeTab === 'chat' && FS.Chat && typeof FS.Chat.isInDmRoom === 'function' && FS.Chat.isInDmRoom()) {
         FS.Chat.exitDmRoom();
         return 'exit_dm';

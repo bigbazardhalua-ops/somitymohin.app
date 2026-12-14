@@ -32,6 +32,8 @@ const JS_ORDER = [
   'modules/ledger/loans.js',
   'modules/ledger/schemes-audit.js',
   'modules/ledger/index.js',
+  'modules/chat/actions.js',
+  'modules/chat/inbox.js',
   'modules/chat/index.js',
   'modules/reports/index.js',
   'modules/pro-tools/index.js',
@@ -71,10 +73,10 @@ let cssBundle = '';
 for (const f of fs.readdirSync(cssDir).filter(x => x.endsWith('.css')).sort()) {
   cssBundle += '\n' + fs.readFileSync(path.join(cssDir, f), 'utf8');
 }
-fs.writeFileSync(path.join(OUT_DIR, 'style.css'), '/* Friends Somity v2.1.2 */\n' + compactCss(cssBundle) + '\n', 'utf8');
+fs.writeFileSync(path.join(OUT_DIR, 'style.css'), '/* Friends Somity v2.1.4 */\n' + compactCss(cssBundle) + '\n', 'utf8');
 
 const modeLabel = IS_PROD ? 'PRODUCTION (Stripped)' : 'DEV/TEST (With Local Simulator)';
-let jsBundle = `/* Friends Somity v2.1.2 ${modeLabel} */\n"use strict";\n`;
+let jsBundle = `/* Friends Somity v2.1.4 ${modeLabel} */\n"use strict";\n`;
 let included = 0;
 for (const rel of JS_ORDER) {
   if (IS_PROD && DEV_ONLY_MODULES.has(rel)) continue;

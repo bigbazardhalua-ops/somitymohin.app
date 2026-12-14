@@ -310,12 +310,15 @@
       var reqsHtml = myReqs.length ? (
         '<div style="margin-top:14px;"><div class="field-lbl">আমার সাম্প্রতিক রিকোয়েস্ট (' + FS.toBn(myReqs.length) + ')</div>' +
         myReqs.map(function(r) {
-          var bCls = r.status === 'approved' ? 'badge-green' : (r.status === 'rejected' ? 'badge-coral' : 'badge-blue');
-          var bLbl = r.status === 'approved' ? 'অনুমোদিত ✓' : (r.status === 'rejected' ? 'বাতিল' : 'পেন্ডিং');
-          return '<div class="neo-inset row-between" style="margin-bottom:6px;font-size:12px;">' +
+          var bCls = r.status === 'approved' ? 'badge-green' : ((r.status === 'rejected' || r.status === 'cancelled') ? 'badge-coral' : 'badge-blue');
+          var bLbl = r.status === 'approved' ? 'অনুমোদিত ✓' : (r.status === 'cancelled' ? 'বাতিলকৃত' : (r.status === 'rejected' ? 'বাতিল' : 'পেন্ডিং'));
+          return '<div class="neo-inset row-between" style="margin-bottom:6px;font-size:12px;gap:6px;">' +
             '<div><strong>' + FS.taka(r.amount) + '</strong> (' + FS.esc(FS.WALLET_LABELS[r.method] || r.method) + ')' +
             '<div class="muted">' + FS.formatDateBn(r.created_at) + (r.trx_id ? ' • Trx: ' + FS.esc(r.trx_id) : '') + (r.admin_note ? ' • ' + FS.esc(r.admin_note) : '') + '</div></div>' +
-            '<span class="badge ' + bCls + '">' + bLbl + '</span>' +
+            '<div class="row-gap" style="gap:5px;">' +
+              '<span class="badge ' + bCls + '">' + bLbl + '</span>' +
+              (r.status === 'pending' ? '<button type="button" class="btn btn-sm btn-danger" style="padding:3px 7px;font-size:11px;" data-sp-cancel="' + FS.esc(r.req_id) + '">বাতিল</button>' : '') +
+            '</div>' +
           '</div>';
         }).join('') + '</div>'
       ) : '';
@@ -394,6 +397,16 @@
             b.onclick = function() {
               document.getElementById('sp-amt').value = b.getAttribute('data-qchip');
               updSim();
+            };
+          });
+          root.querySelectorAll('[data-sp-cancel]').forEach(function(b) {
+            b.onclick = function() {
+              var rid = b.getAttribute('data-sp-cancel');
+              FS.UI.confirmModal('রিকোয়েস্ট বাতিল', 'আপনি কি আপনার এই পেন্ডিং পেমেন্ট রিকোয়েস্টটি বাতিল করতে চান?', 'হ্যাঁ, বাতিল করুন', async function() {
+                var r = await FS.Api.call('pay_req_cancel', { somity_id: FS.App.activeSomityId, req_id: rid });
+                FS.UI.toast(r.ok ? r.message : (r.error || 'বাতিল করতে ব্যর্থ'));
+                if (r.ok) FS.App.refreshActive(true);
+              }, true);
             };
           });
           root.querySelectorAll('[data-copy-acc]').forEach(function(b) {

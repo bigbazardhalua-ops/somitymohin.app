@@ -4,7 +4,7 @@
  * Security: Zero hardcoded Sheet/Folder IDs or tokens. Run setupMasterDatabase() once.
  */
 
-var FS_VERSION_ = '2.1.2';
+var FS_VERSION_ = '2.1.4';
 var DEFAULT_SUPER_ADMIN_PHONE_ = '01820906716';
 var SESSION_TTL_MS_ = 30 * 86400000;
 var SESSION_REFRESH_THRESHOLD_MS_ = 15 * 86400000;
@@ -174,7 +174,7 @@ function doPost(e) {
       case 'admin_quota_review':
         return jsonOut_(withLock_(function() { return handleAdminQuotaReview_(user, body); }));
       case 'admin_overview':
-        return jsonOut_(handleAppAdminOverview_(user));
+        return jsonOut_(handleAppAdminOverview_(user, body));
       case 'admin_update_config':
         return jsonOut_(withLock_(function() { return handleAppAdminUpdateConfig_(user, body); }));
       case 'admin_set_somity_status':
@@ -203,6 +203,8 @@ function doPost(e) {
         return jsonOut_(withSomityLock_(body.somity_id, function() { return handlePayReqSubmit_(user, body); }));
       case 'pay_req_review':
         return jsonOut_(withSomityLock_(body.somity_id, function() { return handlePayReqReview_(user, body); }));
+      case 'pay_req_cancel':
+        return jsonOut_(withSomityLock_(body.somity_id, function() { return handlePayReqCancel_(user, body); }));
       case 'bank_req_submit':
         return jsonOut_(withSomityLock_(body.somity_id, function() { return handleBankReqSubmit_(user, body); }));
       case 'bank_req_review':
@@ -231,6 +233,8 @@ function doPost(e) {
         return jsonOut_(withSomityLock_(body.somity_id, function() { return handleLoanReqGuarantorRespond_(user, body); }));
       case 'loan_req_review':
         return jsonOut_(withSomityLock_(body.somity_id, function() { return handleLoanReqReview_(user, body); }));
+      case 'loan_req_cancel':
+        return jsonOut_(withSomityLock_(body.somity_id, function() { return handleLoanReqCancel_(user, body); }));
       case 'phone_change_request':
         return jsonOut_(withLock_(function() { return handlePhoneChangeRequest_(user, body); }));
       case 'admin_phone_change_review':
@@ -643,11 +647,23 @@ function handleUserPrefsSave_(user, body) {
   if (!uRow) return { ok: false, error: 'ইউজার পাওয়া যায়নি' };
 
   var cur = parseUserPrefs_(uRow.values[10]);
-  var allowed = ['theme', 'ui_mode', 'ws_view', 'voice_notif_enabled', 'chat_sound', 'onboarding_seen_v1'];
+  var allowed = ['theme', 'ui_mode', 'ws_view', 'voice_notif_enabled', 'chat_sound', 'onboarding_seen_v1', 'chat_hidden_ids', 'chat_cleared_map'];
   allowed.forEach(function(k) {
-    if (patch[k] !== undefined) cur[k] = patch[k];
+    if (patch[k] === undefined) return;
+    if (k === 'chat_hidden_ids' && Array.isArray(patch[k])) {
+      cur[k] = patch[k].map(function(x) { return String(x || ''); }).filter(Boolean).slice(-200);
+    } else if (k === 'chat_cleared_map' && patch[k] && typeof patch[k] === 'object' && !Array.isArray(patch[k])) {
+      var cleanMap = {};
+      Object.keys(patch[k]).slice(-80).forEach(function(ck) {
+        var v = Number(patch[k][ck] || 0);
+        if (v > 0) cleanMap[String(ck).slice(0, 80)] = v;
+      });
+      cur[k] = cleanMap;
+    } else {
+      cur[k] = patch[k];
+    }
   });
-  var serialized = JSON.stringify(cur).slice(0, 2000);
+  var serialized = JSON.stringify(cur).slice(0, 12000);
   usersSh.getRange(uRow.rowIndex, 11).setValue(serialized);
   return { ok: true, user_prefs: cur };
 }
