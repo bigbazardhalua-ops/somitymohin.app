@@ -197,7 +197,7 @@ function buildDashboardSheet_(ss, somName, inviteCode, instAmt, dueDay, members,
     allLedger.forEach(function(t) {
       var mid = String(t.member_id || '');
       var amt = Number(t.amount || 0);
-      if (['installment', 'deposit', 'onetime_capital', 'dividend'].indexOf(String(t.type)) !== -1) {
+      if (['installment', 'deposit', 'onetime_capital', 'dividend', 'dividend_reinvest'].indexOf(String(t.type)) !== -1) {
         depTotals[mid] = (depTotals[mid] || 0) + amt;
         lastDates[mid] = Math.max(lastDates[mid] || 0, Number(t.created_at || 0));
       } else if (['withdraw', 'loan_disburse'].indexOf(String(t.type)) !== -1) {
@@ -523,7 +523,7 @@ function buildIndividualMemberSheet_(ss, somName, tabName, member, idx, txList, 
     if (i < sortedTx.length) {
       var tx = sortedTx[i];
       var dStr = tx.created_at ? Utilities.formatDate(new Date(Number(tx.created_at)), 'Asia/Dhaka', 'yyyy-MM-dd') : '';
-      var isIn = ['installment', 'deposit', 'onetime_capital', 'dividend', 'loan_repay', 'fine'].indexOf(String(tx.type)) !== -1;
+      var isIn = ['installment', 'deposit', 'onetime_capital', 'dividend', 'dividend_reinvest', 'loan_repay', 'fine'].indexOf(String(tx.type)) !== -1;
       var isOut = ['withdraw', 'loan_disburse'].indexOf(String(tx.type)) !== -1;
       var depVal = isIn ? Number(tx.amount || 0) : '';
       var outVal = isOut ? Number(tx.amount || 0) : '';
@@ -572,7 +572,7 @@ function appendTxToMemberSheet_(ss, memberId, tx) {
   }
   var seq = targetRow - 10;
   var dStr = Utilities.formatDate(new Date(Number(tx.created_at || Date.now())), 'Asia/Dhaka', 'yyyy-MM-dd');
-  var isIn = ['installment', 'deposit', 'onetime_capital', 'dividend', 'loan_repay', 'fine'].indexOf(String(tx.type)) !== -1;
+  var isIn = ['installment', 'deposit', 'onetime_capital', 'dividend', 'dividend_reinvest', 'loan_repay', 'fine'].indexOf(String(tx.type)) !== -1;
   var isOut = ['withdraw', 'loan_disburse'].indexOf(String(tx.type)) !== -1;
 
   sh.getRange(targetRow, 1).setValue(seq);

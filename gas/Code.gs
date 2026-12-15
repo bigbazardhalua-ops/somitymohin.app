@@ -4,7 +4,7 @@
  * Security: Zero hardcoded Sheet/Folder IDs or tokens. Run setupMasterDatabase() once.
  */
 
-var FS_VERSION_ = '2.1.4';
+var FS_VERSION_ = '2.1.8';
 var DEFAULT_SUPER_ADMIN_PHONE_ = '01820906716';
 var SESSION_TTL_MS_ = 30 * 86400000;
 var SESSION_REFRESH_THRESHOLD_MS_ = 15 * 86400000;
@@ -34,8 +34,8 @@ function setupMasterDatabase() {
   }
 
   var schema = {
-    Users: ['user_id', 'phone', 'name', 'pass_hash', 'salt', 'recovery_hash', 'token_hash', 'token_exp', 'created_at', 'must_change_pin', 'prefs_json'],
-    Somities: ['somity_id', 'name', 'invite_code', 'sheet_id', 'folder_id', 'icon_url', 'owner_id', 'status', 'created_at'],
+    Users: ['user_id', 'phone', 'name', 'pass_hash', 'salt', 'recovery_hash', 'token_hash', 'token_exp', 'created_at', 'must_change_pin', 'prefs_json', 'last_active_at'],
+    Somities: ['somity_id', 'name', 'invite_code', 'sheet_id', 'folder_id', 'icon_url', 'owner_id', 'status', 'created_at', 'meta_json'],
     Memberships: ['map_id', 'phone', 'user_id', 'somity_id', 'role', 'status', 'joined_at'],
     Join_Requests: ['req_id', 'somity_id', 'user_id', 'phone', 'name', 'note', 'status', 'created_at'],
     Pin_Resets: ['reset_id', 'phone', 'somity_id', 'code_hash', 'issued_by', 'expires_at', 'used'],
@@ -187,6 +187,18 @@ function doPost(e) {
         return jsonOut_(withLock_(function() { return handleClientErrorReport_(user, body); }));
       case 'admin_crash_logs_clear':
         return jsonOut_(withLock_(function() { return handleAdminClearCrashLogs_(user); }));
+      case 'admin_somity_users':
+        return jsonOut_(handleAppAdminSomityUsers_(user, body));
+      case 'admin_users_list':
+        return jsonOut_(handleAppAdminUsersList_(user, body));
+      case 'admin_user_force_logout':
+        return jsonOut_(withLock_(function() { return handleAppAdminForceLogout_(user, body); }));
+      case 'admin_user_temp_pin':
+        return jsonOut_(withLock_(function() { return handleAppAdminSetTempPin_(user, body); }));
+      case 'admin_set_somity_meta':
+        return jsonOut_(withLock_(function() { return handleAppAdminSetSomityMeta_(user, body); }));
+      case 'admin_toggle_keep_warm':
+        return jsonOut_(withLock_(function() { return handleAppAdminToggleKeepWarm_(user, body); }));
       case 'sheet_rebuild':
         return jsonOut_(withSomityLock_(body.somity_id, function() { return handleSheetRebuild_(user, body); }));
       case 'sheet_handover_request':
@@ -243,6 +255,10 @@ function doPost(e) {
         return jsonOut_(withSomityLock_(body.somity_id, function() { return handleFineWaiverAdd_(user, body); }));
       case 'meeting_save':
         return jsonOut_(withSomityLock_(body.somity_id, function() { return handleMeetingSave_(user, body); }));
+      case 'meeting_rsvp':
+        return jsonOut_(withSomityLock_(body.somity_id, function() { return handleMeetingRsvp_(user, body); }));
+      case 'meeting_question_add':
+        return jsonOut_(withSomityLock_(body.somity_id, function() { return handleMeetingQuestionAdd_(user, body); }));
       case 'share_transfer_save':
         return jsonOut_(withSomityLock_(body.somity_id, function() { return handleShareTransferSave_(user, body); }));
       case 'committee_save':
@@ -251,6 +267,14 @@ function doPost(e) {
         return jsonOut_(withSomityLock_(body.somity_id, function() { return handleExitSettlementExecute_(user, body); }));
       case 'fiscal_year_close':
         return jsonOut_(withSomityLock_(body.somity_id, function() { return handleFiscalYearClose_(user, body); }));
+      case 'maker_checker_submit':
+        return jsonOut_(withSomityLock_(body.somity_id, function() { return handleMakerCheckerSubmit_(user, body); }));
+      case 'maker_checker_review':
+        return jsonOut_(withSomityLock_(body.somity_id, function() { return handleMakerCheckerReview_(user, body); }));
+      case 'doc_vault_save':
+        return jsonOut_(withSomityLock_(body.somity_id, function() { return handleDocVaultSave_(user, body); }));
+      case 'doc_vault_delete':
+        return jsonOut_(withSomityLock_(body.somity_id, function() { return handleDocVaultDelete_(user, body); }));
       case 'ledger_edit_safe':
         return jsonOut_(withSomityLock_(body.somity_id, function() { return handleLedgerEditSafe_(user, body); }));
       case 'fraud_scan':
@@ -294,7 +318,8 @@ function formatAdminPingEvent_(ev, scope) {
     join_req: [sname + ' — নতুন সদস্য আবেদন', 'একজন নতুন সদস্য যোগদানের আবেদন করেছেন', 'আপনার সমিতিতে নতুন সদস্য যোগদানের আবেদন এসেছে।'],
     bank_req: [sname + ' — ব্যাংক রিকোয়েস্ট', 'একজন সদস্য নতুন ব্যাংক অ্যাকাউন্ট রিকোয়েস্ট পাঠিয়েছেন', 'আপনার সমিতিতে নতুন ব্যাংক রিকোয়েস্ট এসেছে।'],
     loan_event: [sname + ' — ঋণ আপডেট', 'সমিতিতে নতুন ঋণ বা হাওলাত এন্ট্রি করা হয়েছে', 'আপনার সমিতিতে নতুন ঋণ এন্ট্রি হয়েছে।'],
-    loan_req: [sname + ' — নতুন ঋণ আবেদন', 'একজন সদস্য নতুন ঋণের জন্য আবেদন করেছেন', 'আপনার সমিতিতে নতুন ঋণের আবেদন এসেছে।']
+    loan_req: [sname + ' — নতুন ঋণ আবেদন', 'একজন সদস্য নতুন ঋণের জন্য আবেদন করেছেন', 'আপনার সমিতিতে নতুন ঋণের আবেদন এসেছে।'],
+    maker_checker_req: [sname + ' — বড় লেনদেন অনুমোদন', 'বড় অঙ্কের লেনদেনে ২য় অনুমোদন (Maker-Checker) প্রয়োজন', 'আপনার সমিতিতে বড় লেনদেনের অনুমোদন অনুরোধ এসেছে।']
   };
   var meta = table[t] || ['অ্যাডমিন নোটিশ', 'নতুন রিকোয়েস্ট এসেছে', 'নতুন রিকোয়েস্ট এসেছে। অনুগ্রহ করে অ্যাপ দেখুন।'];
   return {
@@ -423,6 +448,7 @@ function handleFastPing_(params) {
   adminIds.forEach(function(aid) { readRing('aping_som_' + aid, 'somity_admin'); });
   if (userUid) {
     if (reqPk && (reqPk === computePingKey_(userUid, false) || (wantAppAdmin && reqPk === computePingKey_(userUid, true)))) {
+      try { cache.put('seen_' + userUid, String(Date.now()), 21600); } catch (eP) {}
       readRing('aping_usr_' + userUid, 'user_invite');
     }
   }
@@ -540,7 +566,8 @@ function handleRegister_(body) {
   var tokenExp = now + SESSION_TTL_MS_;
 
   ensureUsersMustChangePinCol_(usersSh);
-  appendPlainTextRow_(usersSh, [userId, phone, name, passHash, salt, recHash, tokenHash, tokenExp, now, 'no', '{}'], [1]);
+  appendPlainTextRow_(usersSh, [userId, phone, name, passHash, salt, recHash, tokenHash, tokenExp, now, 'no', '{}', now], [1]);
+  try { CacheService.getScriptCache().put('seen_' + userId, String(now), 21600); } catch (eP0) {}
 
   var linkedCount = autoLinkShadowMembers_(master, phone, userId);
   var userObj = { user_id: userId, phone: phone, name: name };
@@ -599,6 +626,7 @@ function handleLogin_(body) {
   var tokenHash = sha256Hex_(rawToken);
   var tokenExp = Date.now() + SESSION_TTL_MS_;
   usersSh.getRange(rowObj.rowIndex, 7, 1, 2).setValues([[tokenHash, tokenExp]]);
+  touchUserPresence_(String(r[0]), usersSh, rowObj.rowIndex, 0);
 
   var uid = String(r[0]);
   var normPh = normalizePhone_(r[1]);
@@ -630,6 +658,74 @@ function ensureUsersMustChangePinCol_(usersSh) {
   }
   if (usersSh.getLastColumn() < 11 || String(usersSh.getRange(1, 11).getValue()) !== 'prefs_json') {
     usersSh.getRange(1, 11).setValue('prefs_json');
+  }
+  if (usersSh.getLastColumn() < 12 || String(usersSh.getRange(1, 12).getValue()) !== 'last_active_at') {
+    usersSh.getRange(1, 12).setValue('last_active_at');
+  }
+}
+
+function ensureSomitiesMetaCol_(somSh) {
+  if (!somSh) return;
+  if (somSh.getLastColumn() < 10 || String(somSh.getRange(1, 10).getValue()) !== 'meta_json') {
+    somSh.getRange(1, 10).setValue('meta_json');
+  }
+}
+
+function getSomityMetaByRow_(rowVals) {
+  var m = safeJson_(rowVals && rowVals.length >= 10 ? rowVals[9] : '', {});
+  if (!m || typeof m !== 'object' || Array.isArray(m)) m = {};
+  return {
+    somity_notice: String(m.somity_notice || ''),
+    suspend_reason: String(m.suspend_reason || ''),
+    max_members: Math.max(0, Number(m.max_members || 0)),
+    expiry_date: String(m.expiry_date || ''),
+    last_backup_at: Number(m.last_backup_at || 0)
+  };
+}
+
+function patchSomityMeta_(master, somityId, patch) {
+  if (!master || !somityId || !patch) return null;
+  var sSh = master.getSheetByName('Somities');
+  ensureSomitiesMetaCol_(sSh);
+  var sRow = findRowByCol_(sSh, 0, somityId);
+  if (!sRow) return null;
+  var cur = getSomityMetaByRow_(sRow.values);
+  if (patch.somity_notice !== undefined) cur.somity_notice = String(patch.somity_notice || '').trim().slice(0, 400);
+  if (patch.suspend_reason !== undefined) cur.suspend_reason = String(patch.suspend_reason || '').trim().slice(0, 300);
+  if (patch.max_members !== undefined) cur.max_members = Math.max(0, Math.min(100000, Number(patch.max_members || 0)));
+  if (patch.expiry_date !== undefined) cur.expiry_date = String(patch.expiry_date || '').trim().slice(0, 20);
+  if (patch.last_backup_at !== undefined) cur.last_backup_at = Number(patch.last_backup_at || 0);
+  sSh.getRange(sRow.rowIndex, 10).setValue(JSON.stringify(cur));
+  return cur;
+}
+
+function checkSomityMemberLimit_(master, somityId) {
+  var sRow = findRowByCol_(master.getSheetByName('Somities'), 0, somityId);
+  if (!sRow) return { ok: true };
+  var meta = getSomityMetaByRow_(sRow.values);
+  if (!meta.max_members || meta.max_members <= 0) return { ok: true };
+  var mRows = master.getSheetByName('Memberships').getDataRange().getValues();
+  var activeCnt = 0;
+  for (var i = 1; i < mRows.length; i++) {
+    if (String(mRows[i][3]) === somityId && String(mRows[i][5]) === 'active') activeCnt++;
+  }
+  if (activeCnt >= meta.max_members) {
+    return { ok: false, error: 'এই সমিতির সর্বোচ্চ সদস্য সীমা (' + meta.max_members + ' জন) পূর্ণ হয়েছে। সীমা বাড়াতে অ্যাপ অ্যাডমিনের সাথে যোগাযোগ করুন।' };
+  }
+  return { ok: true };
+}
+
+function touchUserPresence_(userId, usersSh, rowIndex, prevSheetTs) {
+  var uid = String(userId || '').trim();
+  if (!uid) return;
+  var now = Date.now();
+  try { CacheService.getScriptCache().put('seen_' + uid, String(now), 21600); } catch (e) {}
+  // Throttled Sheet Write: persist to Users col 12 at most once every 15 minutes (zero sheet bloat!)
+  if (usersSh && rowIndex && (now - Number(prevSheetTs || 0) >= 900000)) {
+    try {
+      ensureUsersMustChangePinCol_(usersSh);
+      usersSh.getRange(rowIndex, 12).setValue(now);
+    } catch (e2) {}
   }
 }
 
@@ -852,6 +948,7 @@ function requireAuth_(body) {
   if (Number(r[7]) - now < SESSION_REFRESH_THRESHOLD_MS_) {
     usersSh.getRange(rowObj.rowIndex, 8).setValue(now + SESSION_TTL_MS_);
   }
+  touchUserPresence_(String(r[0]), usersSh, rowObj.rowIndex, r.length >= 12 ? r[11] : 0);
   return {
     ok: true,
     user: { user_id: String(r[0]), phone: normalizePhone_(r[1]), name: String(r[2]) }
@@ -864,8 +961,10 @@ function requireRole_(userId, somityId, allowedRoles) {
   var somRow = findRowByCol_(master.getSheetByName('Somities'), 0, somityId);
   if (!somRow) return { ok: false, error: 'সমিতি পাওয়া যায়নি' };
   var somStatus = String(somRow.values[7] || 'active');
+  var somMeta = getSomityMetaByRow_(somRow.values);
   if (somStatus === 'suspended') {
-    return { ok: false, error: 'এই সমিতিটি সাময়িকভাবে স্থগিত করা হয়েছে। অ্যাপ অ্যাডমিনের সাথে যোগাযোগ করুন।' };
+    var suspMsg = 'এই সমিতিটি সাময়িকভাবে স্থগিত করা হয়েছে।' + (somMeta.suspend_reason ? (' কারণ: ' + somMeta.suspend_reason) : ' অ্যাপ অ্যাডমিনের সাথে যোগাযোগ করুন।');
+    return { ok: false, error: suspMsg };
   }
 
   var rows = master.getSheetByName('Memberships').getDataRange().getValues();
@@ -873,7 +972,7 @@ function requireRole_(userId, somityId, allowedRoles) {
     if (String(rows[i][2]) === userId && String(rows[i][3]) === somityId && String(rows[i][5]) === 'active') {
       var role = String(rows[i][4]);
       if (!allowedRoles || allowedRoles.indexOf(role) !== -1) {
-        return { ok: true, role: role, somity_status: somStatus };
+        return { ok: true, role: role, somity_status: somStatus, somity_meta: somMeta };
       }
       return { ok: false, error: 'এই কাজের জন্য আপনার অনুমতি নেই (' + role + ')' };
     }

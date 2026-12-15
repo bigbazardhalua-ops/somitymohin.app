@@ -11,8 +11,10 @@
       var isOwner = state.role === 'owner';
       var recs = state.governance || [];
 
+      var pendMc = recs.filter(function(r) { return r.kind === 'maker_checker' && r.status === 'pending'; }).length;
       slot.innerHTML =
         '<div class="chip-bar">' +
+          '<button class="chip-btn ' + (subView === 'mc' ? 'active' : '') + '" data-gv="mc">অনুমোদন' + (pendMc > 0 ? (' (' + FS.toBn(pendMc) + ')') : '') + '</button>' +
           '<button class="chip-btn ' + (subView === 'meetings' ? 'active' : '') + '" data-gv="meetings">সভা ও AGM</button>' +
           '<button class="chip-btn ' + (subView === 'shares' ? 'active' : '') + '" data-gv="shares">শেয়ার হস্তান্তর</button>' +
           '<button class="chip-btn ' + (subView === 'fine' ? 'active' : '') + '" data-gv="fine">জরিমানা ও মওকুফ</button>' +
@@ -29,7 +31,8 @@
       });
 
       var body = document.getElementById('gov-body');
-      if (subView === 'meetings') renderMeetings(body, state, recs, isAdmin);
+      if (subView === 'mc' && FS._TrustVault) FS._TrustVault.renderMakerCheckerQueue(body, state);
+      else if (subView === 'meetings') renderMeetings(body, state, recs, isAdmin);
       else if (subView === 'shares') renderShareTransfers(body, state, recs, isAdmin);
       else if (subView === 'fine') renderFinePolicyWaivers(body, state, recs, isAdmin);
       else if (subView === 'committee') renderCommittee(body, state, isAdmin);
@@ -172,49 +175,75 @@
     var list = recs.filter(function(r) { return r.kind === 'meeting'; }).slice().reverse();
     body.innerHTML =
       '<div class="row-between" style="margin-bottom:10px;">' +
-        '<strong>সভা ও রেজোলিউশন রেজিস্টার (' + FS.toBn(list.length) + ')</strong>' +
-        (isAdmin ? '<button id="btn-add-meet" class="btn btn-sm btn-coral">+ নতুন সভা</button>' : '') +
+        '<strong>সভা, শিডিউল ও RSVP (' + FS.toBn(list.length) + ')</strong>' +
+        '<div class="row-gap" style="gap:6px;">' +
+          '<button id="btn-agm-book" class="btn btn-sm btn-gold">AGM বই PDF</button>' +
+          (isAdmin ? '<button id="btn-add-meet" class="btn btn-sm btn-coral">+ নতুন সভা</button>' : '') +
+        '</div>' +
       '</div>' +
       (list.length === 0
-        ? '<div class="glass-card muted-center">এখনো কোনো সভা বা AGM সিদ্ধান্ত সংরক্ষণ করা হয়নি।</div>'
+        ? '<div class="glass-card muted-center">এখনো কোনো সভা বা AGM শিডিউল সংরক্ষণ করা হয়নি।</div>'
         : list.map(function(r) {
             var m = FS.safeJson(r.meta_json, {});
+            var rs = FS._DayTools ? FS._DayTools.summarizeRsvps(m) : { yesList: [], noList: [] };
+            var qCnt = Array.isArray(m.questions) ? m.questions.length : 0;
             var bCls = r.status === 'অনুমোদিত' ? 'badge-green' : (r.status === 'প্রত্যাখ্যাত' ? 'badge-coral' : 'badge-blue');
             return '<div class="neo-card">' +
               '<div class="row-between"><strong>' + FS.esc(r.title) + '</strong><span class="badge ' + bCls + '">' + FS.esc(r.status) + '</span></div>' +
-              '<div class="muted" style="margin-top:3px;">তারিখ: ' + FS.esc(r.record_date) + ' • উপস্থিতি: ' + FS.toBn(m.attendance || 0) + ' জন' + (m.proposer ? ' • প্রস্তাবক: ' + FS.esc(m.proposer) : '') + '</div>' +
-              '<div class="neo-inset" style="margin-top:8px;white-space:pre-wrap;font-size:12.5px;">' + FS.esc(m.decision || '') + '</div>' +
+              '<div class="muted" style="margin-top:3px;">তারিখ: ' + FS.esc(r.record_date) + (m.meet_time ? (' • ' + FS.esc(m.meet_time)) : '') + (m.venue ? (' • ' + FS.esc(m.venue)) : '') + '</div>' +
+              '<div class="muted" style="margin-top:2px;">উপস্থিতি: ' + FS.toBn(m.attendance || 0) + ' জন • RSVP (✓' + FS.toBn(rs.yesList.length) + ' / ✕' + FS.toBn(rs.noList.length) + ') • প্রশ্ন: ' + FS.toBn(qCnt) + 'টি</div>' +
+              (m.agenda ? '<div class="neo-inset" style="margin-top:7px;font-size:12px;"><strong>আলোচ্য বিষয়:</strong> ' + FS.esc(m.agenda) + '</div>' : '') +
+              (m.decision ? '<div class="neo-inset" style="margin-top:7px;white-space:pre-wrap;font-size:12.5px;">' + FS.esc(m.decision) + '</div>' : '') +
+              '<div style="text-align:right;margin-top:8px;"><button class="btn btn-sm btn-blue" data-mt-det="' + FS.esc(r.gov_id) + '">উপস্থিতি, কারণ ও প্রশ্ন (' + FS.toBn(qCnt) + ')</button></div>' +
             '</div>';
           }).join('')
       );
 
+    if (document.getElementById('btn-agm-book') && FS.Reports && typeof FS.Reports.openAgmReportBookModal === 'function') {
+      document.getElementById('btn-agm-book').onclick = function() { FS.Reports.openAgmReportBookModal(state); };
+    }
+    body.querySelectorAll('[data-mt-det]').forEach(function(btn) {
+      btn.onclick = function() {
+        var rec = list.find(function(x) { return x.gov_id === btn.getAttribute('data-mt-det'); });
+        if (rec && FS._DayTools) FS._DayTools.openMeetingDetailsModal(state, rec, isAdmin);
+      };
+    });
+
     if (document.getElementById('btn-add-meet')) {
       document.getElementById('btn-add-meet').onclick = function() {
-        FS.UI.openModal('নতুন সভা ও রেজোলিউশন রেকর্ড',
+        FS.UI.openModal('নতুন সভা শিডিউল / রেজোলিউশন',
           '<div class="grid-2">' +
             '<div><label class="field-lbl">সভা নম্বর</label><input id="mt-no" class="neo-input" value="AGM-' + FS.toBn(list.length + 1) + '" /></div>' +
             '<div><label class="field-lbl">তারিখ</label><input id="mt-date" type="date" class="neo-input" value="' + new Date().toISOString().slice(0, 10) + '" /></div>' +
           '</div>' +
           '<div class="grid-2">' +
-            '<div><label class="field-lbl">সভার ধরন</label><select id="mt-type" class="neo-select"><option>মাসিক</option><option>জরুরি</option><option>বার্ষিক সাধারণ সভা (AGM)</option></select></div>' +
-            '<div><label class="field-lbl">উপস্থিত সদস্য</label><input id="mt-att" type="number" class="neo-input" value="' + (state.members || []).filter(function(x) { return x.status === 'active'; }).length + '" /></div>' +
+            '<div><label class="field-lbl">সময় (ঐচ্ছিক)</label><input id="mt-time" class="neo-input" placeholder="যেমন: রাত ৮:০০" /></div>' +
+            '<div><label class="field-lbl">স্থান / মাধ্যম</label><input id="mt-venue" class="neo-input" placeholder="যেমন: সমিতি অফিস / অনলাইন" /></div>' +
           '</div>' +
           '<div class="grid-2">' +
-            '<div><label class="field-lbl">প্রস্তাবক ও সমর্থক</label><input id="mt-prop" class="neo-input" placeholder="নাম লিখুন" /></div>' +
-            '<div><label class="field-lbl">অনুমোদন অবস্থা</label><select id="mt-st" class="neo-select"><option>অনুমোদিত</option><option>খসড়া</option><option>প্রত্যাখ্যাত</option></select></div>' +
+            '<div><label class="field-lbl">সভার ধরন</label><select id="mt-type" class="neo-select"><option>মাসিক</option><option>জরুরি</option><option>বার্ষিক সাধারণ সভা (AGM)</option></select></div>' +
+            '<div><label class="field-lbl">অবস্থা</label><select id="mt-st" class="neo-select"><option value="আসন্ন">আসন্ন (RSVP চালু)</option><option value="অনুমোদিত">অনুমোদিত (সম্পন্ন)</option><option value="খসড়া">খসড়া</option><option value="প্রত্যাখ্যাত">প্রত্যাখ্যাত</option></select></div>' +
           '</div>' +
-          '<label class="field-lbl">গৃহীত সিদ্ধান্তসমূহ *</label><textarea id="mt-dec" class="neo-textarea" rows="4" placeholder="১. ...&#10;২. ..."></textarea>' +
-          '<button id="btn-mt-save" class="btn btn-coral" style="width:100%;margin-top:14px;">সিদ্ধান্ত সংরক্ষণ করুন</button>',
+          '<div class="grid-2">' +
+            '<div><label class="field-lbl">উপস্থিত সদস্য (সম্পন্ন হলে)</label><input id="mt-att" type="number" class="neo-input" value="' + (state.members || []).filter(function(x) { return x.status === 'active'; }).length + '" /></div>' +
+            '<div><label class="field-lbl">প্রস্তাবক ও সমর্থক</label><input id="mt-prop" class="neo-input" placeholder="নাম লিখুন" /></div>' +
+          '</div>' +
+          '<label class="field-lbl">আলোচ্য বিষয় (Agenda)</label><input id="mt-agenda" class="neo-input" placeholder="যেমন: নতুন বিনিয়োগ ও বার্ষিক হিসাব অনুমোদন" />' +
+          '<label class="field-lbl">গৃহীত সিদ্ধান্তসমূহ (সম্পন্ন হলে আবশ্যক)</label><textarea id="mt-dec" class="neo-textarea" rows="3" placeholder="১. ...&#10;২. ..."></textarea>' +
+          '<button id="btn-mt-save" class="btn btn-coral" style="width:100%;margin-top:14px;">সভা সংরক্ষণ / প্রকাশ করুন ✓</button>',
           function() {
             document.getElementById('btn-mt-save').onclick = async function() {
               var r = await FS.Api.call('meeting_save', {
                 somity_id: FS.App.activeSomityId,
                 meet_no: document.getElementById('mt-no').value.trim(),
                 meet_date: document.getElementById('mt-date').value,
+                meet_time: document.getElementById('mt-time').value.trim(),
+                venue: document.getElementById('mt-venue').value.trim(),
                 meet_type: document.getElementById('mt-type').value,
                 attendance: Number(document.getElementById('mt-att').value || 0),
                 proposer: document.getElementById('mt-prop').value.trim(),
                 status: document.getElementById('mt-st').value,
+                agenda: document.getElementById('mt-agenda').value.trim(),
                 decision: document.getElementById('mt-dec').value.trim()
               });
               FS.UI.toast(r.ok ? r.message : (r.error || 'ব্যর্থ'));

@@ -142,7 +142,7 @@
   /* ==================== 3. DYNAMIC BRANDING & MODULE TOGGLE SETTINGS ==================== */
   function renderSettings(slot, state) {
     var st = state.settings || {};
-    var mods = Object.assign({ tan_somity: false, dps_fdr: false, officer_mode: false, office_finance: true, investments_land: true }, st.modules || {});
+    var mods = Object.assign({ tan_somity: false, dps_fdr: false, officer_mode: false, office_finance: true, investments_land: true, welfare_fund: false, doc_vault: true }, st.modules || {});
     var patch = {};
 
     slot.innerHTML =
@@ -168,6 +168,11 @@
           '<label class="field-lbl">১ শেয়ারের মূল্য (৳ — যেমন ১,০০,০০০)</label>' +
           '<input id="st-share-unit" type="number" class="neo-input" value="' + (st.share_unit_value || 100000) + '" />' +
         '</div>' +
+        '<div class="neo-inset" style="margin-top:10px;">' +
+          '<label class="field-lbl" style="margin-top:0;">বড় লেনদেনে ২ জনের অনুমোদন সীমা — Maker-Checker (৳)</label>' +
+          '<input id="st-mc-limit" type="number" class="neo-input" value="' + Number(st.maker_checker_limit || 0) + '" placeholder="০ = বন্ধ, যেমন: 10000" />' +
+          '<div class="muted" style="font-size:11px;margin-top:4px;">০ রাখলে বন্ধ থাকবে; ১০,০০০ দিলে ক্যাশিয়ার/স্টাফ ১০,০০০+ টাকার ব্যয়, উত্তোলন, ঋণ বা বিনিয়োগ করলে Owner/অন্য অ্যাডমিনের অনুমোদন লাগবে।</div>' +
+        '</div>' +
         '<label class="field-lbl">সমিতির আইকন / লোগো</label>' +
         '<div class="brand-asset-row"><img id="prev-icon" class="brand-asset-prev" src="' + FS.esc(st.icon_data_url || './icon-192.png') + '" alt="" /><input id="st-icon" type="file" accept="image/*" class="neo-input" style="flex:1;" /></div>' +
         '<label class="field-lbl">অফিশিয়াল সিল (PNG রসিদে অটো বসবে)</label>' +
@@ -189,7 +194,9 @@
         ['dps_fdr', 'DPS ও FDR (মেয়াদি আমানত)'],
         ['officer_mode', 'Officer / মাঠকর্মী আদায় ও হ্যান্ডওভার'],
         ['office_finance', 'সমিতির অফিস আয়-ব্যয়'],
-        ['investments_land', 'মাল্টি-ব্যাংক, বিনিয়োগ ও জমি মডিউল']
+        ['investments_land', 'মাল্টি-ব্যাংক, বিনিয়োগ ও জমি মডিউল'],
+        ['welfare_fund', 'কল্যাণ / জরুরি তহবিল (শেয়ার থেকে আলাদা)'],
+        ['doc_vault', 'সমিতির ডকুমেন্ট ও দলিল ভল্ট']
       ];
       document.getElementById('st-mod-box').innerHTML = list.map(function(d) {
         return '<div class="row-between"><span>' + d[1] + '</span>' +
@@ -226,6 +233,7 @@
       patch.max_loan_multiplier = Math.max(1, Number(document.getElementById('st-loanx').value || 3));
       patch.auto_decimal_shares = !!document.getElementById('st-dec-share').checked;
       patch.share_unit_value = Math.max(10, Number(document.getElementById('st-share-unit').value || 100000));
+      patch.maker_checker_limit = Math.max(0, Number(document.getElementById('st-mc-limit').value || 0));
       patch.modules = mods;
 
       var res = await FS.Api.call('somity_update_settings', { somity_id: FS.App.activeSomityId, settings: patch });

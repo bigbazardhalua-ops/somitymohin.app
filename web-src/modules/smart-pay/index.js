@@ -119,7 +119,7 @@
           monthlyPoolPaid += amt;
           var tp = FS.normalizePeriod(t.period);
           if (tp && (!earliestTxYm || tp < earliestTxYm)) earliestTxYm = tp;
-        } else if (t.type === 'onetime_capital') {
+        } else if (t.type === 'onetime_capital' || t.type === 'dividend_reinvest') {
           onetimeCapital += amt;
         } else if (t.type === 'withdraw') {
           withdrawn += amt;

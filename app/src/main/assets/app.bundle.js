@@ -1,10 +1,10 @@
-/* Friends Somity v2.1.4 PRODUCTION (Stripped) */
+/* Friends Somity v2.1.8 PRODUCTION (Stripped) */
 "use strict";
 (function(global) {
 'use strict';
 var BN_DIGITS = ['০', '১', '২', '৩', '৪', '৫', '৬', '৭', '৮', '৯'];
 var FS = global.FS = global.FS || {};
-FS.APP_VERSION = '2.1.4';
+FS.APP_VERSION = '2.1.8';
 FS.DEFAULT_API_URL = 'https://script.google.com/macros/s/AKfycbyPQbwYKMK0yrT7BDOvPCxZahBVBpcEfNxvUvi0oQvdIJ62PERDcZUMJ9usUGwaiT_fyg/exec';
 FS.STORAGE_PREFIX = 'fs_v1';
 FS.toBn = function(val) {
@@ -75,6 +75,22 @@ return parsed === null || parsed === undefined ? fallback : parsed;
 } catch (e) {
 return fallback;
 }
+};
+FS.formatLastActiveBn = function(ts) {
+var t = Number(ts || 0);
+if (!t || t <= 0) return { online: false, label: 'এখনো লগইন করেনি' };
+var diffMs = Math.max(0, Date.now() - t);
+var mins = Math.floor(diffMs / 60000);
+if (mins < 5) return { online: true, label: 'অনলাইন' };
+if (mins < 60) return { online: false, label: FS.toBn(mins) + ' মিনিট আগে' };
+var hrs = Math.floor(mins / 60);
+if (hrs < 24) return { online: false, label: FS.toBn(hrs) + ' ঘণ্টা আগে' };
+var days = Math.floor(hrs / 24);
+if (days < 30) return { online: false, label: FS.toBn(days) + ' দিন আগে' };
+var mos = Math.floor(days / 30);
+if (mos < 12) return { online: false, label: FS.toBn(mos) + ' মাস আগে' };
+var yrs = Math.floor(mos / 12);
+return { online: false, label: FS.toBn(yrs) + ' বছর আগে' };
 };
 FS.getApiUrl = function() {
 var stored = localStorage.getItem('fs_v1::global::api_url');
@@ -201,7 +217,11 @@ transfer_out: 'অ্যাকাউন্ট থেকে স্থানান
 asset_invest: 'বিনিয়োগ / জমি মূলধন',
 asset_return: 'বিনিয়োগ মূলধন ফেরত',
 invest_profit: 'বিনিয়োগ / সম্পদ লাভ',
-invest_loss: 'বিনিয়োগ / সম্পদ ক্ষতি'
+invest_loss: 'বিনিয়োগ / সম্পদ ক্ষতি',
+dividend_reinvest: 'লভ্যাংশ → মূলধনে যোগ',
+dividend_cash: 'লভ্যাংশ নগদ উত্তোলন',
+welfare_in: 'কল্যাণ তহবিল জমা',
+welfare_out: 'কল্যাণ তহবিল সাহায্য'
 };
 FS.INCOME_SECTORS = ['ব্যাংক সুদ', 'ভাড়া আয়', 'সেবা / ফি আয়', 'ব্যবসায়িক আয়', 'ভর্তি ফি / অনুদান', 'অন্যান্য আয়'];
 FS.getChatSound = function() {
@@ -1026,6 +1046,7 @@ var next = {
 role: pullRes.role || cur.role,
 my_perms: pullRes.my_perms || cur.my_perms || FS.getDefaultRolePerms(pullRes.role || cur.role),
 settings: pullRes.settings || cur.settings,
+somity_meta: pullRes.somity_meta || cur.somity_meta || {},
 policies: pullRes.policies && pullRes.policies.length ? pullRes.policies : cur.policies,
 policy_acks: pullRes.policy_acks || cur.policy_acks,
 accounts_summary: pullRes.accounts_summary || cur.accounts_summary || [],
@@ -1810,7 +1831,20 @@ FS.UI.openModal('লগইন সাহায্য ও নির্দেশি
 '<div class="neo-inset" style="font-size:12.5px;">' +
 '<strong>৩. নম্বর হারিয়ে গেলে বা লগইন সমস্যায়:</strong>' +
 '<div class="muted" style="margin-top:3px;">আপনার সমিতির সভাপতি/ক্যাশিয়ারের সাথে যোগাযোগ করুন। লগইন করার পর অ্যাকাউন্ট মেনু থেকে "নিরাপদ মোবাইল নম্বর পরিবর্তন" আবেদনও করতে পারবেন।</div>' +
-'</div>'
+'</div>' +
+(function() {
+var tUrl = (FS.Auth && FS.Auth.getAppConfig && FS.Auth.getAppConfig().tutorial_video_url) || '';
+return tUrl ? '<button id="btn-lh-video" class="btn btn-blue" style="width:100%;margin-top:12px;">ভিডিও টিউটোরিয়াল দেখুন (২-৩ মি.) ↗</button>' : '';
+})(),
+function() {
+if (document.getElementById('btn-lh-video')) {
+document.getElementById('btn-lh-video').onclick = function() {
+var u = FS.Auth.getAppConfig().tutorial_video_url;
+if (global.FriendsBridge && typeof global.FriendsBridge.openExternalUrl === 'function') global.FriendsBridge.openExternalUrl(u);
+else window.open(u, '_blank');
+};
+}
+}
 );
 },
 openOnboardingGuideModal: function() {
@@ -2013,6 +2047,7 @@ FS.UI.openModal('অ্যাকাউন্ট ও নিরাপত্তা'
 ? '<button id="btn-err-report" class="btn btn-sm" style="width:100%;margin-top:10px;">টেকনিক্যাল এরর রিপোর্ট পাঠান</button>'
 : '') +
 '<button id="btn-acc-guide" class="btn btn-sm btn-gold" style="width:100%;margin-top:10px;">অ্যাপ ব্যবহারের দ্রুত গাইড (৩ ধাপ)</button>' +
+((FS.Auth.getAppConfig().tutorial_video_url) ? '<button id="btn-acc-video" class="btn btn-sm btn-blue" style="width:100%;margin-top:8px;">ভিডিও টিউটোরিয়াল দেখুন (২-৩ মি.) ↗</button>' : '') +
 extraSomityHtml +
 '<button id="btn-acc-out" class="btn btn-danger" style="width:100%;margin-top:12px;">নিরাপদ লগআউট</button>',
 function() {
@@ -2110,6 +2145,13 @@ if (document.getElementById('btn-acc-guide')) {
 document.getElementById('btn-acc-guide').onclick = function() {
 FS.UI.closeModal();
 FS.Launcher.openOnboardingGuideModal();
+};
+}
+if (document.getElementById('btn-acc-video')) {
+document.getElementById('btn-acc-video').onclick = function() {
+var u = FS.Auth.getAppConfig().tutorial_video_url;
+if (global.FriendsBridge && typeof global.FriendsBridge.openExternalUrl === 'function') global.FriendsBridge.openExternalUrl(u);
+else window.open(u, '_blank');
 };
 }
 if (document.getElementById('btn-acc-create-som')) {
@@ -2679,6 +2721,268 @@ FS.App.route();
 (function(global) {
 'use strict';
 var FS = global.FS = global.FS || {};
+var userQuery = '';
+var userFilter = 'all'; // all | online | dau | inactive
+function presenceBadgeHtml(ts) {
+var p = FS.formatLastActiveBn ? FS.formatLastActiveBn(ts) : { online: false, label: '-' };
+return p.online
+? '<span class="badge badge-green">🟢 অনলাইন</span>'
+: '<span class="badge">⚪ ' + FS.esc(p.label) + '</span>';
+}
+function openTempPinModal(u) {
+FS.UI.openModal('ইমার্জেন্সি অস্থায়ী PIN — ' + (u.name || 'ইউজার'),
+'<div class="neo-inset muted" style="margin-bottom:10px;font-size:12px;">' +
+'অস্থায়ী PIN সেট করলে ইউজারের বর্তমান সেশন লগআউট হবে এবং প্রথম লগইনেই নতুন গোপন PIN সেট করতে হবে।' +
+'</div>' +
+'<div class="neo-inset" style="margin-bottom:10px;font-size:12.5px;">' +
+'<strong>' + FS.esc(u.name) + '</strong> • ' + FS.toBn(u.phone) +
+'</div>' +
+'<label class="field-lbl">নতুন অস্থায়ী PIN (কমপক্ষে ৪ ডিজিট) *</label>' +
+'<input id="sa-tpin-val" type="text" inputmode="numeric" class="neo-input" placeholder="যেমন: 4321" />' +
+'<button id="btn-sa-tpin-go" class="btn btn-coral" style="width:100%;margin-top:12px;">অস্থায়ী PIN সেট করুন</button>',
+function() {
+document.getElementById('btn-sa-tpin-go').onclick = async function() {
+var pin = document.getElementById('sa-tpin-val').value.trim();
+if (pin.length < 4) return FS.UI.toast('কমপক্ষে ৪ ডিজিটের PIN দিন');
+var b = document.getElementById('btn-sa-tpin-go');
+b.disabled = true; b.textContent = 'সেট হচ্ছে...';
+var pinH = await FS.Auth.hashPin(u.phone, pin);
+var r = await FS.Api.call('admin_user_temp_pin', { target_user_id: u.user_id, temp_pin: pin, temp_pin_hash: pinH });
+b.disabled = false; b.textContent = 'অস্থায়ী PIN সেট করুন';
+if (!r.ok) return FS.UI.toast(r.error || 'ব্যর্থ');
+FS.UI.closeModal();
+var msg = 'আসসালামু আলাইকুম ' + (u.name || '') + ', আপনার ফ্রেন্ডস সমবায় সমিতি অ্যাপের অস্থায়ী PIN: ' + pin + ' (মোবাইল: ' + u.phone + ')। প্রথম লগইনেই নতুন গোপন PIN সেট করুন।';
+FS.UI.openModal('অস্থায়ী PIN প্রস্তুত ✓',
+'<div class="neo-inset" style="margin-bottom:12px;font-size:13px;">' +
+'<div><strong>ইউজার:</strong> ' + FS.esc(u.name) + ' (' + FS.toBn(u.phone) + ')</div>' +
+'<div><strong>অস্থায়ী PIN:</strong> <span class="badge badge-coral">' + FS.esc(pin) + '</span></div>' +
+'</div>' +
+'<div class="grid-2" style="gap:8px;">' +
+'<button id="btn-satp-sms" class="btn btn-sm btn-blue">SMS পাঠান</button>' +
+'<button id="btn-satp-wa" class="btn btn-sm btn-green">WhatsApp পাঠান</button>' +
+'</div>',
+function() {
+document.getElementById('btn-satp-sms').onclick = function() { FS.UI.sendFreeSms(u.phone, msg); };
+document.getElementById('btn-satp-wa').onclick = function() { FS.UI.sendFreeWhatsApp(u.phone, msg); };
+}
+);
+};
+}
+);
+}
+function openSomityUsersModal(somityObj) {
+FS.UI.openModal('সদস্য ও অ্যাক্টিভিটি — ' + (somityObj.name || 'সমিতি'),
+'<div id="sa-su-root"><div class="neo-inset muted-center">সদস্যদের লাইভ স্ট্যাটাস লোড হচ্ছে...</div></div>',
+async function() {
+var r = await FS.Api.call('admin_somity_users', { somity_id: somityObj.somity_id });
+var root = document.getElementById('sa-su-root');
+if (!root) return;
+if (!r || !r.ok) {
+root.innerHTML = '<div class="neo-inset muted-center">' + FS.esc((r && r.error) || 'লোড ব্যর্থ') + '</div>';
+return;
+}
+var users = r.users || [];
+root.innerHTML =
+'<div class="grid-2" style="margin-bottom:10px;">' +
+'<div class="neo-inset" style="padding:8px;"><div class="muted">মোট / অ্যাপ যুক্ত</div><strong>' + FS.toBn(r.total_members || 0) + ' / ' + FS.toBn(r.app_linked_count || 0) + ' জন</strong></div>' +
+'<div class="neo-inset" style="padding:8px;"><div class="muted">এখন অনলাইন</div><strong style="color:var(--accent-green);">🟢 ' + FS.toBn(r.online_count || 0) + ' জন</strong></div>' +
+'</div>' +
+'<div style="max-height:54vh;overflow-y:auto;">' +
+(users.length === 0
+? '<div class="muted-center">কোনো সক্রিয় সদস্য নেই।</div>'
+: users.map(function(u) {
+return '<div class="neo-inset" style="margin-bottom:7px;padding:9px;font-size:12.5px;">' +
+'<div class="row-between" style="align-items:flex-start;">' +
+'<div><strong>' + FS.esc(u.name) + '</strong> <span class="badge badge-blue">' + FS.esc(FS.ROLE_LABELS[u.role] || u.role) + '</span>' +
+'<div class="muted" style="margin-top:2px;">' + FS.toBn(u.phone) + (u.app_linked ? '' : ' • অফলাইন সদস্য') + '</div></div>' +
+presenceBadgeHtml(u.last_active_at) +
+'</div>' +
+(u.app_linked && u.role !== 'owner'
+? '<div class="row-gap" style="margin-top:7px;justify-content:flex-end;">' +
+'<button class="btn btn-sm btn-gold" data-su-mkown="' + FS.esc(u.user_id) + '" data-su-name="' + FS.esc(u.name) + '">Owner হস্তান্তর</button>' +
+'</div>'
+: '') +
+'</div>';
+}).join('')) +
+'</div>';
+root.querySelectorAll('[data-su-mkown]').forEach(function(btn) {
+btn.onclick = function() {
+var targetUid = btn.getAttribute('data-su-mkown');
+var targetName = btn.getAttribute('data-su-name');
+FS.UI.confirmModal('ইমার্জেন্সি Owner হস্তান্তর',
+'আপনি কি নিশ্চিতভাবে "' + somityObj.name + '"-এর Owner দায়িত্ব ' + targetName + '-এর কাছে হস্তান্তর করতে চান?',
+'হ্যাঁ, Owner করুন',
+async function() {
+var tr = await FS.Api.call('member_transfer_owner', { somity_id: somityObj.somity_id, target_user_id: targetUid });
+FS.UI.toast(tr.ok ? tr.message : (tr.error || 'ব্যর্থ'));
+if (tr.ok) {
+FS.UI.closeModal();
+FS.AppAdmin.render(document.getElementById('view-app-admin'), true);
+}
+}, true
+);
+};
+});
+}
+);
+}
+function openSomityMetaModal(somityObj) {
+var m = somityObj.meta || {};
+FS.UI.openModal('প্ল্যান, লিমিট ও নোটিশ — ' + (somityObj.name || 'সমিতি'),
+'<label class="field-lbl">এই সমিতির জন্য নির্দিষ্ট নোটিশ (হোম পেজে দেখাবে)</label>' +
+'<textarea id="sm-notice" class="neo-textarea" rows="2" placeholder="খালি রাখলে কোনো নোটিশ দেখাবে না">' + FS.esc(m.somity_notice || '') + '</textarea>' +
+'<div class="grid-2">' +
+'<div><label class="field-lbl">সর্বোচ্চ সদস্য সীমা (০ = সীমাহীন)</label><input id="sm-maxmem" type="number" class="neo-input" value="' + Number(m.max_members || 0) + '" /></div>' +
+'<div><label class="field-lbl">সাবস্ক্রিপশন মেয়াদ (ঐচ্ছিক)</label><input id="sm-exp" type="date" class="neo-input" value="' + FS.esc(m.expiry_date || '') + '" /></div>' +
+'</div>' +
+'<label class="field-lbl">স্থগিত (Suspend) কারণ (শুধু স্থগিত থাকলে দেখাবে)</label>' +
+'<input id="sm-susp" class="neo-input" value="' + FS.esc(m.suspend_reason || '') + '" placeholder="যেমন: মেয়াদ শেষ / যাচাই বাকি" />' +
+'<button id="btn-sm-save" class="btn btn-coral" style="width:100%;margin-top:14px;">সেভ করুন ✓</button>',
+function() {
+document.getElementById('btn-sm-save').onclick = async function() {
+var b = document.getElementById('btn-sm-save');
+b.disabled = true; b.textContent = 'সেভ হচ্ছে...';
+var r = await FS.Api.call('admin_set_somity_meta', {
+somity_id: somityObj.somity_id,
+somity_notice: document.getElementById('sm-notice').value.trim(),
+max_members: Math.max(0, Number(document.getElementById('sm-maxmem').value || 0)),
+expiry_date: document.getElementById('sm-exp').value.trim(),
+suspend_reason: document.getElementById('sm-susp').value.trim()
+});
+b.disabled = false; b.textContent = 'সেভ করুন ✓';
+FS.UI.toast(r.ok ? r.message : (r.error || 'ব্যর্থ'));
+if (r.ok) {
+FS.UI.closeModal();
+FS.AppAdmin.render(document.getElementById('view-app-admin'), true);
+}
+};
+}
+);
+}
+function renderGlobalUsersTab(slot) {
+slot.innerHTML =
+'<div class="neo-card" style="padding:12px;">' +
+'<div class="row-gap" style="flex-wrap:nowrap;margin-bottom:8px;">' +
+'<input id="sa-usr-q" class="neo-input" value="' + FS.esc(userQuery) + '" placeholder="নাম, মোবাইল নম্বর বা ইউজার আইডি খুঁজুন..." style="flex:1;" />' +
+'<button id="btn-sa-usr-go" class="btn btn-sm btn-blue">খুঁজুন</button>' +
+'</div>' +
+'<div class="chip-bar" style="padding:0;">' +
+[['all', 'সব ইউজার'], ['online', '🟢 অনলাইন'], ['dau', 'আজ অ্যাক্টিভ'], ['inactive', 'নিষ্ক্রিয় ৩০+ দিন']].map(function(c) {
+return '<button class="chip-btn ' + (userFilter === c[0] ? 'active' : '') + '" data-suf="' + c[0] + '">' + c[1] + '</button>';
+}).join('') +
+'</div>' +
+'</div>' +
+'<div id="sa-usr-list"><div class="neo-card muted-center">ইউজার তালিকা লোড হচ্ছে...</div></div>';
+var loadedUsers = [];
+async function loadUsers(offset, append) {
+var listEl = document.getElementById('sa-usr-list');
+if (!append && listEl) listEl.innerHTML = '<div class="neo-card muted-center">ইউজার তালিকা লোড হচ্ছে...</div>';
+var r = await FS.Api.call('admin_users_list', { query: userQuery, filter: userFilter, offset: offset || 0, limit: 50 });
+listEl = document.getElementById('sa-usr-list');
+if (!listEl) return;
+if (!r || !r.ok) {
+listEl.innerHTML = '<div class="neo-card muted-center">' + FS.esc((r && r.error) || 'লোড ব্যর্থ') + '</div>';
+return;
+}
+loadedUsers = append ? loadedUsers.concat(r.users || []) : (r.users || []);
+if (!loadedUsers.length) {
+listEl.innerHTML = '<div class="glass-card muted-center">এই ফিল্টারে কোনো ইউজার পাওয়া যায়নি।</div>';
+return;
+}
+listEl.innerHTML =
+'<div class="muted" style="margin-bottom:8px;font-size:12px;">মোট পাওয়া গেছে: <strong>' + FS.toBn(r.total || loadedUsers.length) + ' জন</strong></div>' +
+loadedUsers.map(function(u) {
+var somTags = (u.somities || []).map(function(sm) {
+return '<span class="badge">' + FS.esc(sm.somity_name) + ' (' + FS.esc(FS.ROLE_LABELS[sm.role] || sm.role) + ')</span>';
+}).join(' ');
+return '<div class="neo-card">' +
+'<div class="row-between" style="align-items:flex-start;">' +
+'<div>' +
+'<div style="font-weight:700;font-size:15px;">' + FS.esc(u.name) + (u.is_app_admin ? ' <span class="badge badge-coral">Super Admin</span>' : '') + '</div>' +
+'<div class="muted">' + FS.toBn(u.phone) + ' • ' + FS.esc(u.user_id) + (u.must_change_pin ? ' • <span style="color:var(--accent);">PIN পরিবর্তন বাকি</span>' : '') + '</div>' +
+'</div>' +
+presenceBadgeHtml(u.last_active_at) +
+'</div>' +
+(somTags ? '<div class="row-gap" style="margin-top:7px;gap:5px;">' + somTags + '</div>' : '<div class="muted" style="margin-top:5px;font-size:11.5px;">কোনো সমিতিতে যুক্ত নেই</div>') +
+(!u.is_app_admin
+? '<div class="row-gap" style="margin-top:10px;justify-content:flex-end;gap:6px;">' +
+'<button class="btn btn-sm btn-gold" data-su-tpin="' + FS.esc(u.user_id) + '">অস্থায়ী PIN</button>' +
+'<button class="btn btn-sm btn-danger" data-su-flog="' + FS.esc(u.user_id) + '">ফোর্স লগআউট</button>' +
+'</div>'
+: '') +
+'</div>';
+}).join('') +
+(r.has_more ? '<button id="btn-sa-usr-more" class="btn btn-sm btn-blue" style="width:100%;margin-top:6px;">আরও ইউজার দেখুন</button>' : '');
+listEl.querySelectorAll('[data-su-flog]').forEach(function(btn) {
+btn.onclick = function() {
+var uid = btn.getAttribute('data-su-flog');
+var u = loadedUsers.find(function(x) { return x.user_id === uid; });
+FS.UI.confirmModal('ফোর্স লগআউট নিশ্চিত করুন',
+'আপনি কি ' + (u ? u.name : uid) + '-এর সক্রিয় সেশন তাৎক্ষণিকভাবে বাতিল করতে চান?',
+'হ্যাঁ, লগআউট করুন',
+async function() {
+var res = await FS.Api.call('admin_user_force_logout', { target_user_id: uid });
+FS.UI.toast(res.ok ? res.message : (res.error || 'ব্যর্থ'));
+if (res.ok) loadUsers(0, false);
+}, true
+);
+};
+});
+listEl.querySelectorAll('[data-su-tpin]').forEach(function(btn) {
+btn.onclick = function() {
+var uid = btn.getAttribute('data-su-tpin');
+var u = loadedUsers.find(function(x) { return x.user_id === uid; });
+if (u) openTempPinModal(u);
+};
+});
+if (document.getElementById('btn-sa-usr-more')) {
+document.getElementById('btn-sa-usr-more').onclick = function() { loadUsers(loadedUsers.length, true); };
+}
+}
+document.getElementById('btn-sa-usr-go').onclick = function() {
+userQuery = document.getElementById('sa-usr-q').value.trim();
+loadUsers(0, false);
+};
+document.getElementById('sa-usr-q').onkeydown = function(e) {
+if (e.key === 'Enter') { userQuery = document.getElementById('sa-usr-q').value.trim(); loadUsers(0, false); }
+};
+slot.querySelectorAll('[data-suf]').forEach(function(b) {
+b.onclick = function() {
+userFilter = b.getAttribute('data-suf');
+slot.querySelectorAll('[data-suf]').forEach(function(x) { x.classList.toggle('active', x === b); });
+loadUsers(0, false);
+};
+});
+loadUsers(0, false);
+}
+function renderServerHealthHtml(data) {
+var h = (data && data.server_health) || { props_kb: 0, props_limit_kb: 500, keep_warm_active: false };
+var pct = Math.min(100, Math.round((Number(h.props_kb || 0) / Math.max(1, Number(h.props_limit_kb || 500))) * 100));
+return '<div class="neo-card">' +
+'<div class="row-between" style="margin-bottom:8px;">' +
+'<div><strong>সার্ভার হেলথ ও কোটা মনিটর</strong><div class="muted">GAS ScriptProperties ও কোল্ড-স্টার্ট সুরক্ষা</div></div>' +
+'<span class="badge ' + (h.keep_warm_active ? 'badge-green' : 'badge-coral') + '">' + (h.keep_warm_active ? 'Keep-Warm চালু ✓' : 'Keep-Warm বন্ধ') + '</span>' +
+'</div>' +
+'<div class="neo-inset" style="margin-bottom:10px;padding:10px;">' +
+'<div class="row-between" style="font-size:12.5px;margin-bottom:5px;"><span>ScriptProperties স্টোরেজ</span><strong>' + FS.toBn(h.props_kb || 0) + ' KB / ' + FS.toBn(h.props_limit_kb || 500) + ' KB (' + FS.toBn(pct) + '%)</strong></div>' +
+'<div class="neo-prog-track"><div class="neo-prog-fill" style="width:' + pct + '%;' + (pct > 75 ? 'background:var(--danger-grad);' : '') + '"></div></div>' +
+'</div>' +
+'<button id="btn-sa-keepwarm" class="btn btn-sm ' + (h.keep_warm_active ? 'btn-danger' : 'btn-green') + '" style="width:100%;">' +
+(h.keep_warm_active ? 'Keep-Warm (১০ মিনিট) বন্ধ করুন' : '১-ট্যাপ Keep-Warm চালু করুন (সার্ভার ফাস্ট রাখুন ✓)') +
+'</button>' +
+'</div>';
+}
+FS._AppAdminExt = {
+presenceBadgeHtml: presenceBadgeHtml,
+openSomityUsersModal: openSomityUsersModal,
+openSomityMetaModal: openSomityMetaModal,
+renderGlobalUsersTab: renderGlobalUsersTab,
+renderServerHealthHtml: renderServerHealthHtml
+};
+})(window);
+(function(global) {
+'use strict';
+var FS = global.FS = global.FS || {};
 var activeTab = 'overview';
 var somityFilter = 'all';
 var somityQuery = '';
@@ -2702,6 +3006,7 @@ var slot = document.getElementById('sa-slot');
 if (!slot) return;
 if (activeTab === 'overview') renderOverviewFlags(slot, res);
 else if (activeTab === 'branches') renderBranches(slot, res);
+else if (activeTab === 'users' && FS._AppAdminExt) FS._AppAdminExt.renderGlobalUsersTab(slot);
 else if (activeTab === 'handovers') renderHandoversTab(slot, res);
 else if (activeTab === 'restores') renderRestoresTab(slot, res);
 else if (activeTab === 'quotas') renderQuotasTab(slot, res);
@@ -2733,6 +3038,7 @@ container.innerHTML =
 '<div class="seg-tabs">' +
 '<button class="seg-tab ' + (activeTab === 'overview' ? 'active' : '') + '" data-sat="overview">ফ্ল্যাগ</button>' +
 '<button class="seg-tab ' + (activeTab === 'branches' ? 'active' : '') + '" data-sat="branches">সমিতি</button>' +
+'<button class="seg-tab ' + (activeTab === 'users' ? 'active' : '') + '" data-sat="users">ইউজার</button>' +
 '<button class="seg-tab ' + (activeTab === 'handovers' ? 'active' : '') + '" data-sat="handovers" id="sa-tab-ho">হ্যান্ডওভার</button>' +
 '<button class="seg-tab ' + (activeTab === 'restores' ? 'active' : '') + '" data-sat="restores" id="sa-tab-rst">রিস্টোর</button>' +
 '<button class="seg-tab ' + (activeTab === 'quotas' ? 'active' : '') + '" data-sat="quotas" id="sa-tab-qta">কোটা</button>' +
@@ -2808,6 +3114,15 @@ slot.innerHTML =
 '<div class="neo-card" style="margin-bottom:0;padding:12px;"><div class="muted">সক্রিয় সমিতি</div><strong style="font-size:18px;">' + FS.toBn(st.active_somities || 0) + ' টি</strong></div>' +
 '<div class="neo-card" style="margin-bottom:0;padding:12px;"><div class="muted">পেন্ডিং / স্থগিত</div><strong style="font-size:18px;color:var(--accent);">' + FS.toBn((st.pending_somities || 0) + (st.suspended_somities || 0)) + ' টি</strong></div>' +
 '</div>' +
+'<div class="neo-card" style="padding:12px;">' +
+'<div class="row-between" style="margin-bottom:8px;"><strong>লাইভ অ্যাক্টিভিটি ও গ্রোথ ড্যাশবোর্ড</strong><span class="badge badge-green">🟢 ' + FS.toBn(st.online_now || 0) + ' জন অনলাইন</span></div>' +
+'<div class="grid-2">' +
+'<div class="neo-inset" style="padding:8px;"><div class="muted">আজ অ্যাক্টিভ (DAU)</div><strong style="color:var(--accent-blue);">' + FS.toBn(st.dau || 0) + ' জন</strong></div>' +
+'<div class="neo-inset" style="padding:8px;"><div class="muted">৭ দিনে (WAU)</div><strong>' + FS.toBn(st.wau || 0) + ' জন</strong></div>' +
+'<div class="neo-inset" style="padding:8px;"><div class="muted">৩০ দিনে (MAU)</div><strong style="color:var(--accent-green);">' + FS.toBn(st.mau || 0) + ' জন</strong></div>' +
+'<div class="neo-inset" style="padding:8px;"><div class="muted">নিষ্ক্রিয় সমিতি (৩০+ দিন)</div><strong style="color:var(--accent);">' + FS.toBn(st.inactive_somities_30d || 0) + ' টি</strong></div>' +
+'</div>' +
+'</div>' +
 '<div class="neo-card">' +
 '<h3 style="margin:0 0 8px;">গ্লোবাল ফিচার কন্ট্রোল (Kill-Switch)</h3>' +
 '<div class="muted" style="margin-bottom:10px;">এখান থেকে যেকোনো ফিচার পুরো অ্যাপের জন্য চালু বা বন্ধ করতে পারবেন।</div>' +
@@ -2840,7 +3155,7 @@ var all = data.somities || [];
 slot.innerHTML =
 '<input id="sa-br-q" class="neo-input" value="' + FS.esc(somityQuery) + '" placeholder="সমিতির নাম, কোড বা মালিকের নম্বর খুঁজুন..." style="margin-bottom:10px;" />' +
 '<div class="chip-bar">' +
-[['all', 'সব (' + FS.toBn(all.length) + ')'], ['active', 'সক্রিয়'], ['pending', 'পেন্ডিং'], ['suspended', 'স্থগিত']].map(function(c) {
+[['all', 'সব (' + FS.toBn(all.length) + ')'], ['active', 'সক্রিয়'], ['inactive_30d', 'নিষ্ক্রিয় ৩০+ দিন'], ['pending', 'পেন্ডিং'], ['suspended', 'স্থগিত']].map(function(c) {
 return '<button class="chip-btn ' + (somityFilter === c[0] ? 'active' : '') + '" data-sbf="' + c[0] + '">' + c[1] + '</button>';
 }).join('') +
 '</div>' +
@@ -2848,7 +3163,8 @@ return '<button class="chip-btn ' + (somityFilter === c[0] ? 'active' : '') + '"
 function draw() {
 var q = somityQuery.toLowerCase();
 var list = all.filter(function(s) {
-if (somityFilter !== 'all' && s.status !== somityFilter) return false;
+if (somityFilter === 'inactive_30d' && !s.inactive_30d) return false;
+else if (somityFilter !== 'all' && somityFilter !== 'inactive_30d' && s.status !== somityFilter) return false;
 if (!q) return true;
 return String(s.name || '').toLowerCase().indexOf(q) !== -1 ||
 String(s.invite_code || '').toLowerCase().indexOf(q) !== -1 ||
@@ -2863,18 +3179,27 @@ box.innerHTML = list.map(function(s) {
 var stBadge = s.status === 'active'
 ? '<span class="badge badge-green">সক্রিয়</span>'
 : (s.status === 'pending' ? '<span class="badge badge-blue">পেন্ডিং</span>' : '<span class="badge badge-coral">স্থগিত</span>');
+var ownBadge = FS._AppAdminExt ? FS._AppAdminExt.presenceBadgeHtml(s.owner_last_active_at) : '';
+var sMeta = s.meta || {};
+var bkLbl = sMeta.last_backup_at ? FS.formatDateBn(sMeta.last_backup_at) : 'ব্যাকআপ নেই';
+var limLbl = sMeta.max_members > 0 ? (' / লিমিট ' + FS.toBn(sMeta.max_members)) : '';
 return '<div class="neo-card">' +
 '<div class="row-between" style="align-items:flex-start;">' +
 '<div>' +
 '<div style="font-weight:700;font-size:15px;">' + FS.esc(s.name) + '</div>' +
-'<div class="muted">কোড: <strong>' + FS.esc(s.invite_code) + '</strong> • সদস্য: ' + FS.toBn(s.member_count) + ' জন</div>' +
-'<div class="muted">মালিক: ' + FS.esc(s.owner_label) + '</div>' +
+'<div class="muted">কোড: <strong>' + FS.esc(s.invite_code) + '</strong> • সদস্য: ' + FS.toBn(s.member_count || 0) + limLbl + ' • অ্যাপ যুক্ত: ' + FS.toBn(s.app_linked_count || 0) + ' • 🟢 ' + FS.toBn(s.online_count || 0) + '</div>' +
+'<div class="row-gap" style="margin-top:4px;gap:5px;"><span class="muted">মালিক: ' + FS.esc(s.owner_label) + '</span>' + ownBadge + '</div>' +
+'<div class="muted" style="font-size:11.5px;margin-top:3px;">শেষ ব্যাকআপ: ' + FS.esc(bkLbl) + (sMeta.expiry_date ? (' • মেয়াদ: ' + FS.esc(sMeta.expiry_date)) : '') + '</div>' +
+(sMeta.somity_notice ? '<div class="muted" style="font-size:11.5px;color:var(--accent-blue);margin-top:2px;">নোটিশ: ' + FS.esc(sMeta.somity_notice.slice(0, 60)) + '</div>' : '') +
+(s.status === 'suspended' && sMeta.suspend_reason ? '<div class="muted" style="font-size:11.5px;color:var(--accent);margin-top:2px;">স্থগিত কারণ: ' + FS.esc(sMeta.suspend_reason) + '</div>' : '') +
 '</div>' +
 stBadge +
 '</div>' +
-'<div class="row-gap" style="margin-top:10px;justify-content:flex-end;">' +
-(s.status !== 'active' ? '<button class="btn btn-sm btn-green" data-sa-st="' + FS.esc(s.somity_id) + '" data-next="active">চালু / অ্যাপ্রুভ</button>' : '') +
-(s.status === 'active' ? '<button class="btn btn-sm btn-danger" data-sa-st="' + FS.esc(s.somity_id) + '" data-next="suspended">স্থগিত করুন</button>' : '') +
+'<div class="row-gap" style="margin-top:10px;justify-content:flex-end;gap:6px;">' +
+'<button class="btn btn-sm btn-blue" data-sa-susers="' + FS.esc(s.somity_id) + '">সদস্য ও অ্যাক্টিভিটি</button>' +
+'<button class="btn btn-sm" data-sa-smeta="' + FS.esc(s.somity_id) + '">প্ল্যান/নোটিশ</button>' +
+(s.status !== 'active' ? '<button class="btn btn-sm btn-green" data-sa-st="' + FS.esc(s.somity_id) + '" data-next="active">চালু</button>' : '') +
+(s.status === 'active' ? '<button class="btn btn-sm btn-danger" data-sa-st="' + FS.esc(s.somity_id) + '" data-next="suspended">স্থগিত</button>' : '') +
 '<button class="btn btn-sm btn-blue" data-sa-rb="' + FS.esc(s.somity_id) + '">শিট বিল্ড</button>' +
 '<button class="btn btn-sm btn-gold" data-sa-bk="' + FS.esc(s.somity_id) + '">ব্যাকআপ</button>' +
 '</div>' +
@@ -2900,9 +3225,39 @@ mb.disabled = false; mb.textContent = 'পুনরায় চেষ্টা ক
 }
 };
 }
+box.querySelectorAll('[data-sa-susers]').forEach(function(b) {
+b.onclick = function() {
+var sObj = all.find(function(x) { return x.somity_id === b.getAttribute('data-sa-susers'); });
+if (sObj && FS._AppAdminExt) FS._AppAdminExt.openSomityUsersModal(sObj);
+};
+});
+box.querySelectorAll('[data-sa-smeta]').forEach(function(b) {
+b.onclick = function() {
+var sObj = all.find(function(x) { return x.somity_id === b.getAttribute('data-sa-smeta'); });
+if (sObj && FS._AppAdminExt) FS._AppAdminExt.openSomityMetaModal(sObj);
+};
+});
 box.querySelectorAll('[data-sa-st]').forEach(function(b) {
 b.onclick = async function() {
-var res = await FS.Api.call('admin_set_somity_status', { somity_id: b.getAttribute('data-sa-st'), status: b.getAttribute('data-next') });
+var sid = b.getAttribute('data-sa-st');
+var nextSt = b.getAttribute('data-next');
+if (nextSt === 'suspended') {
+FS.UI.openModal('সমিতি স্থগিত করুন',
+'<label class="field-lbl">স্থগিত করার কারণ (সদস্যরা অ্যাপে দেখতে পাবেন)</label>' +
+'<input id="sa-susp-rsn" class="neo-input" placeholder="যেমন: নিয়ম ভঙ্গ / সাবস্ক্রিপশন নবায়ন বাকি" />' +
+'<button id="btn-sa-susp-ok" class="btn btn-danger" style="width:100%;margin-top:12px;">স্থগিত নিশ্চিত করুন</button>',
+function() {
+document.getElementById('btn-sa-susp-ok').onclick = async function() {
+var rsn = document.getElementById('sa-susp-rsn').value.trim();
+var res = await FS.Api.call('admin_set_somity_status', { somity_id: sid, status: 'suspended', suspend_reason: rsn });
+FS.UI.toast(res.ok ? res.message : (res.error || 'ব্যর্থ'));
+if (res.ok) { FS.UI.closeModal(); FS.AppAdmin.render(document.getElementById('view-app-admin'), true); }
+};
+}
+);
+return;
+}
+var res = await FS.Api.call('admin_set_somity_status', { somity_id: sid, status: nextSt });
 FS.UI.toast(res.ok ? res.message : (res.error || 'ব্যর্থ'));
 if (res.ok) FS.AppAdmin.render(document.getElementById('view-app-admin'), true);
 };
@@ -2943,6 +3298,12 @@ slot.innerHTML =
 '<button id="btn-sa-bcast" class="btn btn-gold" style="width:100%;margin-top:10px;">ব্রডকাস্ট আপডেট করুন</button>' +
 '</div>' +
 '<div class="neo-card">' +
+'<h3 style="margin:0 0 8px;">বাংলা ভিডিও টিউটোরিয়াল লিংক (২–৩ মিনিট)</h3>' +
+'<div class="muted" style="margin-bottom:8px;">YouTube বা Google Drive ভিডিও লিংক দিলে লগইন সাহায্য ও অ্যাকাউন্ট মেনুতে "ভিডিও টিউটোরিয়াল দেখুন" বাটন দেখাবে।</div>' +
+'<input id="sa-tut-url" type="url" class="neo-input" value="' + FS.esc(cfg.tutorial_video_url || '') + '" placeholder="https://youtu.be/..." />' +
+'<button id="btn-sa-tut" class="btn btn-blue" style="width:100%;margin-top:10px;">ভিডিও গাইড লিংক সেভ করুন</button>' +
+'</div>' +
+'<div class="neo-card">' +
 '<h3 style="margin:0 0 8px;">ইন-অ্যাপ APK আপডেট কন্ট্রোল</h3>' +
 '<div class="neo-inset muted" style="margin-bottom:8px;font-size:12px;">GitHub Actions থেকে <strong>public</strong> বিল্ড দিলেই নতুন APK অটো Drive-এ আপলোড হয়ে নিচের ভার্সন ও লিংক নিজে থেকেই আপডেট হয়ে যাবে। চাইলে এখান থেকেও Optional / Mandatory বদলাতে পারবেন।</div>' +
 '<div class="grid-2">' +
@@ -2957,6 +3318,10 @@ slot.innerHTML =
 '</div>';
 document.getElementById('btn-sa-bcast').onclick = async function() {
 var res = await FS.Api.call('admin_update_config', { app_config: { broadcast_notice: document.getElementById('sa-bcast').value.trim() } });
+FS.UI.toast(res.ok ? res.message : (res.error || 'ব্যর্থ'));
+};
+document.getElementById('btn-sa-tut').onclick = async function() {
+var res = await FS.Api.call('admin_update_config', { app_config: { tutorial_video_url: document.getElementById('sa-tut-url').value.trim() } });
 FS.UI.toast(res.ok ? res.message : (res.error || 'ব্যর্থ'));
 };
 document.getElementById('btn-sa-apk').onclick = async function() {
@@ -2975,7 +3340,9 @@ FS.UI.toast(res.ok ? res.message : (res.error || 'ব্যর্থ'));
 }
 function renderSystemTools(slot, data) {
 var curUrl = FS.getApiUrl();
+var healthHtml = FS._AppAdminExt ? FS._AppAdminExt.renderServerHealthHtml(data) : '';
 slot.innerHTML =
+healthHtml +
 '<div class="neo-card">' +
 '<h3 style="margin:0 0 6px;">১-ক্লিক শিট ফিক্সার ও মাস্টার ব্যাকআপ</h3>' +
 '<div class="muted" style="margin-bottom:12px;">Google Sheets-এ পিরিয়ড তারিখ হয়ে গেলে, সদস্য নম্বর #1 হয়ে গেলে বা নতুন কলাম মিসিং থাকলে ১-ক্লিকে সব সমিতির শিট রিপেয়ার হবে।</div>' +
@@ -3017,6 +3384,14 @@ return '<div class="neo-inset" style="margin-bottom:6px;font-size:12px;">' +
 }).join('')) +
 '</div>';
 })();
+if (document.getElementById('btn-sa-keepwarm')) {
+document.getElementById('btn-sa-keepwarm').onclick = async function() {
+var curKw = !!(data && data.server_health && data.server_health.keep_warm_active);
+var r = await FS.Api.call('admin_toggle_keep_warm', { enable: !curKw });
+FS.UI.toast(r.ok ? r.message : (r.error || 'ব্যর্থ'));
+if (r.ok) FS.AppAdmin.render(document.getElementById('view-app-admin'), true);
+};
+}
 if (document.getElementById('btn-sa-clear-crash')) {
 document.getElementById('btn-sa-clear-crash').onclick = async function() {
 var r = await FS.Api.call('admin_crash_logs_clear', {});
@@ -3457,6 +3832,391 @@ document.getElementById('hub-search').oninput = function(e) { hubQuery = e.targe
 (function(global) {
 'use strict';
 var FS = global.FS = global.FS || {};
+var KIND_LABELS = {
+investment: 'সাধারণ বিনিয়োগ',
+bank_fdr: 'ব্যাংক FDR',
+land: 'জমি / সম্পদ'
+};
+function computeDueCountdown(dueDay) {
+var dDay = Math.max(1, Math.min(28, Number(dueDay || 10)));
+var now = new Date();
+var today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+var target = new Date(now.getFullYear(), now.getMonth(), dDay);
+if (today.getTime() > target.getTime()) {
+target = new Date(now.getFullYear(), now.getMonth() + 1, dDay);
+}
+var diffDays = Math.max(0, Math.round((target.getTime() - today.getTime()) / 86400000));
+var bnMonths = ['জানুয়ারি', 'ফেব্রুয়ারি', 'মার্চ', 'এপ্রিল', 'মে', 'জুন', 'জুলাই', 'আগস্ট', 'সেপ্টেম্বর', 'অক্টোবর', 'নভেম্বর', 'ডিসেম্বর'];
+var dateLabel = FS.toBn(dDay) + ' ' + bnMonths[target.getMonth()];
+return { dueDay: dDay, daysLeft: diffDays, dateLabel: dateLabel, isToday: diffDays === 0 };
+}
+function computeExtended(state, c) {
+var st = (state && state.settings) || {};
+var activeMems = c.activeMembers || [];
+var totalShares = 0;
+activeMems.forEach(function(m) {
+var sh = (m.shares !== undefined && m.shares !== '') ? Math.max(0, Number(m.shares)) : 1;
+if (sh === 0) return;
+var ms = FS.SmartPay ? FS.SmartPay.computeMemberStatus(state, m) : { effectiveShares: sh };
+totalShares += Math.max(0, Number(ms.effectiveShares !== undefined ? ms.effectiveShares : sh));
+});
+var totalPrincipalAll = Math.max(0, Number(c.totalSavings || 0));
+var profitPerShare = totalShares > 0 ? Math.round(c.netProfit / totalShares) : 0;
+var profitPerLakh = totalPrincipalAll > 0 ? Math.round((c.netProfit / totalPrincipalAll) * 100000) : 0;
+var aSum = FS.BankInvest ? FS.BankInvest.computeAssetSummary(state) : { invTotal: 0, fdrTotal: 0, landPaidTotal: 0, landMarketTotal: 0, totalInvested: 0, actualProfit: 0 };
+var banks = (state.bank_accounts || []).filter(function(b) { return b.status !== 'closed'; });
+var bMap = FS.BankInvest ? FS.BankInvest.computeBankBalances(state) : {};
+var totalBankAccountsBal = banks.reduce(function(acc, b) { return acc + Number(bMap[b.bank_id] || 0); }, 0);
+var assetSalePL = 0;
+var sectorMap = {};
+var activeAssets = [];
+(state.assets || []).forEach(function(a) {
+var meta = FS.safeJson ? FS.safeJson(a.meta_json, {}) : {};
+if (Array.isArray(meta.sales)) {
+meta.sales.forEach(function(s) { assetSalePL += Number(s.profit_loss || 0); });
+}
+if (String(a.status) !== 'active') return;
+var paid = Number(a.paid_amount !== undefined && a.paid_amount !== '' ? a.paid_amount : (a.principal || 0));
+activeAssets.push({ asset: a, paid: Math.round(paid) });
+var key = String(a.sector || KIND_LABELS[a.kind] || 'অন্যান্য বিনিয়োগ');
+if (!sectorMap[key]) sectorMap[key] = { sector: key, kind: a.kind, count: 0, amount: 0, profit: 0 };
+sectorMap[key].count++;
+sectorMap[key].amount += Math.round(paid);
+sectorMap[key].profit += Math.round(Number(a.actual_profit || 0));
+});
+var sectorList = Object.keys(sectorMap).map(function(k) { return sectorMap[k]; })
+.sort(function(a, b) { return b.amount - a.amount; });
+var totalInvestDisplay = Math.max(c.assetNetInvested, aSum.totalInvested);
+var totalIncome = Math.round(Number(c.totalOfficeIn || 0) + Number(c.totalInvestProfit || 0) + Number(c.totalFines || 0));
+var totalExpense = Math.round(Number(c.totalOfficeOut || 0) + Number(c.totalInvestLoss || 0));
+var totalArrears = (c.defaulters || []).reduce(function(acc, d) { return acc + Number(d.due || 0); }, 0);
+var countdown = computeDueCountdown(st.due_day || 10);
+return {
+totalShares: Number(totalShares.toFixed(2)),
+profitPerShare: profitPerShare,
+profitPerLakh: profitPerLakh,
+aSum: aSum,
+banks: banks,
+bMap: bMap,
+totalBankAccountsBal: Math.round(totalBankAccountsBal),
+assetSalePL: Math.round(assetSalePL),
+landCapitalSpent: aSum.landPaidTotal,
+sectorList: sectorList,
+activeAssets: activeAssets,
+totalInvestDisplay: Math.round(totalInvestDisplay),
+totalIncome: totalIncome,
+totalExpense: totalExpense,
+totalArrears: Math.round(totalArrears),
+countdown: countdown
+};
+}
+function renderHeroKpisHtml(c, ext) {
+return '<div class="kpi-grid-4">' +
+'<div class="kpi-hero kpi-green">' +
+'<small>মোট সম্পদ (তহবিল)</small>' +
+'<strong>' + FS.taka(c.totalFund) + '</strong>' +
+'<span>নগদ + বিনিয়োগ + ঋণ পাওনা</span>' +
+'</div>' +
+'<div class="kpi-hero kpi-blue">' +
+'<small>নগদ + ৪ ওয়ালেট</small>' +
+'<strong>' + FS.taka(c.liquidTotal) + '</strong>' +
+'<span>নগদ, বিকাশ, নগদ অ্যাপ, ব্যাংক</span>' +
+'</div>' +
+'<div class="kpi-hero kpi-purple">' +
+'<small>মোট বিনিয়োগ</small>' +
+'<strong>' + FS.taka(ext.totalInvestDisplay) + '</strong>' +
+'<span>প্রকল্প + FDR + জমি</span>' +
+'</div>' +
+'<div class="kpi-hero kpi-gold">' +
+'<small>বণ্টনযোগ্য নিট লাভ</small>' +
+'<strong>' + FS.taka(c.netProfit) + '</strong>' +
+'<span>প্রতি শেয়ারে: ' + (ext.totalShares > 0 ? FS.taka(ext.profitPerShare) : '—') + '</span>' +
+'</div>' +
+'</div>';
+}
+function renderMemberCountdownAndFinanceHtml(state, myMem, c, ext) {
+if (!myMem) return '';
+var isZeroShare = myMem.shares !== undefined && myMem.shares !== '' && Number(myMem.shares) === 0;
+var ms = (!isZeroShare && FS.SmartPay) ? FS.SmartPay.computeMemberStatus(state, myMem) : null;
+var myPrin = Math.round(c.memberPrincipal[myMem.member_id] || 0);
+var myDiv = Math.round(c.memberDividend[myMem.member_id] || 0);
+var myShares = isZeroShare ? 0 : (ms ? Number(ms.effectiveShares || myMem.shares || 1) : Number(myMem.shares || 1));
+var myEstDiv = myShares > 0 ? Math.max(0, Math.round(myShares * ext.profitPerShare)) : 0;
+var myGrandTotal = myPrin + myDiv;
+var cd = ext.countdown;
+var cdHtml = '';
+if (!isZeroShare && ms) {
+var daysTxt = cd.isToday ? 'আজই শেষ দিন!' : ('আর ' + FS.toBn(cd.daysLeft) + ' দিন বাকি');
+cdHtml = '<div class="countdown-strip">' +
+'<div>' +
+'<div style="font-weight:700;font-size:13px;">আগামী কিস্তির শেষ তারিখ: ' + FS.esc(cd.dateLabel) + '</div>' +
+'<div class="muted" style="font-size:11.5px;">' + daysTxt + ' • মাসিক হার: <strong>' + FS.taka(ms.currentRate) + '</strong>' + (ms.dueAmount > 0 ? (' • বকেয়া: <strong style="color:var(--accent);">' + FS.taka(ms.dueAmount) + '</strong>') : ' • হালনাগাদ ✓') + '</div>' +
+'</div>' +
+'<button id="hm-countdown-pay" class="btn btn-sm btn-coral" style="white-space:nowrap;">কিস্তি পাঠান</button>' +
+'</div>';
+}
+var finCardHtml = '<div class="neo-card" style="padding:13px;">' +
+'<div class="row-between" style="margin-bottom:8px;">' +
+'<div><strong>আমার ব্যক্তিগত আর্থিক সারাংশ</strong><div class="muted">' + FS.esc(myMem.name) + ' • #' + FS.esc(FS.padMemberNo(myMem.member_no)) + '</div></div>' +
+(isZeroShare ? '<span class="badge badge-blue">ম্যানেজার (০ শেয়ার)</span>' : '<span class="badge badge-green">শেয়ার: ' + FS.toBn(myShares) + '</span>') +
+'</div>' +
+'<div class="home-hub-tiles" style="margin-top:6px;">' +
+'<div class="home-hub-tile"><small>আমার মূল জমা</small><b style="color:var(--accent-blue);">' + FS.taka(myPrin) + '</b></div>' +
+'<div class="home-hub-tile"><small>সর্বমোট পাওনা (জমা+লভ্যাংশ)</small><b style="color:var(--accent-green);">' + FS.taka(myGrandTotal) + '</b></div>' +
+'<div class="home-hub-tile"><small>শেয়ার প্রতি সম্ভাব্য লাভ</small><b>' + (ext.totalShares > 0 ? FS.taka(ext.profitPerShare) : '—') + '</b></div>' +
+'<div class="home-hub-tile"><small>আমার সম্ভাব্য লভ্যাংশ</small><b style="color:#D97706;">' + (myDiv > 0 ? (FS.taka(myDiv) + ' (বণ্টিত)') : FS.taka(myEstDiv)) + '</b></div>' +
+'</div>' +
+(ms
+? '<div class="home-hub-line"><span class="muted">পরিশোধিত মাস</span><strong>' + FS.esc(ms.paidThroughLabel) + '</strong></div>' +
+'<div class="home-hub-line"><span class="muted">বকেয়া / অগ্রিম অবস্থান</span><strong style="color:' + (ms.dueAmount > 0 ? 'var(--accent)' : 'var(--accent-green)') + ';">' +
+(ms.dueAmount > 0 ? ('বকেয়া ' + FS.taka(ms.dueAmount) + ' (' + FS.toBn(ms.dueMonths) + ' মাস)') : (ms.advanceAmount > 0 ? ('অগ্রিম ' + FS.taka(ms.advanceAmount) + ' (' + FS.toBn(ms.advanceMonths) + ' মাস)') : 'হালনাগাদ ✓')) +
+'</strong></div>'
+: '') +
+'</div>';
+return cdHtml + finCardHtml;
+}
+function renderFiveHubsHtml(state, c, ext, showAdminFeatures) {
+var bankRowsHtml = showAdminFeatures && ext.banks.length
+? ext.banks.slice(0, 6).map(function(b) {
+return '<div class="home-hub-line"><span>' + FS.esc(b.bank_name) + (b.acct_last4 ? (' (..' + FS.esc(b.acct_last4) + ')') : '') + '</span><strong>' + FS.taka(ext.bMap[b.bank_id] || 0) + '</strong></div>';
+}).join('')
+: '';
+return '' +
+'<details class="home-hub">' +
+'<summary><span class="home-hub-bar" style="background:#2EA3F2;"></span><span class="home-hub-title"><b>ব্যাংক ও নগদ (৪ ওয়ালেট)</b><small>হাতে নগদ + বিকাশ + নগদ অ্যাপ + ব্যাংক</small></span><span class="home-hub-val">' + FS.taka(c.liquidTotal) + '</span></summary>' +
+'<div class="home-hub-body">' +
+'<div class="home-hub-tiles">' +
+'<div class="home-hub-tile"><small>হাতে নগদ</small><b>' + FS.taka(c.wallets.cash) + '</b></div>' +
+'<div class="home-hub-tile"><small>ব্যাংক ওয়ালেট</small><b>' + FS.taka(c.wallets.bank) + '</b></div>' +
+'<div class="home-hub-tile"><small>বিকাশ</small><b>' + FS.taka(c.wallets.bkash) + '</b></div>' +
+'<div class="home-hub-tile"><small>নগদ অ্যাপ</small><b>' + FS.taka(c.wallets.nagad) + '</b></div>' +
+'</div>' +
+bankRowsHtml +
+(showAdminFeatures
+? '<div class="home-hub-actions"><button class="btn btn-sm btn-blue" data-hub-nav="bank">ব্যাংক হিসাব ও লেনদেন</button><button class="btn btn-sm btn-gold" data-hub-nav="reports">রিপোর্ট কেন্দ্র</button></div>'
+: '') +
+'</div>' +
+'</details>' +
+'<details class="home-hub">' +
+'<summary><span class="home-hub-bar" style="background:#7C3AED;"></span><span class="home-hub-title"><b>বিনিয়োগ — সব এক জায়গায়</b><small>সাধারণ বিনিয়োগ + FDR + জমি</small></span><span class="home-hub-val">' + FS.taka(ext.totalInvestDisplay) + '</span></summary>' +
+'<div class="home-hub-body">' +
+'<div class="home-hub-tiles">' +
+'<div class="home-hub-tile"><small>সাধারণ বিনিয়োগ</small><b>' + FS.taka(ext.aSum.invTotal) + '</b></div>' +
+'<div class="home-hub-tile"><small>সক্রিয় FDR</small><b>' + FS.taka(ext.aSum.fdrTotal) + '</b></div>' +
+'<div class="home-hub-tile"><small>জমিতে পরিশোধিত</small><b>' + FS.taka(ext.aSum.landPaidTotal) + '</b></div>' +
+'<div class="home-hub-tile"><small>ঋণ পাওনা</small><b>' + FS.taka(c.totalLoansReceivable) + '</b></div>' +
+'</div>' +
+(showAdminFeatures
+? '<div class="home-hub-actions"><button class="btn btn-sm btn-blue" data-hub-nav="invest">বিনিয়োগ ও বিক্রয়</button><button class="btn btn-sm" data-hub-nav="bank">ব্যাংক / FDR</button><button class="btn btn-sm" data-hub-nav="loans">ঋণ / হাওলাত</button></div>'
+: '') +
+'</div>' +
+'</details>' +
+'<details class="home-hub">' +
+'<summary><span class="home-hub-bar" style="background:#D97706;"></span><span class="home-hub-title"><b>লাভ-ক্ষতির হিসাব (এ পর্যন্ত)</b><small>আয় − খরচ = নিট লাভ • শেয়ার প্রতি লাভ</small></span><span class="home-hub-val" style="color:var(--accent-green);">' + FS.taka(c.netProfit) + '</span></summary>' +
+'<div class="home-hub-body">' +
+'<div class="home-hub-tiles">' +
+'<div class="home-hub-tile"><small>বিনিয়োগ থেকে লাভ</small><b style="color:var(--accent-green);">' + FS.taka(c.totalInvestProfit) + '</b></div>' +
+'<div class="home-hub-tile"><small>অন্যান্য আয় ও জরিমানা</small><b>' + FS.taka(c.totalOfficeIn + c.totalFines) + '</b></div>' +
+'<div class="home-hub-tile"><small>মোট খরচ ও ক্ষতি</small><b style="color:var(--accent);">' + FS.taka(ext.totalExpense) + '</b></div>' +
+'<div class="home-hub-tile"><small>নিট বণ্টনযোগ্য লাভ</small><b style="color:var(--accent-green);">' + FS.taka(c.netProfit) + '</b></div>' +
+'</div>' +
+'<div class="home-hub-line"><span>শেয়ার প্রতি লাভ (' + FS.toBn(ext.totalShares) + ' শেয়ার)</span><strong style="color:var(--accent-green);">' + (ext.totalShares > 0 ? FS.taka(ext.profitPerShare) : '—') + '</strong></div>' +
+'<div class="home-hub-line"><span>প্রতি ১ লক্ষ টাকা জমায় লাভ</span><strong style="color:var(--accent-blue);">' + (c.totalSavings > 0 ? FS.taka(ext.profitPerLakh) : '—') + '</strong></div>' +
+'<div class="home-hub-line"><span>সম্পদ বিক্রয়ে লাভ/ক্ষতি (ধরা আছে)</span><strong>' + FS.taka(ext.assetSalePL) + '</strong></div>' +
+'<div class="home-hub-line"><span>জমিতে মূলধনী ব্যয় (লাভ থেকে বাদ নয়)</span><strong>' + FS.taka(ext.landCapitalSpent) + '</strong></div>' +
+(showAdminFeatures
+? '<div class="home-hub-actions"><button class="btn btn-sm btn-gold" data-hub-nav="audit">লভ্যাংশ বণ্টন</button><button class="btn btn-sm btn-green" data-hub-nav="income">+ আয়</button><button class="btn btn-sm btn-danger" data-hub-nav="expense">− খরচ</button></div>'
+: '') +
+'</div>' +
+'</details>' +
+'<details class="home-hub">' +
+'<summary><span class="home-hub-bar" style="background:#10B981;"></span><span class="home-hub-title"><b>সদস্য ও কিস্তি (' + FS.toBn(c.period) + ')</b><small>সদস্য, মাসিক আদায় ও বকেয়া</small></span><span class="home-hub-val">' + FS.taka(c.totalSavings) + '</span></summary>' +
+'<div class="home-hub-body">' +
+'<div class="home-hub-tiles">' +
+'<div class="home-hub-tile"><small>সক্রিয় সদস্য</small><b>' + FS.toBn(c.activeMembers.length) + ' জন</b></div>' +
+'<div class="home-hub-tile"><small>মোট শেয়ার</small><b>' + FS.toBn(ext.totalShares) + ' টি</b></div>' +
+'<div class="home-hub-tile"><small>চলতি মাসে আদায়</small><b style="color:var(--accent-green);">' + FS.taka(c.collectedMonthly) + '</b></div>' +
+'<div class="home-hub-tile"><small>' + (showAdminFeatures ? 'চলতি বকেয়া' : 'পরিশোধিত / বাকি') + '</small><b style="color:var(--accent);">' + (showAdminFeatures ? FS.taka(ext.totalArrears) : (FS.toBn(c.paidCount) + ' / ' + FS.toBn(c.unpaidCount) + ' জন')) + '</b></div>' +
+'</div>' +
+(showAdminFeatures
+? '<div class="home-hub-actions"><button class="btn btn-sm btn-coral" data-hub-nav="collect">+ নতুন জমা</button><button class="btn btn-sm btn-blue" data-hub-nav="members">সদস্য তালিকা</button><button class="btn btn-sm" data-hub-nav="policy">নীতিমালা ও জরিমানা</button></div>'
+: '<div class="home-hub-actions"><button class="btn btn-sm btn-coral" data-hub-nav="self_pay">কিস্তি পাঠান</button><button class="btn btn-sm btn-blue" data-hub-nav="my_passbook">আমার পাসবই</button></div>') +
+'</div>' +
+'</details>' +
+'<details class="home-hub">' +
+'<summary><span class="home-hub-bar" style="background:#FA5238;"></span><span class="home-hub-title"><b>ঋণ / হাওলাত (' + FS.toBn(c.activeLoansCount) + 'টি চলমান)</b><small>সমিতির পাওনা ও সমিতির দেনা</small></span><span class="home-hub-val">' + FS.taka(c.totalLoansReceivable) + '</span></summary>' +
+'<div class="home-hub-body">' +
+'<div class="home-hub-tiles">' +
+'<div class="home-hub-tile"><small>সমিতির পাওনা (Given)</small><b style="color:var(--accent-blue);">' + FS.taka(c.totalLoansReceivable) + '</b></div>' +
+'<div class="home-hub-tile"><small>সমিতির দেনা (Taken)</small><b style="color:var(--accent);">' + FS.taka(c.totalLoansPayable) + '</b></div>' +
+'</div>' +
+'<div class="home-hub-actions">' +
+(showAdminFeatures
+? '<button class="btn btn-sm btn-blue" data-hub-nav="loans">ঋণ ও হাওলাত ব্যবস্থাপনা</button>'
+: '<button class="btn btn-sm btn-coral" data-hub-nav="my_loans">আমার ঋণ ও আবেদন</button>') +
+'</div>' +
+'</div>' +
+'</details>';
+}
+function renderInvestmentSectorCardHtml(ext, showAdminFeatures) {
+var rows = ext.sectorList || [];
+return '<div class="neo-card">' +
+'<div class="row-between" style="margin-bottom:8px;">' +
+'<div><strong>সমিতির বর্তমান বিনিয়োগের খাত</strong><div class="muted">কোন খাতে কত টাকা বিনিয়োগ আছে (লাইভ)</div></div>' +
+'<span class="badge badge-blue">' + FS.taka(ext.aSum.totalInvested) + '</span>' +
+'</div>' +
+(rows.length === 0
+? '<div class="neo-inset muted-center">এখনো কোনো সক্রিয় বিনিয়োগ, FDR বা জমি যুক্ত হয়নি।</div>'
+: rows.map(function(s) {
+return '<div class="home-hub-line">' +
+'<div><strong>' + FS.esc(s.sector) + '</strong> <span class="muted">(' + FS.toBn(s.count) + 'টি)</span>' +
+(s.profit !== 0 ? '<div class="muted" style="font-size:11px;">প্রকৃত লাভ/ক্ষতি: ' + FS.taka(s.profit) + '</div>' : '') + '</div>' +
+'<strong style="color:var(--accent-blue);">' + FS.taka(s.amount) + '</strong>' +
+'</div>';
+}).join('')) +
+(showAdminFeatures
+? '<button class="btn btn-sm btn-blue" style="width:100%;margin-top:8px;" data-hub-nav="invest">সব বিনিয়োগ ও জমির বিস্তারিত দেখুন →</button>'
+: '') +
+'</div>';
+}
+function renderAllMetricsFoldHtml(state, c, ext, showAdminFeatures) {
+var items = [
+['সক্রিয় সদস্য', FS.toBn(c.activeMembers.length) + ' জন', '#10B981'],
+['সদস্যদের মোট জমা', FS.taka(c.totalSavings), '#2EA3F2'],
+['নিট বণ্টনযোগ্য লাভ', FS.taka(c.netProfit), '#D97706'],
+['বণ্টিত লভ্যাংশ', FS.taka(c.totalDividend), '#7C3AED'],
+[showAdminFeatures ? 'চলতি কিস্তি বকেয়া' : 'বাকি সদস্য', showAdminFeatures ? FS.taka(ext.totalArrears) : (FS.toBn(c.unpaidCount) + ' জন'), '#FA5238'],
+['এই মাসে কিস্তি আদায়', FS.taka(c.collectedMonthly), '#10B981'],
+['মোট আয় (লাভ+জরিমানা)', FS.taka(ext.totalIncome), '#10B981'],
+['মোট খরচ ও ক্ষতি', FS.taka(ext.totalExpense), '#DC2626'],
+['মোট বিনিয়োগ', FS.taka(ext.totalInvestDisplay), '#7C3AED'],
+['মোট সক্রিয় শেয়ার', FS.toBn(ext.totalShares) + ' টি', '#7C3AED'],
+['ব্যাংক ব্যালেন্স', FS.taka(c.wallets.bank), '#2EA3F2'],
+['ঋণ পাওনা (Given)', FS.taka(c.totalLoansReceivable), '#2EA3F2'],
+['ঋণ দেনা (Taken)', FS.taka(c.totalLoansPayable), '#D97706']
+];
+return '<details class="neo-fold" style="margin-bottom:12px;">' +
+'<summary><span>সব সূচক (১৩টি বিস্তারিত মেট্রিক)</span><span class="muted">দেখুন ▾</span></summary>' +
+'<div class="metrics-grid-13">' +
+items.map(function(it) {
+return '<div class="metric-mini" style="border-top-color:' + it[2] + ';"><small>' + it[0] + '</small><b>' + it[1] + '</b></div>';
+}).join('') +
+'</div>' +
+'</details>';
+}
+function renderBackupReminderHtml(state) {
+var lastBk = Number((state.somity_meta && state.somity_meta.last_backup_at) || 0);
+var isOwnerOrSa = state.role === 'owner' || (FS.Auth && FS.Auth.isAppAdmin());
+if (!isOwnerOrSa) return '';
+var stale = !lastBk || (Date.now() - lastBk) > (7 * 86400000);
+return '<div class="glass-card row-between" style="padding:10px 13px;margin-bottom:12px;border-left:4px solid ' + (stale ? '#F59E0B' : '#10B981') + ';">' +
+'<div style="font-size:12px;"><strong>' + (lastBk ? ('শেষ ক্লাউড ব্যাকআপ: ' + FS.formatDateBn(lastBk)) : 'এখনো কোনো ক্লাউড ব্যাকআপ নেওয়া হয়নি') + '</strong>' +
+'<div class="muted">' + (stale ? 'নিরাপত্তার জন্য এখনই ১-ট্যাপে ব্যাকআপ নিয়ে রাখুন' : 'ড্রাইভে ৮-স্লট স্মার্ট ব্যাকআপ সুরক্ষিত আছে ✓') + '</div></div>' +
+'<button id="hm-quick-backup" class="btn btn-sm ' + (stale ? 'btn-gold' : 'btn-green') + '" style="white-space:nowrap;">ব্যাকআপ নিন</button>' +
+'</div>';
+}
+function renderAdminQuickGrid8Html(state, isStaff, isAdmin) {
+return '<div class="neo-card" style="padding:13px;">' +
+'<div class="row-between" style="margin-bottom:4px;"><strong>দ্রুত কাজ (১ ক্লিকে)</strong><span class="muted">অ্যাডমিন কমান্ড</span></div>' +
+'<div class="quick-grid-8">' +
+(isStaff ? '<button id="qa-collect" class="btn btn-sm btn-coral">' + FSIcons.svg('plus', 14) + ' কিস্তি / জমা</button>' : '<button id="qa-ledger" class="btn btn-sm btn-blue">হিসাব ও অডিট</button>') +
+(isStaff ? '<button id="qa-bulk-collect" class="btn btn-sm btn-green">' + FSIcons.svg('check', 14) + ' বাল্ক আদায়</button>' : '<button id="qa-hub" class="btn btn-sm btn-gold">আমার দায়িত্ব</button>') +
+(isAdmin ? '<button id="hm-qa-add-mem" class="btn btn-sm btn-blue">+ সদস্য যোগ</button>' : '<button class="btn btn-sm" data-hub-nav="members">সদস্য তালিকা</button>') +
+'<button id="hm-qa-invest" class="btn btn-sm" data-hub-nav="invest">বিনিয়োগ / জমি</button>' +
+'<button id="hm-qa-bank" class="btn btn-sm" data-hub-nav="bank">ব্যাংক / FDR</button>' +
+'<button id="hm-qa-loan" class="btn btn-sm" data-hub-nav="loans">ঋণ / হাওলাত</button>' +
+(isStaff ? '<button id="qa-expense" class="btn btn-sm btn-danger">− খরচ এন্ট্রি</button>' : '<button id="qa-hub" class="btn btn-sm btn-gold">অ্যাডমিন হাব</button>') +
+'<button id="hm-qa-report" class="btn btn-sm btn-gold" data-hub-nav="reports">রিপোর্ট কেন্দ্র</button>' +
+'</div>' +
+'<div class="grid-2" style="gap:7px;margin-top:8px;">' +
+'<button id="hm-qa-verify" class="btn btn-sm">রসিদ যাচাই</button>' +
+'<button id="hm-qa-calc" class="btn btn-sm">ঋণ ক্যালকুলেটর</button>' +
+'</div>' +
+(isStaff ? '<button id="qa-hub" class="btn btn-sm" style="width:100%;margin-top:7px;">' + FSIcons.svg('settings', 14) + (state.role === 'owner' ? ' অ্যাডমিন হাব ও ব্যাকআপ' : ' আমার দায়িত্ব হাব') + '</button>' : '') +
+'</div>';
+}
+function bindHubEvents(container, state) {
+if (!container) return;
+if (document.getElementById('hm-qa-verify') && FS._DayTools) {
+document.getElementById('hm-qa-verify').onclick = function() { FS._DayTools.openReceiptVerifierModal(state); };
+}
+if (document.getElementById('hm-qa-calc') && FS._DayTools) {
+document.getElementById('hm-qa-calc').onclick = function() { FS._DayTools.openLoanCalculatorModal(state); };
+}
+if (document.getElementById('hm-countdown-pay') && FS.SmartPay) {
+document.getElementById('hm-countdown-pay').onclick = function() { FS.SmartPay.openSelfPayModal(state); };
+}
+if (document.getElementById('hm-qa-add-mem')) {
+document.getElementById('hm-qa-add-mem').onclick = function() {
+FS.MembersPolicy.setSubTab('members');
+FS.App.switchTab('somity');
+setTimeout(function() {
+var b = document.getElementById('btn-add-shadow');
+if (b) b.click();
+}, 120);
+};
+}
+if (document.getElementById('hm-quick-backup')) {
+document.getElementById('hm-quick-backup').onclick = async function() {
+var btn = document.getElementById('hm-quick-backup');
+btn.disabled = true; btn.textContent = 'হচ্ছে...';
+var r = await FS.Api.call('backup_create', { somity_id: FS.App.activeSomityId });
+btn.disabled = false; btn.textContent = 'ব্যাকআপ নিন';
+FS.UI.toast(r.ok ? (r.message || 'স্মার্ট ব্যাকআপ সম্পন্ন ✓') : (r.error || 'ব্যর্থ'));
+if (r.ok) FS.App.refreshActive(true);
+};
+}
+container.querySelectorAll('[data-hub-nav]').forEach(function(btn) {
+btn.onclick = function() {
+var target = btn.getAttribute('data-hub-nav');
+if (target === 'bank') {
+if (FS.BankInvest) FS.BankInvest.setSubView('banks');
+FS.Ledger.setSubTab('bankinvest'); FS.App.switchTab('ledger');
+} else if (target === 'invest') {
+if (FS.BankInvest) FS.BankInvest.setSubView('invest');
+FS.Ledger.setSubTab('bankinvest'); FS.App.switchTab('ledger');
+} else if (target === 'loans') {
+FS.Ledger.setSubTab('loans'); FS.App.switchTab('ledger');
+} else if (target === 'audit') {
+FS.Ledger.setSubTab('audit'); FS.App.switchTab('ledger');
+} else if (target === 'collect') {
+FS.Ledger.openAddTxModal(state);
+} else if (target === 'income') {
+FS.Ledger.openAddTxModal(state, '', '', 'office_income');
+} else if (target === 'expense') {
+FS.Ledger.openAddTxModal(state, '', '', 'office_expense');
+} else if (target === 'members') {
+FS.MembersPolicy.setSubTab('members'); FS.App.switchTab('somity');
+} else if (target === 'policy') {
+FS.MembersPolicy.setSubTab('policy'); FS.App.switchTab('somity');
+} else if (target === 'reports') {
+if (FS.Reports && FS.Reports.openReportCenterModal) FS.Reports.openReportCenterModal(state);
+} else if (target === 'self_pay') {
+if (FS.SmartPay) FS.SmartPay.openSelfPayModal(state);
+} else if (target === 'my_passbook') {
+FS.Ledger.setSubTab('my_passbook'); FS.App.switchTab('ledger');
+} else if (target === 'my_loans') {
+FS.Ledger.setSubTab('my_loans'); FS.App.switchTab('ledger');
+}
+};
+});
+}
+FS._HomeHubs = {
+computeDueCountdown: computeDueCountdown,
+computeExtended: computeExtended,
+renderHeroKpisHtml: renderHeroKpisHtml,
+renderMemberCountdownAndFinanceHtml: renderMemberCountdownAndFinanceHtml,
+renderFiveHubsHtml: renderFiveHubsHtml,
+renderInvestmentSectorCardHtml: renderInvestmentSectorCardHtml,
+renderAllMetricsFoldHtml: renderAllMetricsFoldHtml,
+renderBackupReminderHtml: renderBackupReminderHtml,
+renderAdminQuickGrid8Html: renderAdminQuickGrid8Html,
+bindHubEvents: bindHubEvents
+};
+})(window);
+(function(global) {
+'use strict';
+var FS = global.FS = global.FS || {};
 FS.LedgerCalc = {
 compute: function(state, targetPeriod) {
 var openingCash = Math.max(0, Number((state.settings || {}).opening_cash || 0));
@@ -3481,6 +4241,11 @@ var totalLoanTakenRepaid = 0;
 var totalAssetInvestOut = 0;
 var totalAssetReturnIn = 0;
 var totalDividend = 0;
+var totalDividendReinvest = 0;
+var totalDividendCash = 0;
+var memberDividendCash = {};
+var welfareIn = 0;
+var welfareOut = 0;
 var period = FS.normalizePeriod(targetPeriod || FS.curPeriod());
 var todayStr = FS.formatDateBn(Date.now());
 var todayCollected = 0;
@@ -3576,6 +4341,25 @@ if (tx.member_id === '__OTHER_MEMBER__') { hasAnonLedger = true; } else if (tx.m
 memberDividend[tx.member_id] = (memberDividend[tx.member_id] || 0) + amt;
 memberSavings[tx.member_id] = (memberSavings[tx.member_id] || 0) + amt;
 }
+} else if (t === 'dividend_reinvest') {
+totalDividendReinvest += amt;
+totalSavings += amt;
+if (tx.member_id === '__OTHER_MEMBER__') { hasAnonLedger = true; } else if (tx.member_id) {
+memberPrincipal[tx.member_id] = (memberPrincipal[tx.member_id] || 0) + amt;
+memberSavings[tx.member_id] = (memberSavings[tx.member_id] || 0) + amt;
+}
+} else if (t === 'dividend_cash') {
+wallets[acc] -= amt;
+totalDividendCash += amt;
+if (tx.member_id === '__OTHER_MEMBER__') { hasAnonLedger = true; } else if (tx.member_id) {
+memberDividendCash[tx.member_id] = (memberDividendCash[tx.member_id] || 0) + amt;
+}
+} else if (t === 'welfare_in') {
+wallets[acc] += amt;
+welfareIn += amt;
+} else if (t === 'welfare_out') {
+wallets[acc] -= amt;
+welfareOut += amt;
 }
 });
 var activeLoansCount = 0;
@@ -3604,9 +4388,10 @@ var liquidTotal = wallets.cash + wallets.bkash + wallets.nagad + wallets.bank;
 var loanCashNetOut = totalLoanDisbursed - totalLoanRepaid;
 var payableCashNetIn = totalLoanTaken - totalLoanTakenRepaid;
 var assetNetInvested = totalAssetInvestOut - totalAssetReturnIn;
-var netProfit = totalFines + totalOfficeIn + totalInvestProfit - totalOfficeOut - totalInvestLoss - totalDividend;
+var welfareBalance = Math.round(welfareIn - welfareOut);
+var netProfit = totalFines + totalOfficeIn + totalInvestProfit - totalOfficeOut - totalInvestLoss - totalDividend - totalDividendReinvest - totalDividendCash;
 var assetsSide = Math.round(liquidTotal + loanCashNetOut + assetNetInvested);
-var equitySide = Math.round(openingCash + payableCashNetIn + totalSavings + totalDividend + netProfit);
+var equitySide = Math.round(openingCash + payableCashNetIn + totalSavings + totalDividend + welfareBalance + netProfit);
 var doubleEntryDiff = Math.abs(assetsSide - equitySide);
 var doubleEntryOk = doubleEntryDiff === 0;
 var totalFund = Math.round(liquidTotal + totalLoansReceivable + Math.max(0, assetNetInvested));
@@ -3653,6 +4438,12 @@ totalFines: totalFines,
 totalOfficeIn: totalOfficeIn,
 totalOfficeOut: totalOfficeOut,
 totalDividend: totalDividend,
+totalDividendReinvest: Math.round(totalDividendReinvest),
+totalDividendCash: Math.round(totalDividendCash),
+memberDividendCash: memberDividendCash,
+welfareIn: Math.round(welfareIn),
+welfareOut: Math.round(welfareOut),
+welfareBalance: welfareBalance,
 openingCash: openingCash,
 totalLoansReceivable: Math.round(totalLoansReceivable),
 totalLoansPayable: Math.round(totalLoansPayable),
@@ -3690,6 +4481,7 @@ var session = FS.Auth.getSession();
 var myUid = session && session.user ? session.user.user_id : '';
 var myMem = (state.members || []).find(function(m) { return m.user_id === myUid && m.status === 'active'; });
 var c = FS.LedgerCalc.compute(state, dashPeriod);
+var ext = FS._HomeHubs ? FS._HomeHubs.computeExtended(state, c) : null;
 var mySavings = myMem ? (c.memberSavings[myMem.member_id] || 0) : 0;
 var isStaff = FS.hasPerm(state, 'can_collect');
 var isAdmin = FS.hasPerm(state, 'can_approve_members');
@@ -3703,6 +4495,29 @@ var myAck = (state.policy_acks || []).some(function(a) { return a.user_id === my
 var html = '';
 if (FS.Launcher && typeof FS.Launcher.renderPendingInvitesHtml === 'function') {
 html += FS.Launcher.renderPendingInvitesHtml(session && session.pending_invites);
+}
+var somMeta = state.somity_meta || {};
+if (somMeta.somity_notice) {
+html += '<div class="glass-card" style="border-left:4px solid var(--accent-blue);padding:11px 14px;margin-bottom:10px;">' +
+'<span class="badge badge-blue">অ্যাপ অ্যাডমিন বার্তা</span>' +
+'<div style="margin-top:5px;font-weight:700;font-size:13px;">' + FS.esc(somMeta.somity_notice) + '</div>' +
+'</div>';
+}
+if (showAdminFeatures && somMeta.expiry_date) {
+var expTs = Date.parse(somMeta.expiry_date + 'T23:59:59');
+if (!isNaN(expTs)) {
+var daysLeft = Math.ceil((expTs - Date.now()) / 86400000);
+if (daysLeft <= 7) {
+html += '<div class="glass-card" style="border-left:4px solid #DC2626;padding:11px 14px;margin-bottom:10px;">' +
+'<span class="badge badge-coral">' + (daysLeft < 0 ? 'মেয়াদ উত্তীর্ণ' : 'মেয়াদ রিমাইন্ডার') + '</span>' +
+'<div style="margin-top:4px;font-size:12.5px;">' +
+(daysLeft < 0
+? ('আপনার সমিতির প্ল্যানের মেয়াদ ' + FS.esc(somMeta.expiry_date) + ' তারিখে শেষ হয়েছে। নবায়নের জন্য অ্যাপ অ্যাডমিনের সাথে যোগাযোগ করুন।')
+: ('প্ল্যানের মেয়াদ শেষ হতে আর ' + FS.toBn(Math.max(0, daysLeft)) + ' দিন বাকি (' + FS.esc(somMeta.expiry_date) + ')।')) +
+'</div>' +
+'</div>';
+}
+}
 }
 if (pinned) {
 var pinText = String(pinned.text || '');
@@ -3742,6 +4557,22 @@ html += '<div class="glass-card row-between" style="padding:11px 14px;">' +
 '<button id="hm-go-reqs" class="btn btn-sm btn-blue">অ্যাপ্রুভ</button>' +
 '</div>';
 }
+var pendingMcReqs = (state.governance || []).filter(function(g) { return g.kind === 'maker_checker' && g.status === 'pending'; });
+if (showAdminFeatures && ['owner', 'admin'].indexOf(state.role) !== -1 && pendingMcReqs.length > 0) {
+html += '<div class="glass-card row-between" style="border-left:4px solid #F59E0B;padding:11px 14px;">' +
+'<div><strong>' + FS.toBn(pendingMcReqs.length) + 'টি বড় লেনদেন ২য় অনুমোদন বাকি</strong><div class="muted">Maker-Checker যাচাই করে অনুমোদন দিন</div></div>' +
+'<button id="hm-go-mc" class="btn btn-sm btn-gold">দেখুন</button>' +
+'</div>';
+}
+var modsHome = (state.settings && state.settings.modules) || {};
+if (modsHome.welfare_fund) {
+html += '<div class="glass-card row-between" style="border-left:4px solid #10B981;padding:10px 14px;margin-bottom:10px;">' +
+'<div><strong>কল্যাণ ও জরুরি তহবিল</strong><div class="muted">জমা: ' + FS.taka(c.welfareIn || 0) + ' • সাহায্য ব্যয়: ' + FS.taka(c.welfareOut || 0) + '</div></div>' +
+'<div class="row-gap" style="gap:6px;"><strong style="color:var(--accent-green);">' + FS.taka(c.welfareBalance || 0) + '</strong>' +
+(showAdminFeatures ? '<button id="hm-go-wf" class="btn btn-sm btn-green">খুলুন</button>' : '') +
+'</div>' +
+'</div>';
+}
 var pendingLoanReqs = (state.loan_requests || []).filter(function(r) { return r.status === 'pending'; });
 if (showAdminFeatures && FS.hasPerm(state, 'can_manage_loans') && pendingLoanReqs.length > 0) {
 html += '<div class="glass-card row-between" style="border-left:4px solid var(--accent-blue);padding:11px 14px;">' +
@@ -3755,6 +4586,21 @@ html += '<div class="glass-card row-between" style="border-left:4px solid #F59E0
 '<div><strong>' + FS.toBn(myGuarReqs.length) + 'টি জামিনদার সম্মতির অনুরোধ</strong><div class="muted">সম্মতি বা বাতিল করতে আমার ঋণ ট্যাবে যান</div></div>' +
 '<button id="hm-go-myguar" class="btn btn-sm btn-gold">দেখুন</button>' +
 '</div>';
+}
+if (FS._DayTools) {
+html += FS._DayTools.renderUpcomingMeetingHomeCard(state);
+}
+if (FS._HomeHubs && ext) {
+html += FS._HomeHubs.renderHeroKpisHtml(c, ext);
+if (isMemberView && myMem) {
+html += FS._HomeHubs.renderMemberCountdownAndFinanceHtml(state, myMem, c, ext);
+}
+if (showAdminFeatures) {
+html += FS._HomeHubs.renderBackupReminderHtml(state);
+}
+html += FS._HomeHubs.renderFiveHubsHtml(state, c, ext, showAdminFeatures);
+html += FS._HomeHubs.renderAllMetricsFoldHtml(state, c, ext, showAdminFeatures);
+html += FS._HomeHubs.renderInvestmentSectorCardHtml(ext, showAdminFeatures);
 }
 html +=
 '<div class="neo-card">' +
@@ -3856,17 +4702,7 @@ return '<div class="year-bar-col" title="' + BN_MONTHS_SHORT[idx] + ': ' + FS.ta
 }).join('') +
 '</div>' +
 '</div>' +
-'<details class="neo-fold">' +
-'<summary><span>আর্থিক সামারি হাব (বিনিয়োগ, লাভ-ক্ষতি ও ঋণ)</span><span class="muted">বিস্তারিত ▾</span></summary>' +
-'<div class="fold-body" style="padding-top:10px;font-size:12.5px;">' +
-'<div class="row-between" style="padding:4px 0;"><span class="muted">মোট বিনিয়োগ (প্রকল্প + FDR + জমি)</span><strong>' + FS.taka(c.assetNetInvested) + '</strong></div>' +
-'<div class="row-between" style="padding:4px 0;"><span class="muted">সমিতির ঋণ পাওনা (Given)</span><strong style="color:var(--accent-blue);">' + FS.taka(c.totalLoansReceivable) + '</strong></div>' +
-'<div class="row-between" style="padding:4px 0;"><span class="muted">সমিতির ঋণ দেনা (Taken)</span><strong style="color:var(--accent);">' + FS.taka(c.totalLoansPayable) + '</strong></div>' +
-'<div class="row-between" style="padding:4px 0;"><span class="muted">বিনিয়োগ ও অন্যান্য আয়</span><strong style="color:var(--accent-green);">' + FS.taka(c.totalOfficeIn + c.totalInvestProfit + c.totalFines) + '</strong></div>' +
-'<div class="row-between" style="padding:4px 0;"><span class="muted">অফিস ব্যয় ও ক্ষতি</span><strong style="color:var(--accent);">' + FS.taka(c.totalOfficeOut + c.totalInvestLoss) + '</strong></div>' +
-'<div class="row-between" style="padding:4px 0;border-top:1px solid rgba(148,163,184,0.2);margin-top:4px;"><strong>বণ্টনযোগ্য নিট লাভ</strong><strong style="color:var(--accent-green);">' + FS.taka(c.netProfit) + '</strong></div>' +
-'</div>' +
-'</details>';
+'';
 var appCfg = FS.Auth.getAppConfig();
 if (appCfg.broadcast_notice) {
 html = '<div class="broadcast-strip"><strong>সিস্টেম নোটিশ: </strong>' + FS.esc(appCfg.broadcast_notice) + '</div>' + html;
@@ -3898,25 +4734,15 @@ html +=
 '<button id="qa-my-idcard" class="btn btn-sm btn-gold">ID কার্ড</button>' +
 '<button id="qa-my-kyc" class="btn btn-sm">আমার KYC</button>' +
 '<button id="qa-my-prof" class="btn btn-sm">ছবি / ঠিকানা</button>' +
+'<button id="qa-my-verify" class="btn btn-sm">রসিদ যাচাই</button>' +
+'<button id="qa-my-calc" class="btn btn-sm">ঋণ ক্যালকুলেটর</button>' +
 '</div>' +
 '</div>';
 }
-if (showAdminFeatures) {
-html +=
-'<div class="grid-2" style="margin-bottom:10px;">' +
-(isStaff
-? '<button id="qa-collect" class="btn btn-coral">' + FSIcons.svg('plus', 16) + ' কিস্তি / জমা এন্ট্রি</button>'
-: '<button id="qa-ledger" class="btn btn-blue">' + FSIcons.svg('ledger', 16) + ' হিসাব ও অডিট</button>') +
-(isStaff
-? '<button id="qa-bulk-collect" class="btn btn-green">' + FSIcons.svg('check', 16) + ' বাল্ক আদায় (মিটিং)</button>'
-: '<button id="qa-hub" class="btn btn-gold">' + FSIcons.svg('settings', 16) + ' আমার দায়িত্ব</button>') +
-'</div>' +
-(isStaff
-? '<div class="grid-2" style="margin-bottom:14px;">' +
-'<button id="qa-expense" class="btn btn-blue">− খরচ / ব্যয় এন্ট্রি</button>' +
-'<button id="qa-hub" class="btn btn-gold">' + FSIcons.svg('settings', 15) + (state.role === 'owner' ? ' অ্যাডমিন হাব' : ' আমার দায়িত্ব') + '</button>' +
-'</div>'
-: '');
+if (showAdminFeatures && FS._HomeHubs) {
+html += FS._HomeHubs.renderAdminQuickGrid8Html(state, isStaff, isAdmin);
+} else if (showAdminFeatures) {
+html += '<button id="qa-collect" class="btn btn-coral">কিস্তি</button><button id="qa-bulk-collect" class="btn btn-green">বাল্ক</button><button id="qa-expense" class="btn btn-blue">খরচ</button>';
 }
 if (showAdminFeatures) {
 var highDues = FS.SmartPay ? FS.SmartPay.getHighDueList(state) : [];
@@ -3971,7 +4797,8 @@ var ORG_TRANSPARENT_TYPES = {
 office_income: true, office_expense: true,
 asset_invest: true, asset_return: true,
 invest_profit: true, invest_loss: true,
-loan_taken: true, loan_taken_repay: true
+loan_taken: true, loan_taken_repay: true,
+welfare_out: true
 };
 var recentTxs = (state.ledger || []).filter(function(t) {
 if (String(t.is_voided) === 'yes') return false;
@@ -3993,7 +4820,7 @@ html +=
 (recentTxs.length === 0
 ? '<div class="neo-inset muted-center">এখনো কোনো লেনদেন বা খরচ এন্ট্রি হয়নি।</div>'
 : recentTxs.map(function(tx) {
-var isOut = ['withdraw', 'office_expense', 'loan_disburse', 'loan_taken_repay', 'transfer_out', 'asset_invest', 'invest_loss'].indexOf(tx.type) !== -1;
+var isOut = ['withdraw', 'office_expense', 'loan_disburse', 'loan_taken_repay', 'transfer_out', 'asset_invest', 'invest_loss', 'welfare_out', 'dividend_cash'].indexOf(tx.type) !== -1;
 var actorName = ORG_TRANSPARENT_TYPES[tx.type]
 ? 'সমিতি অফিস'
 : (tx.member_id ? (memNameMap[tx.member_id] || tx.member_id) : 'সমিতি অফিস');
@@ -4014,6 +4841,10 @@ FS.formatDateBn(tx.created_at) + ' • ' + FS.esc(FS.WALLET_LABELS[tx.account_ty
 ) +
 '</div>';
 container.innerHTML = html;
+if (FS._HomeHubs) FS._HomeHubs.bindHubEvents(container, state);
+if (FS._DayTools) FS._DayTools.bindUpcomingMeetingHomeCard(container, state);
+if (document.getElementById('qa-my-verify') && FS._DayTools) document.getElementById('qa-my-verify').onclick = function() { FS._DayTools.openReceiptVerifierModal(state); };
+if (document.getElementById('qa-my-calc') && FS._DayTools) document.getElementById('qa-my-calc').onclick = function() { FS._DayTools.openLoanCalculatorModal(state); };
 if (FS.Launcher && typeof FS.Launcher.bindPendingInviteButtons === 'function') {
 FS.Launcher.bindPendingInviteButtons(container, function(res, dec) {
 if (dec === 'accept' && res.somity_id) FS.App.openSomity(res.somity_id);
@@ -4053,6 +4884,19 @@ document.getElementById('hm-go-pol').onclick = function() { FS.MembersPolicy.set
 }
 if (document.getElementById('hm-go-reqs')) {
 document.getElementById('hm-go-reqs').onclick = function() { FS.MembersPolicy.setSubTab('members'); FS.App.switchTab('somity'); };
+}
+if (document.getElementById('hm-go-mc')) {
+document.getElementById('hm-go-mc').onclick = function() {
+if (FS.Governance) FS.Governance.setSubView('mc');
+FS.Ledger.setSubTab('gov');
+FS.App.switchTab('ledger');
+};
+}
+if (document.getElementById('hm-go-wf')) {
+document.getElementById('hm-go-wf').onclick = function() {
+FS.Ledger.setSubTab('welfare');
+FS.App.switchTab('ledger');
+};
 }
 if (document.getElementById('hm-go-loanreqs')) {
 document.getElementById('hm-go-loanreqs').onclick = function() { FS.Ledger.setSubTab('loans'); FS.App.switchTab('ledger'); };
@@ -4241,7 +5085,7 @@ if (t.type === 'installment' || t.type === 'deposit') {
 monthlyPoolPaid += amt;
 var tp = FS.normalizePeriod(t.period);
 if (tp && (!earliestTxYm || tp < earliestTxYm)) earliestTxYm = tp;
-} else if (t.type === 'onetime_capital') {
+} else if (t.type === 'onetime_capital' || t.type === 'dividend_reinvest') {
 onetimeCapital += amt;
 } else if (t.type === 'withdraw') {
 withdrawn += amt;
@@ -5086,7 +5930,7 @@ FS.App.refreshActive(true);
 /* ==================== 3. DYNAMIC BRANDING & MODULE TOGGLE SETTINGS ==================== */
 function renderSettings(slot, state) {
 var st = state.settings || {};
-var mods = Object.assign({ tan_somity: false, dps_fdr: false, officer_mode: false, office_finance: true, investments_land: true }, st.modules || {});
+var mods = Object.assign({ tan_somity: false, dps_fdr: false, officer_mode: false, office_finance: true, investments_land: true, welfare_fund: false, doc_vault: true }, st.modules || {});
 var patch = {};
 slot.innerHTML =
 '<div class="neo-card">' +
@@ -5111,6 +5955,11 @@ slot.innerHTML =
 '<label class="field-lbl">১ শেয়ারের মূল্য (৳ — যেমন ১,০০,০০০)</label>' +
 '<input id="st-share-unit" type="number" class="neo-input" value="' + (st.share_unit_value || 100000) + '" />' +
 '</div>' +
+'<div class="neo-inset" style="margin-top:10px;">' +
+'<label class="field-lbl" style="margin-top:0;">বড় লেনদেনে ২ জনের অনুমোদন সীমা — Maker-Checker (৳)</label>' +
+'<input id="st-mc-limit" type="number" class="neo-input" value="' + Number(st.maker_checker_limit || 0) + '" placeholder="০ = বন্ধ, যেমন: 10000" />' +
+'<div class="muted" style="font-size:11px;margin-top:4px;">০ রাখলে বন্ধ থাকবে; ১০,০০০ দিলে ক্যাশিয়ার/স্টাফ ১০,০০০+ টাকার ব্যয়, উত্তোলন, ঋণ বা বিনিয়োগ করলে Owner/অন্য অ্যাডমিনের অনুমোদন লাগবে।</div>' +
+'</div>' +
 '<label class="field-lbl">সমিতির আইকন / লোগো</label>' +
 '<div class="brand-asset-row"><img id="prev-icon" class="brand-asset-prev" src="' + FS.esc(st.icon_data_url || './icon-192.png') + '" alt="" /><input id="st-icon" type="file" accept="image/*" class="neo-input" style="flex:1;" /></div>' +
 '<label class="field-lbl">অফিশিয়াল সিল (PNG রসিদে অটো বসবে)</label>' +
@@ -5131,7 +5980,9 @@ var list = [
 ['dps_fdr', 'DPS ও FDR (মেয়াদি আমানত)'],
 ['officer_mode', 'Officer / মাঠকর্মী আদায় ও হ্যান্ডওভার'],
 ['office_finance', 'সমিতির অফিস আয়-ব্যয়'],
-['investments_land', 'মাল্টি-ব্যাংক, বিনিয়োগ ও জমি মডিউল']
+['investments_land', 'মাল্টি-ব্যাংক, বিনিয়োগ ও জমি মডিউল'],
+['welfare_fund', 'কল্যাণ / জরুরি তহবিল (শেয়ার থেকে আলাদা)'],
+['doc_vault', 'সমিতির ডকুমেন্ট ও দলিল ভল্ট']
 ];
 document.getElementById('st-mod-box').innerHTML = list.map(function(d) {
 return '<div class="row-between"><span>' + d[1] + '</span>' +
@@ -5166,6 +6017,7 @@ patch.late_fine = Math.max(0, Number(document.getElementById('st-fine').value ||
 patch.max_loan_multiplier = Math.max(1, Number(document.getElementById('st-loanx').value || 3));
 patch.auto_decimal_shares = !!document.getElementById('st-dec-share').checked;
 patch.share_unit_value = Math.max(10, Number(document.getElementById('st-share-unit').value || 100000));
+patch.maker_checker_limit = Math.max(0, Number(document.getElementById('st-mc-limit').value || 0));
 patch.modules = mods;
 var res = await FS.Api.call('somity_update_settings', { somity_id: FS.App.activeSomityId, settings: patch });
 if (!res.ok) return FS.UI.toast(res.error || 'সেটিংস সেভ ব্যর্থ');
@@ -5260,7 +6112,10 @@ var canBackup = !isMemberView && (state.role === 'owner' || (FS.Auth && FS.Auth.
 var canApprove = !isMemberView && FS.hasPerm(state, 'can_approve_members');
 var canPolicy = !isMemberView && FS.hasPerm(state, 'can_manage_policy');
 var canSettings = !isMemberView && FS.hasPerm(state, 'can_manage_settings');
+var showVault = !((state.settings && state.settings.modules && state.settings.modules.doc_vault === false));
+var canManageVault = !isMemberView && ['owner', 'admin'].indexOf(state.role) !== -1;
 if (activeSub === 'hub' && !isHubUser) activeSub = 'members';
+if (activeSub === 'vault' && !showVault) activeSub = 'members';
 if (activeSub === 'backup' && !canBackup) activeSub = isHubUser ? 'hub' : 'members';
 if (activeSub === 'settings' && !canSettings) activeSub = isHubUser ? 'hub' : 'members';
 var pendingReqs = (state.join_requests || []).length;
@@ -5277,6 +6132,7 @@ returnAdminBar +
 (isHubUser ? '<button class="seg-tab ' + (activeSub === 'hub' ? 'active' : '') + '" data-mp="hub">' + (state.role === 'owner' ? 'হাব' : 'দায়িত্ব') + '</button>' : '') +
 '<button class="seg-tab ' + (activeSub === 'members' ? 'active' : '') + '" data-mp="members">সদস্য' + reqBadge + '</button>' +
 '<button class="seg-tab ' + (activeSub === 'policy' ? 'active' : '') + '" data-mp="policy">নীতিমালা</button>' +
+(showVault ? '<button class="seg-tab ' + (activeSub === 'vault' ? 'active' : '') + '" data-mp="vault">দলিল ভল্ট</button>' : '') +
 (canBackup ? '<button class="seg-tab ' + (activeSub === 'backup' ? 'active' : '') + '" data-mp="backup">ব্যাকআপ</button>' : '') +
 (canSettings ? '<button class="seg-tab ' + (activeSub === 'settings' ? 'active' : '') + '" data-mp="settings">সেটিংস</button>' : '') +
 '</div>' +
@@ -5297,6 +6153,7 @@ var slot = document.getElementById('mp-slot');
 if (activeSub === 'hub' && FS.AdminHub) FS.AdminHub.render(slot, state);
 else if (activeSub === 'members') renderMembers(slot, state, canApprove, isMemberView);
 else if (activeSub === 'policy') FS._MembersPolicyExt.renderPolicy(slot, state, canPolicy);
+else if (activeSub === 'vault' && showVault && FS._TrustVault) FS._TrustVault.renderDocumentVault(slot, state, canManageVault);
 else if (activeSub === 'backup' && canBackup) {
 if (FS.Reports && typeof FS.Reports.renderBackupPanel === 'function') {
 FS.Reports.renderBackupPanel(slot, state);
@@ -5887,9 +6744,9 @@ map[b.bank_id] = Number(b.opening_balance || 0);
 (state.bank_txns || []).forEach(function(t) {
 var amt = Number(t.amount || 0);
 var ty = String(t.tx_type || '');
-if (ty === 'cash_to_bank' || ty === 'fdr_credit' || ty === 'sale_credit' || ty === 'loan_credit') {
+if (ty === 'cash_to_bank' || ty === 'fdr_credit' || ty === 'sale_credit' || ty === 'loan_credit' || ty === 'direct_deposit') {
 map[t.bank_id] = (map[t.bank_id] || 0) + amt;
-} else if (ty === 'bank_to_cash' || ty === 'fdr_debit' || ty === 'land_debit' || ty === 'loan_debit') {
+} else if (ty === 'bank_to_cash' || ty === 'fdr_debit' || ty === 'land_debit' || ty === 'loan_debit' || ty === 'direct_withdraw') {
 map[t.bank_id] = (map[t.bank_id] || 0) - amt;
 } else if (ty === 'bank_transfer') {
 map[t.bank_id] = (map[t.bank_id] || 0) - amt;
@@ -5985,7 +6842,7 @@ var lbl = t.tx_type === 'cash_to_bank' ? 'নগদ → ব্যাংক'
 : (t.tx_type === 'bank_transfer' ? 'ব্যাংক → ' + (bNameMap[t.to_bank_id] || 'অন্য ব্যাংক')
 : (t.tx_type === 'fdr_debit' ? 'FDR/বিনিয়োগ কর্তন'
 : (t.tx_type === 'land_debit' ? 'জমি পেমেন্ট'
-: (t.tx_type === 'sale_credit' ? 'সম্পদ বিক্রয়/FDR জমা' : t.tx_type)))));
+: (t.tx_type === 'sale_credit' ? 'সম্পদ বিক্রয়/FDR জমা' : (t.tx_type === 'direct_deposit' ? 'সরাসরি জমা' : (t.tx_type === 'direct_withdraw' ? 'সরাসরি উত্তোলন/ব্যয়' : t.tx_type)))))));
 return '<div class="neo-inset row-between" style="margin-bottom:6px;font-size:12px;">' +
 '<div><strong>' + FS.esc(bNameMap[t.bank_id] || t.bank_id) + '</strong> • ' + FS.esc(lbl) +
 '<div class="muted">' + FS.esc(t.tx_date || '') + (t.note ? ' • ' + FS.esc(t.note) : '') + '</div></div>' +
@@ -6351,6 +7208,620 @@ if (r.ok) { FS.UI.closeModal(); FS.App.refreshActive(true); }
 (function(global) {
 'use strict';
 var FS = global.FS = global.FS || {};
+var DOC_CATS = ['জমির দলিল', 'নামজারি / খতিয়ান', 'সমিতি নিবন্ধন', 'ট্রেড লাইসেন্স', 'ব্যাংক স্টেটমেন্ট', 'অন্যান্য দলিল'];
+var activeDocCat = 'all';
+/* ==================== 1. MAKER-CHECKER (2-PERSON APPROVAL QUEUE) ==================== */
+function renderMakerCheckerQueue(body, state) {
+var session = FS.Auth ? FS.Auth.getSession() : null;
+var myUid = session && session.user ? session.user.user_id : '';
+var canReview = ['owner', 'admin'].indexOf(state.role) !== -1;
+var mcLimit = Math.max(0, Number((state.settings && state.settings.maker_checker_limit) || 0));
+var list = (state.governance || []).filter(function(r) { return r.kind === 'maker_checker'; })
+.slice().sort(function(a, b) { return Number(b.created_at || 0) - Number(a.created_at || 0); });
+var pending = list.filter(function(r) { return r.status === 'pending'; });
+body.innerHTML =
+'<div class="neo-card">' +
+'<div class="row-between" style="margin-bottom:6px;">' +
+'<div><strong>২-স্তরের অনুমোদন (Maker-Checker)</strong>' +
+'<div class="muted">' + (mcLimit > 0 ? ('বর্তমান সীমা: ' + FS.taka(mcLimit) + '+ লেনদেনে ২য় অনুমোদন বাধ্যতামূলক') : 'বর্তমানে বন্ধ আছে — সমিতি → সেটিংস থেকে সীমা চালু করুন') + '</div></div>' +
+'<span class="badge ' + (pending.length ? 'badge-coral' : 'badge-green') + '">' + FS.toBn(pending.length) + ' পেন্ডিং</span>' +
+'</div>' +
+'<div class="muted" style="font-size:11.5px;">ক্যাশিয়ার/স্টাফ বড় অঙ্কের ব্যয়, উত্তোলন, ঋণ বা বিনিয়োগ এন্ট্রি করলে Owner বা অন্য অ্যাডমিনের অনুমোদনেই চূড়ান্ত হবে (নিজের এন্ট্রি নিজে অনুমোদন করা যাবে না)।</div>' +
+'</div>' +
+(list.length === 0
+? '<div class="neo-card muted-center">এখনো কোনো ২য় অনুমোদন (Maker-Checker) অনুরোধ আসেনি ✓</div>'
+: list.slice(0, 30).map(function(r) {
+var meta = FS.safeJson ? FS.safeJson(r.meta_json, {}) : {};
+var isPend = r.status === 'pending';
+var isSelfMaker = String(meta.maker_id || '') === myUid;
+var bCls = r.status === 'approved' ? 'badge-green' : (r.status === 'rejected' ? 'badge-coral' : 'badge-blue');
+var bTxt = r.status === 'approved' ? 'অনুমোদিত ✓' : (r.status === 'rejected' ? 'বাতিল' : 'অনুমোদন বাকি');
+return '<div class="neo-card" style="border-left:4px solid ' + (isPend ? '#F59E0B' : (r.status === 'approved' ? '#10B981' : '#DC2626')) + ';">' +
+'<div class="row-between">' +
+'<div><strong>' + FS.esc(r.title) + '</strong> <span class="badge">' + FS.esc(r.ref_no) + '</span></div>' +
+'<span class="badge ' + bCls + '">' + bTxt + '</span>' +
+'</div>' +
+'<div class="muted" style="margin-top:4px;">এন্ট্রিদাতা (Maker): <strong>' + FS.esc(meta.maker_name || r.created_by) + '</strong> • ওয়ালেট: ' + FS.esc(FS.WALLET_LABELS[meta.account_type] || meta.account_type || 'নগদ') + ' • ' + FS.formatDateBn(r.created_at) + '</div>' +
+(meta.payload && meta.payload.note ? '<div class="muted" style="margin-top:2px;">বিবরণ: ' + FS.esc(meta.payload.note) + '</div>' : '') +
+(meta.checker_name ? '<div class="muted" style="margin-top:2px;">যাচাইকারী (Checker): <strong>' + FS.esc(meta.checker_name) + '</strong>' + (meta.admin_note ? (' • ' + FS.esc(meta.admin_note)) : '') + '</div>' : '') +
+(isPend && canReview
+? (isSelfMaker
+? '<div class="muted" style="margin-top:7px;color:var(--accent);font-size:11.5px;">আপনি নিজেই এই এন্ট্রির Maker — অন্য অ্যাডমিন বা Owner অনুমোদন করবেন।</div>'
+: '<div class="row-gap" style="margin-top:9px;justify-content:flex-end;gap:6px;">' +
+'<button class="btn btn-sm btn-green" data-mc-dec="approve" data-mc-id="' + FS.esc(r.gov_id) + '">অনুমোদন ও কার্যকর ✓</button>' +
+'<button class="btn btn-sm btn-danger" data-mc-dec="reject" data-mc-id="' + FS.esc(r.gov_id) + '">বাতিল</button>' +
+'</div>')
+: '') +
+'</div>';
+}).join(''));
+body.querySelectorAll('[data-mc-dec]').forEach(function(btn) {
+btn.onclick = async function() {
+var dec = btn.getAttribute('data-mc-dec');
+var gid = btn.getAttribute('data-mc-id');
+btn.disabled = true;
+var r = await FS.Api.call('maker_checker_review', { somity_id: FS.App.activeSomityId, gov_id: gid, decision: dec });
+FS.UI.toast(r.ok ? r.message : (r.error || 'ব্যর্থ'));
+if (r.ok) FS.App.refreshActive(true);
+else btn.disabled = false;
+};
+});
+}
+/* ==================== 2. WELFARE / EMERGENCY FUND (ISOLATED FROM SHARES & PROFIT) ==================== */
+function renderWelfareFund(slot, state, isStaff, isAdmin) {
+var c = FS.LedgerCalc.compute(state);
+var memMap = {};
+(state.members || []).forEach(function(m) { memMap[m.member_id] = m; });
+var wTxs = (state.ledger || []).filter(function(t) {
+return String(t.is_voided) !== 'yes' && (t.type === 'welfare_in' || t.type === 'welfare_out');
+}).sort(function(a, b) { return Number(b.created_at || 0) - Number(a.created_at || 0); });
+slot.innerHTML =
+'<div class="neo-card">' +
+'<div class="row-between" style="margin-bottom:8px;">' +
+'<div><strong>কল্যাণ ও জরুরি তহবিল</strong><div class="muted">মূল শেয়ার ও লভ্যাংশ থেকে সম্পূর্ণ আলাদা তহবিল</div></div>' +
+'<span class="badge badge-green">স্থিতি: ' + FS.taka(c.welfareBalance || 0) + '</span>' +
+'</div>' +
+'<div class="grid-2" style="margin-bottom:10px;">' +
+'<div class="neo-inset" style="padding:9px;"><div class="muted">মোট কল্যাণ জমা</div><strong style="color:var(--accent-green);">' + FS.taka(c.welfareIn || 0) + '</strong></div>' +
+'<div class="neo-inset" style="padding:9px;"><div class="muted">মোট সাহায্য ব্যয়</div><strong style="color:var(--accent);">' + FS.taka(c.welfareOut || 0) + '</strong></div>' +
+'</div>' +
+(isStaff
+? '<div class="grid-2" style="gap:8px;">' +
+'<button id="btn-wf-in" class="btn btn-sm btn-green">+ কল্যাণ জমা</button>' +
+'<button id="btn-wf-out" class="btn btn-sm btn-coral">− জরুরি সাহায্য ব্যয়</button>' +
+'</div>'
+: '') +
+'</div>' +
+'<div class="neo-card">' +
+'<h3 style="margin:0 0 8px;">কল্যাণ তহবিলের ইতিহাস (' + FS.toBn(wTxs.length) + ')</h3>' +
+(wTxs.length === 0
+? '<div class="muted-center">এখনো কল্যাণ তহবিলে কোনো লেনদেন এন্ট্রি হয়নি।</div>'
+: wTxs.slice(0, 60).map(function(tx) {
+var isOut = tx.type === 'welfare_out';
+var m = memMap[tx.member_id];
+var who = m ? m.name : (tx.member_id === '__OTHER_MEMBER__' ? 'সদস্য' : 'সমিতি কল্যাণ ফান্ড');
+return '<div class="matrix-row">' +
+'<div><strong>' + FS.esc(who) + '</strong> <span class="badge ' + (isOut ? 'badge-coral' : 'badge-green') + '">' + (isOut ? 'সাহায্য ব্যয়' : 'কল্যাণ জমা') + '</span>' +
+'<div class="muted">' + FS.formatDateBn(tx.created_at) + ' • ' + FS.esc(FS.WALLET_LABELS[tx.account_type] || tx.account_type) + (tx.note ? (' • ' + FS.esc(tx.note)) : '') + '</div></div>' +
+'<strong style="color:' + (isOut ? 'var(--accent)' : 'var(--accent-green)') + ';">' + (isOut ? '- ' : '+ ') + FS.taka(tx.amount) + '</strong>' +
+'</div>';
+}).join('')) +
+'</div>';
+function openWelfareModal(isOut) {
+var activeMems = (state.members || []).filter(function(m) { return m.status === 'active'; });
+var mcLimit = Math.max(0, Number((state.settings && state.settings.maker_checker_limit) || 0));
+var needMcWarn = isOut && state.role !== 'owner' && mcLimit > 0;
+FS.UI.openModal(isOut ? 'কল্যাণ তহবিল থেকে জরুরি সাহায্য ব্যয়' : 'কল্যাণ তহবিলে জমা',
+'<label class="field-lbl">' + (isOut ? 'সাহায্যগ্রহীতা সদস্য (ঐচ্ছিক)' : 'সদস্য নির্বাচন (ঐচ্ছিক)') + '</label>' +
+'<select id="wf-mem" class="neo-select"><option value="">-- সাধারণ / উল্লেখ নেই --</option>' +
+activeMems.map(function(m) { return '<option value="' + FS.esc(m.member_id) + '">' + FS.esc(m.name) + ' (#' + FS.padMemberNo(m.member_no) + ')</option>'; }).join('') +
+'</select>' +
+'<div class="grid-2">' +
+'<div><label class="field-lbl">টাকার পরিমাণ (৳) *</label><input id="wf-amt" type="number" class="neo-input" value="' + (isOut ? '1000' : '100') + '" /></div>' +
+'<div><label class="field-lbl">মাধ্যম</label><select id="wf-acc" class="neo-select">' + FS.UI.walletOptionsHtml('cash') + '</select></div>' +
+'</div>' +
+'<label class="field-lbl">বিবরণ / কারণ *</label>' +
+'<input id="wf-note" class="neo-input" placeholder="' + (isOut ? 'যেমন: চিকিৎসা / জরুরি বিপদে সাহায্য' : 'যেমন: মাসিক কল্যাণ চাঁদা') + '" />' +
+(needMcWarn ? '<div class="muted" style="margin-top:6px;font-size:11.5px;color:var(--accent);">বিঃদ্রঃ ' + FS.taka(mcLimit) + '+ ব্যয় হলে Owner/অন্য অ্যাডমিনের ২য় অনুমোদন লাগবে।</div>' : '') +
+'<button id="btn-wf-save" class="btn ' + (isOut ? 'btn-coral' : 'btn-green') + '" style="width:100%;margin-top:12px;">সংরক্ষণ করুন ✓</button>',
+function() {
+document.getElementById('btn-wf-save').onclick = async function() {
+var amt = Number(document.getElementById('wf-amt').value || 0);
+if (amt <= 0) return FS.UI.toast('সঠিক টাকার অঙ্ক দিন');
+var acc = document.getElementById('wf-acc').value;
+var note = document.getElementById('wf-note').value.trim();
+var mid = document.getElementById('wf-mem').value;
+if (isOut && amt > (c.welfareBalance || 0)) {
+return FS.UI.toast('কল্যাণ তহবিলে পর্যাপ্ত স্থিতি নেই (বর্তমান: ' + FS.taka(c.welfareBalance || 0) + ')');
+}
+var payload = {
+type: isOut ? 'welfare_out' : 'welfare_in',
+member_id: mid,
+amount: amt,
+account_type: acc,
+period: FS.curPeriod(),
+note: note || (isOut ? 'জরুরি কল্যাণ সাহায্য' : 'কল্যাণ তহবিল জমা')
+};
+FS.UI.closeModal();
+await FS.Sync.enqueue(FS.App.activeSomityId, 'ledger_add', payload);
+FS.UI.toast(needMcWarn && amt >= mcLimit ? '২য় অনুমোদনের (Maker-Checker) জন্য পাঠানো হয়েছে ✓' : 'কল্যাণ তহবিল আপডেট হয়েছে ✓');
+FS.App.refreshActive(true);
+};
+}
+);
+}
+if (document.getElementById('btn-wf-in')) document.getElementById('btn-wf-in').onclick = function() { openWelfareModal(false); };
+if (document.getElementById('btn-wf-out')) document.getElementById('btn-wf-out').onclick = function() { openWelfareModal(true); };
+}
+/* ==================== 3. SOCIETY DOCUMENT & DEED VAULT (READ-ONLY FOR MEMBERS) ==================== */
+function renderDocumentVault(slot, state, canManage) {
+var docs = (state.governance || []).filter(function(r) {
+return r.kind === 'doc_vault' && r.status !== 'deleted';
+}).slice().sort(function(a, b) { return Number(b.created_at || 0) - Number(a.created_at || 0); });
+var filtered = activeDocCat === 'all' ? docs : docs.filter(function(d) {
+var m = FS.safeJson ? FS.safeJson(d.meta_json, {}) : {};
+return m.category === activeDocCat;
+});
+slot.innerHTML =
+'<div class="neo-card">' +
+'<div class="row-between" style="margin-bottom:8px;">' +
+'<div><strong>সমিতির ডকুমেন্ট ও দলিল ভল্ট (' + FS.toBn(docs.length) + ')</strong>' +
+'<div class="muted">জমির দলিল, নামজারি, নিবন্ধন, লাইসেন্স ও ব্যাংক স্টেটমেন্ট</div></div>' +
+(canManage ? '<button id="btn-dv-add" class="btn btn-sm btn-coral">+ নতুন দলিল</button>' : '') +
+'</div>' +
+'<div class="chip-bar" style="padding:0;">' +
+'<button class="chip-btn ' + (activeDocCat === 'all' ? 'active' : '') + '" data-dvcat="all">সব (' + FS.toBn(docs.length) + ')</button>' +
+DOC_CATS.map(function(cat) {
+return '<button class="chip-btn ' + (activeDocCat === cat ? 'active' : '') + '" data-dvcat="' + FS.esc(cat) + '">' + FS.esc(cat) + '</button>';
+}).join('') +
+'</div>' +
+'</div>' +
+(filtered.length === 0
+? '<div class="neo-card muted-center">এই ক্যাটাগরিতে এখনো কোনো দলিল বা ডকুমেন্ট যুক্ত করা হয়নি।</div>'
+: filtered.map(function(d) {
+var meta = FS.safeJson ? FS.safeJson(d.meta_json, {}) : {};
+return '<div class="neo-card">' +
+'<div class="row-between" style="align-items:flex-start;">' +
+'<div>' +
+'<div style="font-weight:700;font-size:14.5px;">' + FS.esc(d.title) + '</div>' +
+'<div class="muted">' + FS.esc(meta.category || 'দলিল') + ' • নং: ' + FS.esc(d.ref_no || '-') + ' • তারিখ: ' + FS.esc(d.record_date || '-') + '</div>' +
+(meta.note ? '<div class="muted" style="margin-top:3px;">' + FS.esc(meta.note) + '</div>' : '') +
+'</div>' +
+'<span class="badge ' + (meta.visibility === 'committee' ? 'badge-coral' : 'badge-green') + '">' + (meta.visibility === 'committee' ? 'শুধু কমিটি' : 'সবার জন্য ✓') + '</span>' +
+'</div>' +
+(meta.image_url ? '<div style="margin-top:8px;"><img src="' + FS.esc(meta.image_url) + '" style="width:100%;max-height:170px;object-fit:cover;border-radius:12px;cursor:pointer;" data-dv-img="' + FS.esc(d.gov_id) + '" alt="দলিল" /></div>' : '') +
+'<div class="row-gap" style="margin-top:9px;justify-content:flex-end;gap:6px;">' +
+(meta.image_url ? '<button class="btn btn-sm btn-blue" data-dv-img="' + FS.esc(d.gov_id) + '">বড় করে দেখুন</button>' : '') +
+(meta.doc_url ? '<button class="btn btn-sm btn-gold" data-dv-link="' + FS.esc(meta.doc_url) + '">ড্রাইভ / PDF খুলুন ↗</button>' : '') +
+(canManage ? '<button class="btn btn-sm btn-danger" data-dv-del="' + FS.esc(d.gov_id) + '">মুছুন</button>' : '') +
+'</div>' +
+'</div>';
+}).join(''));
+slot.querySelectorAll('[data-dvcat]').forEach(function(b) {
+b.onclick = function() {
+activeDocCat = b.getAttribute('data-dvcat');
+renderDocumentVault(slot, state, canManage);
+};
+});
+slot.querySelectorAll('[data-dv-img]').forEach(function(el) {
+el.onclick = function() {
+var doc = docs.find(function(x) { return x.gov_id === el.getAttribute('data-dv-img'); });
+if (!doc) return;
+var meta = FS.safeJson ? FS.safeJson(doc.meta_json, {}) : {};
+if (FS._ChatActions && typeof FS._ChatActions.openImageLightbox === 'function') {
+FS._ChatActions.openImageLightbox(meta.image_url, doc.title, doc.record_date);
+} else {
+FS.UI.openModal(doc.title, '<img src="' + FS.esc(meta.image_url) + '" style="width:100%;border-radius:12px;" alt="" />');
+}
+};
+});
+slot.querySelectorAll('[data-dv-link]').forEach(function(btn) {
+btn.onclick = function() {
+var url = btn.getAttribute('data-dv-link');
+if (global.FriendsBridge && typeof global.FriendsBridge.openExternalUrl === 'function') {
+global.FriendsBridge.openExternalUrl(url);
+} else {
+window.open(url, '_blank');
+}
+};
+});
+slot.querySelectorAll('[data-dv-del]').forEach(function(btn) {
+btn.onclick = function() {
+var gid = btn.getAttribute('data-dv-del');
+FS.UI.confirmModal('ডকুমেন্ট মুছুন', 'আপনি কি এই দলিলটি ভল্ট থেকে মুছে ফেলতে চান?', 'হ্যাঁ, মুছুন', async function() {
+var r = await FS.Api.call('doc_vault_delete', { somity_id: FS.App.activeSomityId, gov_id: gid });
+FS.UI.toast(r.ok ? r.message : (r.error || 'ব্যর্থ'));
+if (r.ok) FS.App.refreshActive(true);
+}, true);
+};
+});
+if (document.getElementById('btn-dv-add')) {
+document.getElementById('btn-dv-add').onclick = function() {
+var imgData = '';
+FS.UI.openModal('নতুন দলিল / ডকুমেন্ট সংরক্ষণ',
+'<label class="field-lbl">শিরোনাম *</label><input id="dv-title" class="neo-input" placeholder="যেমন: মিরপুর ১০ শতক জমির সাফ-কবলা দলিল" />' +
+'<div class="grid-2">' +
+'<div><label class="field-lbl">ক্যাটাগরি</label><select id="dv-cat" class="neo-select">' +
+DOC_CATS.map(function(c) { return '<option>' + FS.esc(c) + '</option>'; }).join('') +
+'</select></div>' +
+'<div><label class="field-lbl">দলিল / রেফারেন্স নং</label><input id="dv-ref" class="neo-input" placeholder="যেমন: দলিল-৪৫১২" /></div>' +
+'</div>' +
+'<div class="grid-2">' +
+'<div><label class="field-lbl">তারিখ</label><input id="dv-date" type="date" class="neo-input" value="' + new Date().toISOString().slice(0, 10) + '" /></div>' +
+'<div><label class="field-lbl">কারা দেখতে পারবে</label><select id="dv-vis" class="neo-select"><option value="members">সব সদস্য (রিড-অনলি)</option><option value="committee">শুধু অ্যাডমিন ও কমিটি</option></select></div>' +
+'</div>' +
+'<label class="field-lbl">Google Drive / PDF লিংক (ঐচ্ছিক)</label><input id="dv-url" type="url" class="neo-input" placeholder="https://drive.google.com/..." />' +
+'<label class="field-lbl">দলিলের ছবি সংযুক্ত করুন (ঐচ্ছিক, অটো কমপ্রেস)</label><input id="dv-file" type="file" accept="image/*" class="neo-input" />' +
+'<img id="dv-prev" class="hidden" style="width:100%;max-height:130px;object-fit:cover;border-radius:10px;margin-top:6px;" alt="" />' +
+'<label class="field-lbl">সংক্ষিপ্ত নোট</label><input id="dv-note" class="neo-input" placeholder="যেমন: মূল কপি সভাপতির কাছে সংরক্ষিত" />' +
+'<button id="btn-dv-save" class="btn btn-coral" style="width:100%;margin-top:14px;">ভল্টে সংরক্ষণ করুন ✓</button>',
+function() {
+document.getElementById('dv-file').onchange = async function(e) {
+var f = e.target.files && e.target.files[0];
+if (!f) return;
+imgData = await FS.UI.compressImageFile(f, 380);
+var prev = document.getElementById('dv-prev');
+prev.src = imgData;
+prev.classList.remove('hidden');
+FS.UI.toast('দলিলের ছবি কমপ্রেস হয়েছে ✓');
+};
+document.getElementById('btn-dv-save').onclick = async function() {
+var b = document.getElementById('btn-dv-save');
+b.disabled = true; b.textContent = 'সংরক্ষণ হচ্ছে...';
+var r = await FS.Api.call('doc_vault_save', {
+somity_id: FS.App.activeSomityId,
+title: document.getElementById('dv-title').value.trim(),
+category: document.getElementById('dv-cat').value,
+ref_no: document.getElementById('dv-ref').value.trim(),
+doc_date: document.getElementById('dv-date').value,
+visibility: document.getElementById('dv-vis').value,
+doc_url: document.getElementById('dv-url').value.trim(),
+image_url: imgData,
+note: document.getElementById('dv-note').value.trim()
+});
+b.disabled = false; b.textContent = 'ভল্টে সংরক্ষণ করুন ✓';
+FS.UI.toast(r.ok ? r.message : (r.error || 'ব্যর্থ'));
+if (r.ok) { FS.UI.closeModal(); FS.App.refreshActive(true); }
+};
+}
+);
+};
+}
+}
+FS._TrustVault = {
+renderMakerCheckerQueue: renderMakerCheckerQueue,
+renderWelfareFund: renderWelfareFund,
+renderDocumentVault: renderDocumentVault
+};
+})(window);
+(function(global) {
+'use strict';
+var FS = global.FS = global.FS || {};
+function getUpcomingMeeting(state) {
+var list = (state && state.governance || []).filter(function(r) {
+return r.kind === 'meeting' && r.status === 'আসন্ন';
+}).sort(function(a, b) {
+return Number(b.created_at || 0) - Number(a.created_at || 0);
+});
+return list[0] || null;
+}
+function summarizeRsvps(meta) {
+var rsvps = (meta && meta.rsvps && typeof meta.rsvps === 'object') ? meta.rsvps : {};
+var yesList = [], noList = [];
+Object.keys(rsvps).forEach(function(k) {
+var item = rsvps[k];
+if (!item) return;
+if (item.status === 'yes') yesList.push(item);
+else if (item.status === 'no') noList.push(item);
+});
+return { yesList: yesList, noList: noList, map: rsvps };
+}
+/* ==================== 1. UPCOMING MEETING RSVP + ABSENCE REASON + MEMBER QUESTIONS ==================== */
+function openAbsenceReasonModal(govId, meetingTitle, existingReason) {
+FS.UI.openModal('অনুপস্থিতির কারণ — ' + (meetingTitle || 'সভা'),
+'<div class="neo-inset muted" style="margin-bottom:10px;font-size:12px;">মিটিংয়ে উপস্থিত থাকতে না পারলে অনুগ্রহ করে সংক্ষিপ্ত কারণ লিখুন যাতে কমিটি তা রেকর্ড রাখতে পারে।</div>' +
+'<label class="field-lbl">থাকতে না পারার কারণ *</label>' +
+'<textarea id="mr-reason" class="neo-textarea" rows="3" placeholder="যেমন: জরুরি পারিবারিক কাজ / অফিসের দায়িত্ব / অসুস্থতা">' + FS.esc(existingReason || '') + '</textarea>' +
+'<button id="btn-mr-no-save" class="btn btn-coral" style="width:100%;margin-top:12px;">কারণসহ জমা দিন ✓</button>',
+function() {
+document.getElementById('btn-mr-no-save').onclick = async function() {
+var reason = document.getElementById('mr-reason').value.trim();
+if (reason.length < 2) return FS.UI.toast('অনুপস্থিতির কারণ লিখুন');
+var b = document.getElementById('btn-mr-no-save');
+b.disabled = true; b.textContent = 'সংরক্ষণ হচ্ছে...';
+var r = await FS.Api.call('meeting_rsvp', {
+somity_id: FS.App.activeSomityId,
+gov_id: govId,
+rsvp_status: 'no',
+reason: reason
+});
+b.disabled = false; b.textContent = 'কারণসহ জমা দিন ✓';
+FS.UI.toast(r.ok ? r.message : (r.error || 'ব্যর্থ'));
+if (r.ok) { FS.UI.closeModal(); FS.App.refreshActive(true); }
+};
+}
+);
+}
+function openMeetingDetailsModal(state, meetingRec, canAnswer) {
+if (!meetingRec) return;
+var meta = FS.safeJson ? FS.safeJson(meetingRec.meta_json, {}) : {};
+var rs = summarizeRsvps(meta);
+var qs = Array.isArray(meta.questions) ? meta.questions.slice().reverse() : [];
+var rsvpDetailHtml =
+'<div class="grid-2" style="margin-bottom:8px;">' +
+'<div class="neo-inset" style="padding:8px;"><div class="muted">উপস্থিত থাকবেন</div><strong style="color:var(--accent-green);">✓ ' + FS.toBn(rs.yesList.length) + ' জন</strong></div>' +
+'<div class="neo-inset" style="padding:8px;"><div class="muted">থাকতে পারবেন না</div><strong style="color:var(--accent);">✕ ' + FS.toBn(rs.noList.length) + ' জন</strong></div>' +
+'</div>' +
+(rs.yesList.length
+? '<div class="neo-inset" style="margin-bottom:8px;font-size:12px;"><strong>উপস্থিত থাকবেন:</strong> ' + rs.yesList.map(function(x) { return FS.esc(x.name); }).join(', ') + '</div>'
+: '') +
+(rs.noList.length
+? '<div class="neo-inset" style="margin-bottom:10px;font-size:12px;"><strong style="color:var(--accent);">অনুপস্থিতির কারণসমূহ:</strong>' +
+rs.noList.map(function(x) {
+return '<div style="margin-top:4px;border-top:1px dashed rgba(148,163,184,0.25);padding-top:4px;"><strong>' + FS.esc(x.name) + ':</strong> ' + FS.esc(x.reason || '-') + '</div>';
+}).join('') +
+'</div>'
+: '');
+var qsHtml = qs.length === 0
+? '<div class="neo-inset muted-center" style="font-size:12px;">এখনো কোনো প্রশ্ন বা প্রস্তাবনা জমা পড়েনি।</div>'
+: qs.map(function(q) {
+return '<div class="neo-inset" style="margin-bottom:7px;font-size:12.5px;">' +
+'<div class="row-between"><strong>' + FS.esc(q.name || 'সদস্য') + '</strong><span class="muted" style="font-size:11px;">' + FS.formatDateBn(q.created_at) + '</span></div>' +
+'<div style="margin-top:3px;">প্রশ্ন: ' + FS.esc(q.question) + '</div>' +
+(q.answer
+? '<div style="margin-top:5px;padding-top:4px;border-top:1px dashed rgba(148,163,184,0.3);color:var(--accent-green);"><strong>উত্তর (' + FS.esc(q.answered_by || 'অ্যাডমিন') + '):</strong> ' + FS.esc(q.answer) + '</div>'
+: (canAnswer
+? '<div class="row-gap" style="margin-top:6px;flex-wrap:nowrap;">' +
+'<input class="neo-input" style="flex:1;padding:6px 8px;font-size:12px;" data-mq-ans-inp="' + FS.esc(q.q_id) + '" placeholder="অফিশিয়াল উত্তর লিখুন..." />' +
+'<button type="button" class="btn btn-sm btn-green" data-mq-ans-btn="' + FS.esc(q.q_id) + '">উত্তর</button>' +
+'</div>'
+: '')) +
+'</div>';
+}).join('');
+FS.UI.openModal('মিটিং উপস্থিতি ও প্রশ্ন — ' + (meetingRec.title || 'সভা'),
+'<div class="neo-inset" style="margin-bottom:10px;font-size:12.5px;">' +
+'<div><strong>তারিখ:</strong> ' + FS.esc(meetingRec.record_date || '-') + (meta.meet_time ? (' • ' + FS.esc(meta.meet_time)) : '') + '</div>' +
+(meta.venue ? '<div><strong>স্থান:</strong> ' + FS.esc(meta.venue) + '</div>' : '') +
+(meta.agenda ? '<div class="muted" style="margin-top:3px;">আলোচ্য বিষয়: ' + FS.esc(meta.agenda) + '</div>' : '') +
+'</div>' +
+rsvpDetailHtml +
+'<div style="font-weight:700;margin:10px 0 6px;">অগ্রিম প্রশ্ন ও প্রস্তাবনা (' + FS.toBn(qs.length) + ')</div>' +
+'<div class="row-gap" style="margin-bottom:10px;flex-wrap:nowrap;">' +
+'<input id="mq-new-inp" class="neo-input" style="flex:1;" placeholder="মিটিংয়ের জন্য আপনার প্রশ্ন বা প্রস্তাবনা লিখুন..." />' +
+'<button id="btn-mq-send" class="btn btn-sm btn-coral">পাঠান</button>' +
+'</div>' +
+'<div style="max-height:38vh;overflow-y:auto;">' + qsHtml + '</div>',
+function(root) {
+document.getElementById('btn-mq-send').onclick = async function() {
+var qTxt = document.getElementById('mq-new-inp').value.trim();
+if (qTxt.length < 3) return FS.UI.toast('কমপক্ষে ৩ অক্ষরের প্রশ্ন বা প্রস্তাবনা লিখুন');
+var b = document.getElementById('btn-mq-send');
+b.disabled = true;
+var r = await FS.Api.call('meeting_question_add', {
+somity_id: FS.App.activeSomityId,
+gov_id: meetingRec.gov_id,
+question: qTxt
+});
+b.disabled = false;
+FS.UI.toast(r.ok ? r.message : (r.error || 'ব্যর্থ'));
+if (r.ok) { FS.UI.closeModal(); FS.App.refreshActive(true); }
+};
+root.querySelectorAll('[data-mq-ans-btn]').forEach(function(btn) {
+btn.onclick = async function() {
+var qid = btn.getAttribute('data-mq-ans-btn');
+var inp = root.querySelector('[data-mq-ans-inp="' + qid + '"]');
+var ans = inp ? inp.value.trim() : '';
+if (!ans) return FS.UI.toast('উত্তর লিখুন');
+btn.disabled = true;
+var r = await FS.Api.call('meeting_question_add', {
+somity_id: FS.App.activeSomityId,
+gov_id: meetingRec.gov_id,
+q_id: qid,
+answer: ans
+});
+FS.UI.toast(r.ok ? r.message : (r.error || 'ব্যর্থ'));
+if (r.ok) { FS.UI.closeModal(); FS.App.refreshActive(true); }
+else btn.disabled = false;
+};
+});
+}
+);
+}
+function renderUpcomingMeetingHomeCard(state) {
+var rec = getUpcomingMeeting(state);
+if (!rec) return '';
+var session = FS.Auth ? FS.Auth.getSession() : null;
+var myUid = session && session.user ? session.user.user_id : '';
+var meta = FS.safeJson ? FS.safeJson(rec.meta_json, {}) : {};
+var rs = summarizeRsvps(meta);
+var myRsvp = rs.map[myUid] || null;
+var qCount = Array.isArray(meta.questions) ? meta.questions.length : 0;
+return '<div class="neo-card" style="border-left:4px solid var(--accent-blue);padding:13px;">' +
+'<div class="row-between" style="margin-bottom:6px;">' +
+'<div><span class="badge badge-blue">আগামী মিটিং / RSVP</span><div style="font-weight:700;font-size:15px;margin-top:4px;">' + FS.esc(rec.title) + '</div></div>' +
+'<span class="badge badge-green">✓ ' + FS.toBn(rs.yesList.length) + ' • ✕ ' + FS.toBn(rs.noList.length) + '</span>' +
+'</div>' +
+'<div class="muted" style="font-size:12px;">📅 ' + FS.esc(rec.record_date || '-') + (meta.meet_time ? (' • ⏰ ' + FS.esc(meta.meet_time)) : '') + (meta.venue ? (' • 📍 ' + FS.esc(meta.venue)) : '') + '</div>' +
+(meta.agenda ? '<div class="neo-inset" style="margin-top:7px;padding:8px 10px;font-size:12px;"><strong>আলোচ্য বিষয়:</strong> ' + FS.esc(meta.agenda) + '</div>' : '') +
+(myRsvp
+? '<div class="muted" style="margin-top:6px;font-size:12px;">আপনার উত্তর: <strong style="color:' + (myRsvp.status === 'yes' ? 'var(--accent-green)' : 'var(--accent)') + ';">' +
+(myRsvp.status === 'yes' ? 'উপস্থিত থাকব ✓' : ('থাকতে পারব না — ' + FS.esc(myRsvp.reason || ''))) +
+'</strong></div>'
+: '') +
+'<div class="grid-2" style="gap:7px;margin-top:9px;">' +
+'<button id="hm-rsvp-yes" class="btn btn-sm ' + (myRsvp && myRsvp.status === 'yes' ? 'btn-green' : 'btn-blue') + '">উপস্থিত থাকব ✓</button>' +
+'<button id="hm-rsvp-no" class="btn btn-sm ' + (myRsvp && myRsvp.status === 'no' ? 'btn-danger' : '') + '">থাকতে পারব না</button>' +
+'</div>' +
+'<button id="hm-rsvp-qa" class="btn btn-sm btn-gold" style="width:100%;margin-top:7px;">প্রশ্ন / প্রস্তাবনা করুন ও তালিকা দেখুন (' + FS.toBn(qCount) + ')</button>' +
+'</div>';
+}
+function bindUpcomingMeetingHomeCard(container, state) {
+var rec = getUpcomingMeeting(state);
+if (!rec || !container) return;
+var session = FS.Auth ? FS.Auth.getSession() : null;
+var myUid = session && session.user ? session.user.user_id : '';
+var meta = FS.safeJson ? FS.safeJson(rec.meta_json, {}) : {};
+var myRsvp = (meta.rsvps && meta.rsvps[myUid]) || null;
+var canAns = ['owner', 'admin'].indexOf(state.role) !== -1;
+var yesBtn = document.getElementById('hm-rsvp-yes');
+if (yesBtn) {
+yesBtn.onclick = async function() {
+yesBtn.disabled = true;
+var r = await FS.Api.call('meeting_rsvp', {
+somity_id: FS.App.activeSomityId,
+gov_id: rec.gov_id,
+rsvp_status: 'yes'
+});
+FS.UI.toast(r.ok ? r.message : (r.error || 'ব্যর্থ'));
+if (r.ok) FS.App.refreshActive(true);
+else yesBtn.disabled = false;
+};
+}
+var noBtn = document.getElementById('hm-rsvp-no');
+if (noBtn) {
+noBtn.onclick = function() {
+openAbsenceReasonModal(rec.gov_id, rec.title, myRsvp && myRsvp.status === 'no' ? myRsvp.reason : '');
+};
+}
+var qaBtn = document.getElementById('hm-rsvp-qa');
+if (qaBtn) {
+qaBtn.onclick = function() { openMeetingDetailsModal(state, rec, canAns); };
+}
+}
+/* ==================== 2. RECEIPT NUMBER AUTHENTICITY VERIFIER ==================== */
+function verifyReceiptInState(state, queryStr) {
+var q = String(queryStr || '').trim().toUpperCase();
+if (!q) return { found: false, error: 'রসিদ নম্বর বা যাচাই কোড (VRF-...) লিখুন' };
+var ledger = (state && state.ledger) || [];
+var matched = null;
+var matchedCode = '';
+for (var i = 0; i < ledger.length; i++) {
+var tx = ledger[i];
+var code = (FS.Reports && typeof FS.Reports.computeReceiptCode === 'function')
+? FS.Reports.computeReceiptCode(tx) : '';
+if (String(tx.tx_id || '').toUpperCase() === q || (code && code.toUpperCase() === q)) {
+matched = tx;
+matchedCode = code;
+break;
+}
+}
+if (!matched) {
+return { found: false, valid: false, message: 'এই রসিদ নম্বর বা কোড সমিতির মূল লেজারে পাওয়া যায়নি (ভুয়া বা অকার্যকর হতে পারে)।' };
+}
+var isVoided = String(matched.is_voided) === 'yes';
+var mem = (state.members || []).find(function(m) { return m.member_id === matched.member_id; });
+return {
+found: true,
+valid: !isVoided,
+voided: isVoided,
+tx: matched,
+code: matchedCode,
+member_name: mem ? mem.name : (matched.member_id === '__OTHER_MEMBER__' ? 'সমিতির সদস্য (প্রাইভেসি সুরক্ষিত)' : 'সমিতি অফিস')
+};
+}
+function openReceiptVerifierModal(state) {
+FS.UI.openModal('রসিদ নম্বর দিয়ে আসল-নকল যাচাই',
+'<div class="neo-inset muted" style="margin-bottom:10px;font-size:12px;">ডিজিটাল রসিদের নম্বর (যেমন: TX_...) অথবা QR-এর নিচের যাচাই কোড (যেমন: VRF-...) দিয়ে তাৎক্ষণিক যাচাই করুন।</div>' +
+'<div class="row-gap" style="flex-wrap:nowrap;">' +
+'<input id="rv-inp" class="neo-input" style="flex:1;" placeholder="TX_... বা VRF-..." />' +
+'<button id="btn-rv-go" class="btn btn-coral">যাচাই</button>' +
+'</div>' +
+'<div id="rv-out" style="margin-top:12px;"></div>',
+function() {
+function doVerify() {
+var res = verifyReceiptInState(state, document.getElementById('rv-inp').value);
+var out = document.getElementById('rv-out');
+if (!res.found) {
+out.innerHTML = '<div class="neo-inset" style="border-left:4px solid var(--accent);color:var(--accent);font-weight:700;">✕ ' + FS.esc(res.error || res.message) + '</div>';
+return;
+}
+var tx = res.tx;
+out.innerHTML =
+'<div class="neo-inset" style="border-left:4px solid ' + (res.valid ? '#10B981' : '#DC2626') + ';font-size:12.5px;">' +
+'<div class="row-between" style="margin-bottom:6px;">' +
+'<strong style="color:' + (res.valid ? 'var(--accent-green)' : 'var(--accent)') + ';">' + (res.valid ? '✓ আসল ও বৈধ রসিদ' : '✕ বাতিলকৃত (Void) রসিদ') + '</strong>' +
+'<span class="badge">' + FS.esc(res.code || '-') + '</span>' +
+'</div>' +
+'<div class="home-hub-line"><span class="muted">রসিদ নং</span><strong>' + FS.esc(tx.tx_id) + '</strong></div>' +
+'<div class="home-hub-line"><span class="muted">সদস্য / খাত</span><strong>' + FS.esc(res.member_name) + '</strong></div>' +
+'<div class="home-hub-line"><span class="muted">ধরন ও পরিমাণ</span><strong style="color:var(--accent-blue);">' + FS.esc(FS.TX_TYPE_LABELS[tx.type] || tx.type) + ' • ' + FS.taka(tx.amount) + '</strong></div>' +
+'<div class="home-hub-line"><span class="muted">তারিখ ও মাধ্যম</span><strong>' + FS.formatDateBn(tx.created_at) + ' • ' + FS.esc(FS.WALLET_LABELS[tx.account_type] || tx.account_type) + '</strong></div>' +
+'</div>';
+}
+document.getElementById('btn-rv-go').onclick = doVerify;
+document.getElementById('rv-inp').onkeydown = function(e) { if (e.key === 'Enter') doVerify(); };
+}
+);
+}
+/* ==================== 3. OFFLINE LOAN EMI & SAVINGS GOAL CALCULATOR ==================== */
+function computeLoanEmi(principal, ratePct, months) {
+var p = Math.max(0, Number(principal || 0));
+var r = Math.max(0, Number(ratePct || 0));
+var n = Math.max(1, Math.round(Number(months || 1)));
+var totalProfit = Math.round(p * (r / 100));
+var totalPayable = Math.round(p + totalProfit);
+var emi = Math.round(totalPayable / n);
+return { principal: p, profitRate: r, emiCount: n, totalProfit: totalProfit, totalPayable: totalPayable, monthlyEmi: emi };
+}
+function openLoanCalculatorModal(state) {
+var defInst = Number((state && state.settings && state.settings.installment_amount) || 500);
+var unitVal = Number((state && state.settings && state.settings.share_unit_value) || 100000);
+FS.UI.openModal('ঋণ ও সঞ্চয় ক্যালকুলেটর (অফলাইন)',
+'<div class="neo-inset" style="margin-bottom:12px;">' +
+'<strong style="display:block;margin-bottom:6px;">১. ঋণ ও মাসিক কিস্তি (EMI) হিসাব</strong>' +
+'<div class="grid-2">' +
+'<div><label class="field-lbl">ঋণের আসল (৳)</label><input id="lc-prin" type="number" class="neo-input" value="20000" /></div>' +
+'<div><label class="field-lbl">মুনাফার হার (%)</label><input id="lc-rate" type="number" class="neo-input" value="10" /></div>' +
+'</div>' +
+'<label class="field-lbl">কিস্তির সংখ্যা (মাস)</label><input id="lc-emi" type="number" class="neo-input" value="10" />' +
+'<div id="lc-res" class="pay-sim-box" style="margin-top:8px;"></div>' +
+'</div>' +
+'<div class="neo-inset">' +
+'<strong style="display:block;margin-bottom:6px;">২. সঞ্চয় লক্ষ্য ক্যালকুলেটর</strong>' +
+'<div class="grid-2">' +
+'<div><label class="field-lbl">মাসিক কিস্তি (৳)</label><input id="sc-mo" type="number" class="neo-input" value="' + defInst + '" /></div>' +
+'<div><label class="field-lbl">মোট মাস</label><input id="sc-cnt" type="number" class="neo-input" value="12" /></div>' +
+'</div>' +
+'<div id="sc-res" class="pay-sim-box" style="margin-top:8px;"></div>' +
+'</div>',
+function() {
+function recalc() {
+var l = computeLoanEmi(document.getElementById('lc-prin').value, document.getElementById('lc-rate').value, document.getElementById('lc-emi').value);
+document.getElementById('lc-res').innerHTML =
+'<div class="row-between"><span>মোট মুনাফা:</span><strong>' + FS.taka(l.totalProfit) + '</strong></div>' +
+'<div class="row-between"><span>মোট পরিশোধযোগ্য:</span><strong>' + FS.taka(l.totalPayable) + '</strong></div>' +
+'<div class="row-between" style="margin-top:3px;"><span>প্রতি কিস্তি (EMI):</span><strong style="color:var(--accent);font-size:15px;">' + FS.taka(l.monthlyEmi) + '</strong></div>';
+var mAmt = Math.max(0, Number(document.getElementById('sc-mo').value || 0));
+var mCnt = Math.max(1, Number(document.getElementById('sc-cnt').value || 1));
+var totSav = Math.round(mAmt * mCnt);
+var estSh = unitVal > 0 ? Number((totSav / unitVal).toFixed(2)) : 0;
+document.getElementById('sc-res').innerHTML =
+'<div class="row-between"><span>' + FS.toBn(mCnt) + ' মাসে মোট সঞ্চয়:</span><strong style="color:var(--accent-green);font-size:15px;">' + FS.taka(totSav) + '</strong></div>' +
+'<div class="row-between"><span>আনুমানিক শেয়ার (প্রতি ' + FS.taka(unitVal) + '):</span><strong>' + FS.toBn(estSh) + ' শেয়ার</strong></div>';
+}
+['lc-prin', 'lc-rate', 'lc-emi', 'sc-mo', 'sc-cnt'].forEach(function(id) {
+var el = document.getElementById(id);
+if (el) el.oninput = recalc;
+});
+recalc();
+}
+);
+}
+FS._DayTools = {
+getUpcomingMeeting: getUpcomingMeeting,
+summarizeRsvps: summarizeRsvps,
+renderUpcomingMeetingHomeCard: renderUpcomingMeetingHomeCard,
+bindUpcomingMeetingHomeCard: bindUpcomingMeetingHomeCard,
+openMeetingDetailsModal: openMeetingDetailsModal,
+openAbsenceReasonModal: openAbsenceReasonModal,
+verifyReceiptInState: verifyReceiptInState,
+openReceiptVerifierModal: openReceiptVerifierModal,
+computeLoanEmi: computeLoanEmi,
+openLoanCalculatorModal: openLoanCalculatorModal
+};
+})(window);
+(function(global) {
+'use strict';
+var FS = global.FS = global.FS || {};
 var subView = 'meetings'; // 'meetings' | 'shares' | 'fine' | 'committee' | 'fiscal'
 FS.Governance = {
 setSubView: function(v) { subView = v || 'meetings'; },
@@ -6358,8 +7829,10 @@ render: function(slot, state) {
 var isAdmin = ['owner', 'admin'].indexOf(state.role) !== -1;
 var isOwner = state.role === 'owner';
 var recs = state.governance || [];
+var pendMc = recs.filter(function(r) { return r.kind === 'maker_checker' && r.status === 'pending'; }).length;
 slot.innerHTML =
 '<div class="chip-bar">' +
+'<button class="chip-btn ' + (subView === 'mc' ? 'active' : '') + '" data-gv="mc">অনুমোদন' + (pendMc > 0 ? (' (' + FS.toBn(pendMc) + ')') : '') + '</button>' +
 '<button class="chip-btn ' + (subView === 'meetings' ? 'active' : '') + '" data-gv="meetings">সভা ও AGM</button>' +
 '<button class="chip-btn ' + (subView === 'shares' ? 'active' : '') + '" data-gv="shares">শেয়ার হস্তান্তর</button>' +
 '<button class="chip-btn ' + (subView === 'fine' ? 'active' : '') + '" data-gv="fine">জরিমানা ও মওকুফ</button>' +
@@ -6374,7 +7847,8 @@ FS.Governance.render(slot, state);
 };
 });
 var body = document.getElementById('gov-body');
-if (subView === 'meetings') renderMeetings(body, state, recs, isAdmin);
+if (subView === 'mc' && FS._TrustVault) FS._TrustVault.renderMakerCheckerQueue(body, state);
+else if (subView === 'meetings') renderMeetings(body, state, recs, isAdmin);
 else if (subView === 'shares') renderShareTransfers(body, state, recs, isAdmin);
 else if (subView === 'fine') renderFinePolicyWaivers(body, state, recs, isAdmin);
 else if (subView === 'committee') renderCommittee(body, state, isAdmin);
@@ -6503,48 +7977,73 @@ function renderMeetings(body, state, recs, isAdmin) {
 var list = recs.filter(function(r) { return r.kind === 'meeting'; }).slice().reverse();
 body.innerHTML =
 '<div class="row-between" style="margin-bottom:10px;">' +
-'<strong>সভা ও রেজোলিউশন রেজিস্টার (' + FS.toBn(list.length) + ')</strong>' +
+'<strong>সভা, শিডিউল ও RSVP (' + FS.toBn(list.length) + ')</strong>' +
+'<div class="row-gap" style="gap:6px;">' +
+'<button id="btn-agm-book" class="btn btn-sm btn-gold">AGM বই PDF</button>' +
 (isAdmin ? '<button id="btn-add-meet" class="btn btn-sm btn-coral">+ নতুন সভা</button>' : '') +
 '</div>' +
+'</div>' +
 (list.length === 0
-? '<div class="glass-card muted-center">এখনো কোনো সভা বা AGM সিদ্ধান্ত সংরক্ষণ করা হয়নি।</div>'
+? '<div class="glass-card muted-center">এখনো কোনো সভা বা AGM শিডিউল সংরক্ষণ করা হয়নি।</div>'
 : list.map(function(r) {
 var m = FS.safeJson(r.meta_json, {});
+var rs = FS._DayTools ? FS._DayTools.summarizeRsvps(m) : { yesList: [], noList: [] };
+var qCnt = Array.isArray(m.questions) ? m.questions.length : 0;
 var bCls = r.status === 'অনুমোদিত' ? 'badge-green' : (r.status === 'প্রত্যাখ্যাত' ? 'badge-coral' : 'badge-blue');
 return '<div class="neo-card">' +
 '<div class="row-between"><strong>' + FS.esc(r.title) + '</strong><span class="badge ' + bCls + '">' + FS.esc(r.status) + '</span></div>' +
-'<div class="muted" style="margin-top:3px;">তারিখ: ' + FS.esc(r.record_date) + ' • উপস্থিতি: ' + FS.toBn(m.attendance || 0) + ' জন' + (m.proposer ? ' • প্রস্তাবক: ' + FS.esc(m.proposer) : '') + '</div>' +
-'<div class="neo-inset" style="margin-top:8px;white-space:pre-wrap;font-size:12.5px;">' + FS.esc(m.decision || '') + '</div>' +
+'<div class="muted" style="margin-top:3px;">তারিখ: ' + FS.esc(r.record_date) + (m.meet_time ? (' • ' + FS.esc(m.meet_time)) : '') + (m.venue ? (' • ' + FS.esc(m.venue)) : '') + '</div>' +
+'<div class="muted" style="margin-top:2px;">উপস্থিতি: ' + FS.toBn(m.attendance || 0) + ' জন • RSVP (✓' + FS.toBn(rs.yesList.length) + ' / ✕' + FS.toBn(rs.noList.length) + ') • প্রশ্ন: ' + FS.toBn(qCnt) + 'টি</div>' +
+(m.agenda ? '<div class="neo-inset" style="margin-top:7px;font-size:12px;"><strong>আলোচ্য বিষয়:</strong> ' + FS.esc(m.agenda) + '</div>' : '') +
+(m.decision ? '<div class="neo-inset" style="margin-top:7px;white-space:pre-wrap;font-size:12.5px;">' + FS.esc(m.decision) + '</div>' : '') +
+'<div style="text-align:right;margin-top:8px;"><button class="btn btn-sm btn-blue" data-mt-det="' + FS.esc(r.gov_id) + '">উপস্থিতি, কারণ ও প্রশ্ন (' + FS.toBn(qCnt) + ')</button></div>' +
 '</div>';
 }).join('')
 );
+if (document.getElementById('btn-agm-book') && FS.Reports && typeof FS.Reports.openAgmReportBookModal === 'function') {
+document.getElementById('btn-agm-book').onclick = function() { FS.Reports.openAgmReportBookModal(state); };
+}
+body.querySelectorAll('[data-mt-det]').forEach(function(btn) {
+btn.onclick = function() {
+var rec = list.find(function(x) { return x.gov_id === btn.getAttribute('data-mt-det'); });
+if (rec && FS._DayTools) FS._DayTools.openMeetingDetailsModal(state, rec, isAdmin);
+};
+});
 if (document.getElementById('btn-add-meet')) {
 document.getElementById('btn-add-meet').onclick = function() {
-FS.UI.openModal('নতুন সভা ও রেজোলিউশন রেকর্ড',
+FS.UI.openModal('নতুন সভা শিডিউল / রেজোলিউশন',
 '<div class="grid-2">' +
 '<div><label class="field-lbl">সভা নম্বর</label><input id="mt-no" class="neo-input" value="AGM-' + FS.toBn(list.length + 1) + '" /></div>' +
 '<div><label class="field-lbl">তারিখ</label><input id="mt-date" type="date" class="neo-input" value="' + new Date().toISOString().slice(0, 10) + '" /></div>' +
 '</div>' +
 '<div class="grid-2">' +
-'<div><label class="field-lbl">সভার ধরন</label><select id="mt-type" class="neo-select"><option>মাসিক</option><option>জরুরি</option><option>বার্ষিক সাধারণ সভা (AGM)</option></select></div>' +
-'<div><label class="field-lbl">উপস্থিত সদস্য</label><input id="mt-att" type="number" class="neo-input" value="' + (state.members || []).filter(function(x) { return x.status === 'active'; }).length + '" /></div>' +
+'<div><label class="field-lbl">সময় (ঐচ্ছিক)</label><input id="mt-time" class="neo-input" placeholder="যেমন: রাত ৮:০০" /></div>' +
+'<div><label class="field-lbl">স্থান / মাধ্যম</label><input id="mt-venue" class="neo-input" placeholder="যেমন: সমিতি অফিস / অনলাইন" /></div>' +
 '</div>' +
 '<div class="grid-2">' +
-'<div><label class="field-lbl">প্রস্তাবক ও সমর্থক</label><input id="mt-prop" class="neo-input" placeholder="নাম লিখুন" /></div>' +
-'<div><label class="field-lbl">অনুমোদন অবস্থা</label><select id="mt-st" class="neo-select"><option>অনুমোদিত</option><option>খসড়া</option><option>প্রত্যাখ্যাত</option></select></div>' +
+'<div><label class="field-lbl">সভার ধরন</label><select id="mt-type" class="neo-select"><option>মাসিক</option><option>জরুরি</option><option>বার্ষিক সাধারণ সভা (AGM)</option></select></div>' +
+'<div><label class="field-lbl">অবস্থা</label><select id="mt-st" class="neo-select"><option value="আসন্ন">আসন্ন (RSVP চালু)</option><option value="অনুমোদিত">অনুমোদিত (সম্পন্ন)</option><option value="খসড়া">খসড়া</option><option value="প্রত্যাখ্যাত">প্রত্যাখ্যাত</option></select></div>' +
 '</div>' +
-'<label class="field-lbl">গৃহীত সিদ্ধান্তসমূহ *</label><textarea id="mt-dec" class="neo-textarea" rows="4" placeholder="১. ...&#10;২. ..."></textarea>' +
-'<button id="btn-mt-save" class="btn btn-coral" style="width:100%;margin-top:14px;">সিদ্ধান্ত সংরক্ষণ করুন</button>',
+'<div class="grid-2">' +
+'<div><label class="field-lbl">উপস্থিত সদস্য (সম্পন্ন হলে)</label><input id="mt-att" type="number" class="neo-input" value="' + (state.members || []).filter(function(x) { return x.status === 'active'; }).length + '" /></div>' +
+'<div><label class="field-lbl">প্রস্তাবক ও সমর্থক</label><input id="mt-prop" class="neo-input" placeholder="নাম লিখুন" /></div>' +
+'</div>' +
+'<label class="field-lbl">আলোচ্য বিষয় (Agenda)</label><input id="mt-agenda" class="neo-input" placeholder="যেমন: নতুন বিনিয়োগ ও বার্ষিক হিসাব অনুমোদন" />' +
+'<label class="field-lbl">গৃহীত সিদ্ধান্তসমূহ (সম্পন্ন হলে আবশ্যক)</label><textarea id="mt-dec" class="neo-textarea" rows="3" placeholder="১. ...&#10;২. ..."></textarea>' +
+'<button id="btn-mt-save" class="btn btn-coral" style="width:100%;margin-top:14px;">সভা সংরক্ষণ / প্রকাশ করুন ✓</button>',
 function() {
 document.getElementById('btn-mt-save').onclick = async function() {
 var r = await FS.Api.call('meeting_save', {
 somity_id: FS.App.activeSomityId,
 meet_no: document.getElementById('mt-no').value.trim(),
 meet_date: document.getElementById('mt-date').value,
+meet_time: document.getElementById('mt-time').value.trim(),
+venue: document.getElementById('mt-venue').value.trim(),
 meet_type: document.getElementById('mt-type').value,
 attendance: Number(document.getElementById('mt-att').value || 0),
 proposer: document.getElementById('mt-prop').value.trim(),
 status: document.getElementById('mt-st').value,
+agenda: document.getElementById('mt-agenda').value.trim(),
 decision: document.getElementById('mt-dec').value.trim()
 });
 FS.UI.toast(r.ok ? r.message : (r.error || 'ব্যর্থ'));
@@ -7240,7 +8739,7 @@ if (String(t.is_voided) === 'yes') return;
 var d = new Date(Number(t.created_at));
 if (d.getFullYear() === yr && (d.getMonth() + 1) === mo) {
 var dn = d.getDate();
-var isOut = ['withdraw', 'office_expense', 'loan_disburse'].indexOf(t.type) !== -1;
+var isOut = ['withdraw', 'office_expense', 'loan_disburse', 'loan_taken_repay', 'transfer_out', 'asset_invest', 'invest_loss', 'welfare_out', 'dividend_cash'].indexOf(t.type) !== -1;
 dayTotals[dn] = (dayTotals[dn] || 0) + (isOut ? -Number(t.amount || 0) : Number(t.amount || 0));
 dayTxs[dn] = dayTxs[dn] || [];
 dayTxs[dn].push(t);
@@ -7489,7 +8988,14 @@ return '<tr>' +
 '<td>' + FS.taka(prin) + '</td>' +
 '<td>' + FS.toBn(mst.effectiveShares) + '</td>' +
 '<td style="color:var(--accent-green);">' + FS.taka(divEarned) + '</td>' +
-'<td><strong>' + FS.taka(prin + divEarned) + '</strong><div class="muted">সম্ভাব্য: +' + FS.taka(estDiv) + '</div></td>' +
+'<td><strong>' + FS.taka(prin + divEarned) + '</strong><div class="muted">সম্ভাব্য: +' + FS.taka(estDiv) + '</div>' +
+(isAdmin
+? '<select class="neo-select" style="padding:3px 5px;font-size:11px;margin-top:4px;" data-div-mode="' + FS.esc(m.member_id) + '">' +
+'<option value="reinvest">মূলধনে যোগ</option>' +
+'<option value="cash">নগদ উত্তোলন</option>' +
+'</select>'
+: '') +
+'</td>' +
 '</tr>';
 }).join('');
 slot.innerHTML =
@@ -7506,7 +9012,11 @@ slot.innerHTML =
 '<tbody>' + (divRowsHtml || '<tr><td colspan="5" class="muted-center">কোনো সক্রিয় সদস্য নেই</td></tr>') + '</tbody>' +
 '</table></div>' +
 (isAdmin
-? '<div class="row-gap">' +
+? '<div class="grid-2" style="margin-bottom:8px;">' +
+'<div><label class="field-lbl">সবার ডিফল্ট বণ্টন মোড</label><select id="div-global-mode" class="neo-select"><option value="reinvest">মূলধনে যোগ (Reinvest → শেয়ার বৃদ্ধি)</option><option value="cash">নগদ উত্তোলন (ক্যাশ/ব্যাংক থেকে পরিশোধ)</option></select></div>' +
+'<div><label class="field-lbl">নগদ পরিশোধের ওয়ালেট</label><select id="div-acc" class="neo-select">' + FS.UI.walletOptionsHtml('cash') + '</select></div>' +
+'</div>' +
+'<div class="row-gap">' +
 '<input id="div-per-share" type="number" class="neo-input" style="flex:1;" value="' + suggestedPerShare + '" placeholder="প্রতি শেয়ারে ৳" />' +
 '<button id="btn-div-run" class="btn btn-gold">সব সদস্যকে বণ্টন করুন</button>' +
 '</div>'
@@ -7521,6 +9031,23 @@ slot.innerHTML =
 '<button id="btn-op-cash-save" class="btn btn-blue" style="white-space:nowrap;">সেভ করুন</button>' +
 '</div>' +
 '</div>' : '') +
+(function() {
+var checks = (FS.ProTools && typeof FS.ProTools.runValidationChecks === 'function') ? FS.ProTools.runValidationChecks(state) : [];
+if (!checks.length) return '';
+var allOk = checks.every(function(x) { return x.ok; });
+return '<div class="neo-card">' +
+'<div class="row-between" style="margin-bottom:8px;">' +
+'<div><h3 style="margin:0;">স্বয়ংক্রিয় ৫-পয়েন্ট হিসাব যাচাই</h3><div class="muted">গাণিতিক ও ডেটা অখণ্ডতা চেকলিস্ট</div></div>' +
+'<span class="badge ' + (allOk ? 'badge-green' : 'badge-coral') + '">' + (allOk ? '৫/৫ ঠিক ✓' : 'সতর্কতা') + '</span>' +
+'</div>' +
+checks.map(function(ck) {
+return '<div class="audit-check-row">' +
+'<span>' + FS.esc(ck.label) + '</span>' +
+'<strong style="color:' + (ck.ok ? 'var(--accent-green)' : 'var(--accent)') + ';">' + FS.esc(ck.detail) + '</strong>' +
+'</div>';
+}).join('') +
+'</div>';
+})() +
 '<div class="neo-card">' +
 '<div class="row-between" style="margin-bottom:8px;"><h3 style="margin:0;">অডিট ও সুরক্ষা লগ (' + FS.toBn(logs.length) + ')</h3><div class="row-gap" style="gap:6px;"><button id="btn-aud-tools" class="btn btn-sm btn-blue">৫-পয়েন্ট চেক</button><button id="btn-aud-csv" class="btn btn-sm btn-gold">অডিট CSV</button></div></div>' +
 (logs.length === 0
@@ -7533,16 +9060,37 @@ return '<div class="neo-inset" style="margin-bottom:6px;font-size:12px;">' +
 }).join('')
 ) +
 '</div>';
+if (document.getElementById('div-global-mode')) {
+document.getElementById('div-global-mode').onchange = function(e) {
+var v = e.target.value;
+slot.querySelectorAll('[data-div-mode]').forEach(function(sel) { sel.value = v; });
+};
+}
 if (document.getElementById('btn-div-run')) {
 document.getElementById('btn-div-run').onclick = function() {
 var ps = Number(document.getElementById('div-per-share').value || 0);
 if (ps <= 0) return FS.UI.toast('প্রতি শেয়ারের লভ্যাংশ ০-এর বেশি দিন');
+var gMode = document.getElementById('div-global-mode') ? document.getElementById('div-global-mode').value : 'reinvest';
+var divAcc = document.getElementById('div-acc') ? document.getElementById('div-acc').value : 'cash';
+var memModes = {};
+var reinCnt = 0, cashCnt = 0;
+slot.querySelectorAll('[data-div-mode]').forEach(function(sel) {
+var mv = sel.value || gMode;
+memModes[sel.getAttribute('data-div-mode')] = mv;
+if (mv === 'cash') cashCnt++; else reinCnt++;
+});
 FS.UI.confirmModal('লভ্যাংশ বণ্টন নিশ্চিত করুন',
-'প্রতি শেয়ারে ' + FS.taka(ps) + ' হারে সকল সক্রিয় সদস্যের অ্যাকাউন্টে লভ্যাংশ যুক্ত করা হবে। আপনি কি নিশ্চিত?',
+'প্রতি শেয়ারে ' + FS.taka(ps) + ' হারে বণ্টন হবে (মূলধনে যোগ: ' + FS.toBn(reinCnt) + ' জন, নগদ উত্তোলন: ' + FS.toBn(cashCnt) + ' জন)। আপনি কি নিশ্চিত?',
 'হ্যাঁ, বণ্টন করুন',
 async function() {
-await FS.Sync.enqueue(FS.App.activeSomityId, 'dividend_distribute', { per_share_amount: ps, period: FS.curPeriod() });
-FS.UI.toast('লভ্যাংশ আলাদা লেজারে সকল সক্রিয় সদস্যের অ্যাকাউন্টে যোগ হয়েছে ✓');
+await FS.Sync.enqueue(FS.App.activeSomityId, 'dividend_distribute', {
+per_share_amount: ps,
+period: FS.curPeriod(),
+mode: gMode,
+account_type: divAcc,
+member_modes: memModes
+});
+FS.UI.toast('লভ্যাংশ বণ্টন সম্পন্ন (মূলধনে যোগ ও নগদ উত্তোলন সমন্বিত) ✓');
 FS.App.refreshActive(false);
 }, false
 );
@@ -7696,6 +9244,7 @@ tabs = tabs.filter(function(t) { return t[0] !== 'bankinvest'; });
 }
 if (mods.tan_somity && gFlags.enable_tan_somity !== false) tabs.push(['tan', 'টান সমিতি']);
 if (mods.dps_fdr && gFlags.enable_dps_fdr !== false) tabs.push(['dpsfdr', 'DPS/FDR']);
+if (mods.welfare_fund) tabs.push(['welfare', 'কল্যাণ তহবিল']);
 if (mods.officer_mode && gFlags.enable_officer_mode !== false) tabs.push(['officer', 'Officer']);
 if (canAudit) tabs.push(['audit', 'লভ্যাংশ ও অডিট']);
 if (!tabs.some(function(t) { return t[0] === activeSub; })) activeSub = 'tx';
@@ -7720,6 +9269,7 @@ else if (activeSub === 'gov' && FS.Governance) FS.Governance.render(slot, state)
 else if (activeSub === 'calendar') FS._LedgerSchemes.renderCalendarAndReports(slot, state);
 else if (activeSub === 'tan') FS._LedgerSchemes.renderTanSomity(slot, state, isAdmin);
 else if (activeSub === 'dpsfdr') FS._LedgerSchemes.renderDpsFdr(slot, state, isStaff);
+else if (activeSub === 'welfare' && FS._TrustVault) FS._TrustVault.renderWelfareFund(slot, state, isStaff, isAdmin);
 else if (activeSub === 'officer') FS._LedgerSchemes.renderOfficerHandover(slot, state, isStaff);
 else FS._LedgerSchemes.renderDividendAndAudit(slot, state, isAdmin);
 },
@@ -7858,6 +9408,14 @@ return '<option value="' + FS.esc(m.member_id) + '" ' + (m.member_id === preMemb
 '<div><label class="field-lbl">মাধ্যম (ওয়ালেট)</label>' +
 '<select id="tx-acc" class="neo-select">' + FS.UI.walletOptionsHtml('cash') + '</select></div>' +
 '</div>' +
+(function() {
+var bks = (state.bank_accounts || []).filter(function(b) { return b.status !== 'closed'; });
+if (!bks.length) return '';
+return '<div id="tx-bank-wrap" class="hidden"><label class="field-lbl">নির্দিষ্ট ব্যাংক অ্যাকাউন্ট (অটো ব্যালেন্স আপডেট হবে)</label>' +
+'<select id="tx-bank-id" class="neo-select"><option value="">-- সাধারণ ব্যাংক ওয়ালেট --</option>' +
+bks.map(function(b) { return '<option value="' + FS.esc(b.bank_id) + '">' + FS.esc(b.bank_name) + (b.acct_last4 ? (' (..' + FS.esc(b.acct_last4) + ')') : '') + '</option>'; }).join('') +
+'</select></div>';
+})() +
 '<div class="grid-2">' +
 '<div><label class="field-lbl">মাস / পিরিয়ড (YYYY-MM)</label><input id="tx-period" class="neo-input" value="' + FS.esc(selectedPeriod || FS.curPeriod()) + '" /></div>' +
 '<div style="display:flex;align-items:flex-end;padding-bottom:6px;">' +
@@ -7873,12 +9431,19 @@ function() {
 function updateTxSim() {
 var secWrap = document.getElementById('tx-inc-sec-wrap');
 if (secWrap) secWrap.classList.toggle('hidden', document.getElementById('tx-type').value !== 'office_income');
+var bkWrap = document.getElementById('tx-bank-wrap');
+if (bkWrap) bkWrap.classList.toggle('hidden', document.getElementById('tx-acc').value !== 'bank');
 var box = document.getElementById('tx-sim-preview');
 if (!box) return;
 var mid = document.getElementById('tx-mem').value;
 var tp = document.getElementById('tx-type').value;
 var amt = Number(document.getElementById('tx-amt').value || 0);
 var mem = activeMems.find(function(x) { return x.member_id === mid; });
+var mcLimTx = Math.max(0, Number((state.settings && state.settings.maker_checker_limit) || 0));
+if (state.role !== 'owner' && mcLimTx > 0 && amt >= mcLimTx && ['office_expense', 'withdraw'].indexOf(tp) !== -1) {
+box.textContent = '⚠️ ' + FS.taka(mcLimTx) + '+ হওয়ায় সেভ করলে Owner/অন্য অ্যাডমিনের ২য় অনুমোদনের জন্য যাবে।';
+return;
+}
 if (!mem) { box.textContent = 'সমিতির অফিস খাতের এন্ট্রি।'; return; }
 if (tp === 'onetime_capital') { box.textContent = 'এককালীন মূলধন ' + FS.taka(amt) + ' সরাসরি মূলধন ও শেয়ারে যুক্ত হবে।'; return; }
 if (FS.SmartPay && (tp === 'installment' || tp === 'deposit')) {
@@ -7887,7 +9452,7 @@ box.textContent = FS.SmartPay.simulatePayment(state, mem, amt);
 box.textContent = FS.esc(mem.name) + ' — ' + FS.taka(amt);
 }
 }
-['tx-mem', 'tx-type', 'tx-amt'].forEach(function(id) {
+['tx-mem', 'tx-type', 'tx-amt', 'tx-acc'].forEach(function(id) {
 var el = document.getElementById(id);
 if (el) el.oninput = el.onchange = updateTxSim;
 });
@@ -7915,6 +9480,7 @@ type: type,
 member_id: mid,
 amount: amt,
 account_type: document.getElementById('tx-acc').value,
+bank_id: (document.getElementById('tx-acc').value === 'bank' && document.getElementById('tx-bank-id')) ? document.getElementById('tx-bank-id').value : '',
 period: document.getElementById('tx-period').value.trim() || FS.curPeriod(),
 is_advance: document.getElementById('tx-adv').checked,
 note: rawNote,
@@ -8012,7 +9578,7 @@ return '<button class="chip-btn ' + (walletFilter === w[0] ? 'active' : '') + '"
 : visibleTx.map(function(tx) {
 var m = memMap[tx.member_id];
 var isVoid = String(tx.is_voided) === 'yes';
-var isOut = ['withdraw', 'office_expense', 'loan_disburse'].indexOf(tx.type) !== -1;
+var isOut = ['withdraw', 'office_expense', 'loan_disburse', 'loan_taken_repay', 'transfer_out', 'asset_invest', 'invest_loss', 'welfare_out', 'dividend_cash'].indexOf(tx.type) !== -1;
 return '<div class="neo-card" style="' + (isVoid ? 'opacity:0.5;text-decoration:line-through;' : '') + '">' +
 '<div class="row-between">' +
 '<div>' +
@@ -9373,6 +10939,71 @@ FS.UI.toast('নতুন ভোট চালু হয়েছে ✓');
 'use strict';
 var FS = global.FS = global.FS || {};
 FS.Reports = {
+computeReceiptCode: function(tx) {
+if (!tx) return '';
+var seed = String(tx.tx_id || '') + '|' + String(tx.amount || 0) + '|' + String(tx.created_at || 0);
+return computeReceiptHash(seed);
+},
+openAgmReportBookModal: function(state) {
+var st = (state && state.settings) || {};
+var c = FS.LedgerCalc ? FS.LedgerCalc.compute(state) : {};
+var ext = FS._HomeHubs ? FS._HomeHubs.computeExtended(state, c) : { totalShares: 0, profitPerShare: 0, profitPerLakh: 0, aSum: {}, banks: [], bMap: {} };
+var curYr = String(new Date().getFullYear());
+var canSeeAllMems = ['owner', 'admin', 'cashier', 'auditor'].indexOf(state.role) !== -1 || FS.hasPerm(state, 'can_view_audit');
+var committee = Array.isArray(st.committee) ? st.committee : [];
+var activeMems = c.activeMembers || [];
+var assetsRows = (state.assets || []).filter(function(a) { return a.status === 'active'; }).map(function(a) {
+var paid = Math.round(Number(a.paid_amount !== undefined && a.paid_amount !== '' ? a.paid_amount : (a.principal || 0)));
+return '<tr><td>' + FS.esc(a.title) + '</td><td>' + FS.esc(a.sector || a.kind) + '</td><td><strong>' + FS.taka(paid) + '</strong></td><td>' + FS.taka(a.actual_profit || 0) + '</td></tr>';
+}).join('') || '<tr><td colspan="4" class="muted-center">কোনো সক্রিয় বিনিয়োগ বা সম্পদ নেই</td></tr>';
+var memRows = canSeeAllMems
+? activeMems.map(function(m, idx) {
+var pr = Math.round((c.memberPrincipal && c.memberPrincipal[m.member_id]) || 0);
+var dv = Math.round((c.memberDividend && c.memberDividend[m.member_id]) || 0);
+var ms = FS.SmartPay ? FS.SmartPay.computeMemberStatus(state, m) : { effectiveShares: m.shares || 1 };
+return '<tr><td>' + FS.toBn(idx + 1) + '</td><td><strong>' + FS.esc(m.name) + '</strong> (#' + FS.padMemberNo(m.member_no) + ')</td><td>' + FS.toBn(ms.effectiveShares) + '</td><td>' + FS.taka(pr) + '</td><td>' + FS.taka(dv) + '</td><td><strong>' + FS.taka(pr + dv) + '</strong></td></tr>';
+}).join('')
+: '<tr><td colspan="6" class="muted-center">সদস্য তালিকা শুধুমাত্র অ্যাডমিন/কমিটির জন্য দৃশ্যমান (প্রাইভেসি সুরক্ষিত)</td></tr>';
+var sigHtml =
+'<div class="grid-2" style="margin-top:18px;gap:14px;text-align:center;">' +
+'<div class="neo-inset" style="padding:12px;">' +
+(st.seal_data_url ? '<img src="' + FS.esc(st.seal_data_url) + '" width="56" height="56" style="border-radius:10px;object-fit:contain;margin-bottom:4px;" alt="" /><br/>' : '<div style="height:36px;"></div>') +
+'<div style="border-top:1px solid #64748B;padding-top:4px;font-weight:700;font-size:12px;">সভাপতি / প্রতিষ্ঠাতা</div>' +
+'<div class="muted" style="font-size:11px;">' + FS.esc((committee[0] && committee[0].name) || 'স্বাক্ষর ও সিল') + '</div>' +
+'</div>' +
+'<div class="neo-inset" style="padding:12px;">' +
+(st.signature_data_url ? '<img src="' + FS.esc(st.signature_data_url) + '" width="88" height="44" style="object-fit:contain;margin-bottom:4px;" alt="" /><br/>' : '<div style="height:36px;"></div>') +
+'<div style="border-top:1px solid #64748B;padding-top:4px;font-weight:700;font-size:12px;">কোষাধ্যক্ষ / সম্পাদক</div>' +
+'<div class="muted" style="font-size:11px;">' + FS.esc((committee[1] && committee[1].name) || 'স্বাক্ষর ও তারিখ') + '</div>' +
+'</div>' +
+'</div>';
+FS.UI.openModal('বার্ষিক সাধারণ সভা (AGM) রিপোর্ট বই — ' + FS.toBn(curYr),
+'<div style="text-align:center;margin-bottom:12px;">' +
+'<img src="' + FS.esc(st.icon_data_url || './icon-192.png') + '" width="54" height="54" style="border-radius:14px;object-fit:cover;" alt="" />' +
+'<h3 style="margin:6px 0 2px;">' + FS.esc(st.name || 'ফ্রেন্ডস সমবায় সমিতি') + '</h3>' +
+'<div class="muted">বার্ষিক সাধারণ সভা (AGM) পূর্ণাঙ্গ আর্থিক প্রতিবেদন • তারিখ: ' + FS.formatDateBn(Date.now()) + '</div>' +
+'<span class="badge ' + (c.doubleEntryOk ? 'badge-green' : 'badge-coral') + '" style="margin-top:5px;">' + (c.doubleEntryOk ? 'ডাবল-এন্ট্রি ব্যালেন্স ১০০% মিল ✓' : 'ব্যালেন্স অমিল') + '</span>' +
+'</div>' +
+'<div class="neo-inset" style="margin-bottom:10px;font-size:12.5px;">' +
+'<strong style="display:block;margin-bottom:6px;">১. আর্থিক সারসংক্ষেপ</strong>' +
+'<div class="home-hub-line"><span>সর্বমোট সম্পদ (তহবিল)</span><strong>' + FS.taka(c.totalFund) + '</strong></div>' +
+'<div class="home-hub-line"><span>হাতে নগদ + ৪ ওয়ালেট</span><strong>' + FS.taka(c.liquidTotal) + '</strong></div>' +
+'<div class="home-hub-line"><span>মোট বিনিয়োগ (প্রকল্প + FDR + জমি)</span><strong>' + FS.taka(ext.totalInvestDisplay || c.assetNetInvested) + '</strong></div>' +
+'<div class="home-hub-line"><span>সমিতির ঋণ পাওনা / দেনা</span><strong>' + FS.taka(c.totalLoansReceivable) + ' / ' + FS.taka(c.totalLoansPayable) + '</strong></div>' +
+'<div class="home-hub-line"><span>বণ্টনযোগ্য নিট লাভ (প্রতি শেয়ার: ' + FS.taka(ext.profitPerShare || 0) + ')</span><strong style="color:var(--accent-green);">' + FS.taka(c.netProfit) + '</strong></div>' +
+((c.welfareBalance || 0) > 0 ? '<div class="home-hub-line"><span>কল্যাণ ও জরুরি তহবিল স্থিতি</span><strong>' + FS.taka(c.welfareBalance) + '</strong></div>' : '') +
+'</div>' +
+'<div style="font-weight:700;margin:8px 0 4px;font-size:13px;">২. সক্রিয় বিনিয়োগ ও সম্পদের বিবরণী</div>' +
+'<div class="tbl-wrap" style="margin-bottom:10px;"><table class="neo-table"><thead><tr><th>শিরোনাম</th><th>খাত</th><th>মূলধন</th><th>লাভ/ক্ষতি</th></tr></thead><tbody>' + assetsRows + '</tbody></table></div>' +
+'<div style="font-weight:700;margin:8px 0 4px;font-size:13px;">৩. সদস্যভিত্তিক মূলধন ও লভ্যাংশ (' + FS.toBn(activeMems.length) + ' জন • ' + FS.toBn(ext.totalShares || 0) + ' শেয়ার)</div>' +
+'<div class="tbl-wrap"><table class="neo-table"><thead><tr><th>#</th><th>সদস্য</th><th>শেয়ার</th><th>মূল জমা</th><th>লভ্যাংশ</th><th>মোট</th></tr></thead><tbody>' + memRows + '</tbody></table></div>' +
+sigHtml +
+'<button id="btn-agm-do-print" class="btn btn-coral no-print" style="width:100%;margin-top:14px;">বার্ষিক AGM রিপোর্ট বই প্রিন্ট / PDF সেভ করুন ✓</button>',
+function() {
+document.getElementById('btn-agm-do-print').onclick = function() { FS.Reports.printStatementPdf(state); };
+}
+);
+},
 openReceiptModal: function(state, tx) {
 var m = (state.members || []).find(function(x) { return x.member_id === tx.member_id; }) || { name: 'সমিতি অফিস', member_no: '-', phone: '' };
 var st = state.settings || {};
@@ -9612,11 +11243,31 @@ rows.push([m.name, pr, m.shares || 1, dv, pr + dv]);
 });
 waLines.push('বণ্টনযোগ্য নিট লাভ: ' + FS.taka(c.netProfit));
 } else if (kind === 'capital') {
-rows = [['ধরন', 'শিরোনাম', 'খাত', 'মূলধন/পরিশোধ', 'প্রকৃত লাভ/ক্ষতি', 'স্ট্যাটাস']];
-(state.assets || []).forEach(function(a) {
-rows.push([a.kind, a.title, a.sector, a.paid_amount || a.principal, a.actual_profit || 0, a.status]);
+var bMapC = FS.BankInvest ? FS.BankInvest.computeBankBalances(state) : {};
+rows = [['খাত / ধরন', 'বিবরণ', 'অবস্থা', 'মূলধন / পরিশোধ (৳)', 'বাকি / বাজারমূল্য (৳)', 'লাভ / ক্ষতি (৳)']];
+rows.push(['হাতে নগদ', 'সমিতির হাতে নগদ ওয়ালেট', 'সক্রিয়', Math.round(c.wallets.cash), 0, 0]);
+if (c.wallets.bkash + c.wallets.nagad > 0) {
+rows.push(['মোবাইল ব্যাংকিং', 'বিকাশ + নগদ অ্যাপ', 'সক্রিয়', Math.round(c.wallets.bkash + c.wallets.nagad), 0, 0]);
+}
+var bListC = (state.bank_accounts || []).filter(function(b) { return b.status !== 'closed'; });
+if (bListC.length) {
+bListC.forEach(function(b) {
+rows.push(['ব্যাংক ব্যালেন্স', b.bank_name + (b.acct_last4 ? (' (..' + b.acct_last4 + ')') : ''), 'সক্রিয়', Math.round(bMapC[b.bank_id] || 0), 0, 0]);
 });
-waLines.push('মোট বিনিয়োগকৃত মূলধন: ' + FS.taka(c.assetNetInvested));
+} else {
+rows.push(['ব্যাংক ওয়ালেট', 'সমিতির ব্যাংক ব্যালেন্স', 'সক্রিয়', Math.round(c.wallets.bank), 0, 0]);
+}
+(state.assets || []).forEach(function(a) {
+var paidA = Math.round(Number(a.paid_amount !== undefined && a.paid_amount !== '' ? a.paid_amount : (a.principal || 0)));
+var remOrMkt = a.kind === 'land' ? Math.max(0, Math.round(Number(a.principal || 0) - paidA)) : Math.round(Number(a.market_value || 0));
+var kLbl = a.kind === 'bank_fdr' ? 'সক্রিয় FDR' : (a.kind === 'land' ? 'জমি' : 'সাধারণ বিনিয়োগ');
+rows.push([kLbl, a.title + (a.sector ? (' (' + a.sector + ')') : ''), a.status === 'active' ? 'সক্রিয়' : a.status, paidA, remOrMkt, Math.round(Number(a.actual_profit || 0))]);
+});
+rows.push(['ঋণ পাওনা', 'সদস্য/বহিরাগত চলমান ঋণ (' + FS.toBn(c.activeLoansCount) + 'টি)', 'চলমান', c.totalLoansReceivable, 0, 0]);
+rows.push(['সর্বমোট সম্পদ', 'নগদ + ব্যাংক + বিনিয়োগ + ঋণ পাওনা', 'হালনাগাদ', c.totalFund, 0, c.netProfit]);
+waLines.push('হাতে নগদ: ' + FS.taka(c.wallets.cash) + ' • ব্যাংক: ' + FS.taka(c.wallets.bank));
+waLines.push('মোট বিনিয়োগ: ' + FS.taka(c.assetNetInvested) + ' • ঋণ পাওনা: ' + FS.taka(c.totalLoansReceivable));
+waLines.push('সর্বমোট সম্পদ: ' + FS.taka(c.totalFund) + ' • নিট লাভ: ' + FS.taka(c.netProfit));
 } else if (kind === 'deposits') {
 rows = [['রসিদ', 'তারিখ', 'সদস্য', 'ধরন', 'টাকা', 'মাধ্যম', 'পিরিয়ড']];
 (state.ledger || []).forEach(function(t) {
@@ -9644,7 +11295,7 @@ waLines.push('মোট পাওনা: ' + FS.taka(c.totalLoansReceivable) + '
 rows = [['তারিখ', 'ধরন', 'টাকা', 'মাধ্যম', 'নোট']];
 (state.ledger || []).forEach(function(t) {
 if (String(t.is_voided) === 'yes') return;
-if (['office_income', 'office_expense', 'fine', 'invest_profit', 'invest_loss'].indexOf(t.type) !== -1) {
+if (['office_income', 'office_expense', 'fine', 'invest_profit', 'invest_loss', 'welfare_in', 'welfare_out', 'dividend_cash'].indexOf(t.type) !== -1) {
 rows.push([FS.formatDateBn(t.created_at), FS.TX_TYPE_LABELS[t.type] || t.type, t.amount, t.account_type, t.note || '']);
 }
 });
@@ -9672,9 +11323,14 @@ repKinds.map(function(k) { return '<option value="' + k[0] + '">' + k[1] + '</op
 '<button id="btn-rc-wa" class="btn btn-sm btn-blue">WhatsApp সারাংশ</button>' +
 '</div>' +
 '<div class="grid-2" style="margin-top:8px;">' +
+'<button id="btn-rc-pdf" class="btn btn-sm btn-coral">রিপোর্ট প্রিন্ট / PDF</button>' +
 '<button id="btn-rc-xls" class="btn btn-sm btn-gold">৪-শিট Excel (.xls)</button>' +
-'<button id="btn-rc-aud" class="btn btn-sm">অডিট লগ CSV</button>' +
 '</div>' +
+'<div class="grid-2" style="margin-top:6px;">' +
+'<button id="btn-rc-agm-book" class="btn btn-sm btn-blue">AGM রিপোর্ট বই (PDF)</button>' +
+'<button id="btn-rc-verify" class="btn btn-sm">রসিদ যাচাই</button>' +
+'</div>' +
+'<button id="btn-rc-aud" class="btn btn-sm" style="width:100%;margin-top:6px;">অডিট লগ CSV ডাউনলোড</button>' +
 '<hr style="border:none;border-top:1px solid rgba(148,163,184,0.25);margin:14px 0;" />' +
 '<div style="font-weight:700;margin-bottom:4px;">সদস্যভিত্তিক ১২-মাসের বার্ষিক স্টেটমেন্ট</div>' +
 '<div class="grid-2">' +
@@ -9684,9 +11340,10 @@ activeMems.map(function(m) { return '<option value="' + FS.esc(m.member_id) + '"
 '<div><label class="field-lbl">বছর</label><input id="ms-yr" type="number" class="neo-input" value="' + curYr + '" /></div>' +
 '</div>' +
 '<div class="grid-2" style="margin-top:10px;">' +
-'<button id="btn-ms-csv" class="btn btn-sm btn-coral">১২-মাস CSV ডাউনলোড</button>' +
+'<button id="btn-ms-pdf" class="btn btn-sm btn-blue">১২-মাস PDF / প্রিন্ট</button>' +
 '<button id="btn-ms-wa" class="btn btn-sm btn-green">১২-মাস WhatsApp</button>' +
-'</div>',
+'</div>' +
+'<button id="btn-ms-csv" class="btn btn-sm btn-coral" style="width:100%;margin-top:6px;">১২-মাস Excel (CSV) ডাউনলোড</button>',
 function() {
 function drawPrev() {
 var d = buildReportData(document.getElementById('rc-kind').value);
@@ -9710,7 +11367,24 @@ document.getElementById('btn-rc-wa').onclick = function() {
 var d = buildReportData(document.getElementById('rc-kind').value);
 FS.UI.sendFreeWhatsApp('', d.waText);
 };
+document.getElementById('btn-rc-pdf').onclick = function() {
+var d = buildReportData(document.getElementById('rc-kind').value);
+var hdr = d.rows[0] || [];
+var body = d.rows.slice(1);
+FS.UI.openModal(d.title + ' — প্রিন্ট প্রিভিউ',
+'<div class="neo-inset" style="margin-bottom:8px;"><strong>' + FS.esc(state.settings.name || 'সমিতি') + '</strong> • তারিখ: ' + FS.formatDateBn(Date.now()) + '</div>' +
+'<div class="tbl-wrap"><table class="neo-table"><thead><tr>' + hdr.map(function(h) { return '<th>' + FS.esc(h) + '</th>'; }).join('') + '</tr></thead><tbody>' +
+body.map(function(r) { return '<tr>' + r.map(function(c) { return '<td>' + FS.esc(c) + '</td>'; }).join('') + '</tr>'; }).join('') +
+'</tbody></table></div>' +
+'<button id="btn-rc-do-print" class="btn btn-coral no-print" style="width:100%;margin-top:12px;">প্রিন্ট / PDF সেভ করুন</button>',
+function() {
+document.getElementById('btn-rc-do-print').onclick = function() { FS.Reports.printStatementPdf(state); };
+}
+);
+};
 document.getElementById('btn-rc-xls').onclick = function() { FS.Reports.exportExcel(state); };
+document.getElementById('btn-rc-agm-book').onclick = function() { FS.Reports.openAgmReportBookModal(state); };
+document.getElementById('btn-rc-verify').onclick = function() { if (FS._DayTools) FS._DayTools.openReceiptVerifierModal(state); };
 document.getElementById('btn-rc-aud').onclick = function() { FS.Reports.exportAuditCsv(state); };
 function buildAnnualMemberRows() {
 var mid = document.getElementById('ms-mem').value;
@@ -9734,6 +11408,31 @@ rows.push([months[i], per, mAmt]);
 rows.push(['মোট (' + yr + ')', '', sum]);
 return { mem: mem, yr: yr, rows: rows, sum: sum };
 }
+document.getElementById('btn-ms-pdf').onclick = function() {
+var d = buildAnnualMemberRows();
+if (!d.mem) return;
+var cNow = FS.LedgerCalc.compute(state);
+var prin = Math.round(cNow.memberPrincipal[d.mem.member_id] || 0);
+var divE = Math.round(cNow.memberDividend[d.mem.member_id] || 0);
+var ms = FS.SmartPay ? FS.SmartPay.computeMemberStatus(state, d.mem) : null;
+FS.UI.openModal('বার্ষিক স্টেটমেন্ট (' + FS.toBn(d.yr) + ') — ' + d.mem.name,
+'<div class="neo-inset" style="margin-bottom:10px;font-size:12.5px;">' +
+'<div><strong>' + FS.esc(state.settings.name || 'সমিতি') + '</strong></div>' +
+'<div class="muted">সদস্য: ' + FS.esc(d.mem.name) + ' (#' + FS.padMemberNo(d.mem.member_no) + ') • মোবাইল: ' + FS.toBn(d.mem.phone) + '</div>' +
+'<div class="row-between" style="margin-top:6px;"><span>সর্বমোট মূল জমা: <strong>' + FS.taka(prin) + '</strong></span><span>শেয়ার: <strong>' + FS.toBn(ms ? ms.effectiveShares : (d.mem.shares || 1)) + '</strong></span></div>' +
+'<div class="row-between" style="margin-top:3px;"><span>অর্জিত লভ্যাংশ: <strong style="color:var(--accent-green);">' + FS.taka(divE) + '</strong></span><span>সর্বমোট পাওনা: <strong style="color:var(--accent-blue);">' + FS.taka(prin + divE) + '</strong></span></div>' +
+'</div>' +
+'<div class="tbl-wrap"><table class="neo-table"><thead><tr><th>মাস</th><th>পিরিয়ড</th><th>জমা (৳)</th></tr></thead><tbody>' +
+d.rows.slice(1).map(function(r) {
+return '<tr><td><strong>' + FS.esc(r[0]) + '</strong></td><td>' + FS.toBn(r[1] || '-') + '</td><td><strong>' + FS.taka(r[2]) + '</strong></td></tr>';
+}).join('') +
+'</tbody></table></div>' +
+'<button id="btn-ms-do-print" class="btn btn-coral no-print" style="width:100%;margin-top:12px;">স্টেটমেন্ট প্রিন্ট / PDF সেভ করুন</button>',
+function() {
+document.getElementById('btn-ms-do-print').onclick = function() { FS.Reports.printStatementPdf(state); };
+}
+);
+};
 document.getElementById('btn-ms-csv').onclick = function() {
 var d = buildAnnualMemberRows();
 if (!d.mem) return;

@@ -292,6 +292,7 @@
           role: pullRes.role || cur.role,
           my_perms: pullRes.my_perms || cur.my_perms || FS.getDefaultRolePerms(pullRes.role || cur.role),
           settings: pullRes.settings || cur.settings,
+          somity_meta: pullRes.somity_meta || cur.somity_meta || {},
           policies: pullRes.policies && pullRes.policies.length ? pullRes.policies : cur.policies,
           policy_acks: pullRes.policy_acks || cur.policy_acks,
           accounts_summary: pullRes.accounts_summary || cur.accounts_summary || [],

@@ -34,8 +34,11 @@
       var canApprove = !isMemberView && FS.hasPerm(state, 'can_approve_members');
       var canPolicy = !isMemberView && FS.hasPerm(state, 'can_manage_policy');
       var canSettings = !isMemberView && FS.hasPerm(state, 'can_manage_settings');
+      var showVault = !((state.settings && state.settings.modules && state.settings.modules.doc_vault === false));
+      var canManageVault = !isMemberView && ['owner', 'admin'].indexOf(state.role) !== -1;
 
       if (activeSub === 'hub' && !isHubUser) activeSub = 'members';
+      if (activeSub === 'vault' && !showVault) activeSub = 'members';
       if (activeSub === 'backup' && !canBackup) activeSub = isHubUser ? 'hub' : 'members';
       if (activeSub === 'settings' && !canSettings) activeSub = isHubUser ? 'hub' : 'members';
 
@@ -54,6 +57,7 @@
           (isHubUser ? '<button class="seg-tab ' + (activeSub === 'hub' ? 'active' : '') + '" data-mp="hub">' + (state.role === 'owner' ? 'হাব' : 'দায়িত্ব') + '</button>' : '') +
           '<button class="seg-tab ' + (activeSub === 'members' ? 'active' : '') + '" data-mp="members">সদস্য' + reqBadge + '</button>' +
           '<button class="seg-tab ' + (activeSub === 'policy' ? 'active' : '') + '" data-mp="policy">নীতিমালা</button>' +
+          (showVault ? '<button class="seg-tab ' + (activeSub === 'vault' ? 'active' : '') + '" data-mp="vault">দলিল ভল্ট</button>' : '') +
           (canBackup ? '<button class="seg-tab ' + (activeSub === 'backup' ? 'active' : '') + '" data-mp="backup">ব্যাকআপ</button>' : '') +
           (canSettings ? '<button class="seg-tab ' + (activeSub === 'settings' ? 'active' : '') + '" data-mp="settings">সেটিংস</button>' : '') +
         '</div>' +
@@ -76,6 +80,7 @@
       if (activeSub === 'hub' && FS.AdminHub) FS.AdminHub.render(slot, state);
       else if (activeSub === 'members') renderMembers(slot, state, canApprove, isMemberView);
       else if (activeSub === 'policy') FS._MembersPolicyExt.renderPolicy(slot, state, canPolicy);
+      else if (activeSub === 'vault' && showVault && FS._TrustVault) FS._TrustVault.renderDocumentVault(slot, state, canManageVault);
       else if (activeSub === 'backup' && canBackup) {
         if (FS.Reports && typeof FS.Reports.renderBackupPanel === 'function') {
           FS.Reports.renderBackupPanel(slot, state);

@@ -68,6 +68,7 @@
       }
       if (mods.tan_somity && gFlags.enable_tan_somity !== false) tabs.push(['tan', 'টান সমিতি']);
       if (mods.dps_fdr && gFlags.enable_dps_fdr !== false) tabs.push(['dpsfdr', 'DPS/FDR']);
+      if (mods.welfare_fund) tabs.push(['welfare', 'কল্যাণ তহবিল']);
       if (mods.officer_mode && gFlags.enable_officer_mode !== false) tabs.push(['officer', 'Officer']);
       if (canAudit) tabs.push(['audit', 'লভ্যাংশ ও অডিট']);
 
@@ -96,6 +97,7 @@
       else if (activeSub === 'calendar') FS._LedgerSchemes.renderCalendarAndReports(slot, state);
       else if (activeSub === 'tan') FS._LedgerSchemes.renderTanSomity(slot, state, isAdmin);
       else if (activeSub === 'dpsfdr') FS._LedgerSchemes.renderDpsFdr(slot, state, isStaff);
+      else if (activeSub === 'welfare' && FS._TrustVault) FS._TrustVault.renderWelfareFund(slot, state, isStaff, isAdmin);
       else if (activeSub === 'officer') FS._LedgerSchemes.renderOfficerHandover(slot, state, isStaff);
       else FS._LedgerSchemes.renderDividendAndAudit(slot, state, isAdmin);
     },
@@ -244,6 +246,14 @@
           '<div><label class="field-lbl">মাধ্যম (ওয়ালেট)</label>' +
             '<select id="tx-acc" class="neo-select">' + FS.UI.walletOptionsHtml('cash') + '</select></div>' +
         '</div>' +
+        (function() {
+          var bks = (state.bank_accounts || []).filter(function(b) { return b.status !== 'closed'; });
+          if (!bks.length) return '';
+          return '<div id="tx-bank-wrap" class="hidden"><label class="field-lbl">নির্দিষ্ট ব্যাংক অ্যাকাউন্ট (অটো ব্যালেন্স আপডেট হবে)</label>' +
+            '<select id="tx-bank-id" class="neo-select"><option value="">-- সাধারণ ব্যাংক ওয়ালেট --</option>' +
+            bks.map(function(b) { return '<option value="' + FS.esc(b.bank_id) + '">' + FS.esc(b.bank_name) + (b.acct_last4 ? (' (..' + FS.esc(b.acct_last4) + ')') : '') + '</option>'; }).join('') +
+            '</select></div>';
+        })() +
         '<div class="grid-2">' +
           '<div><label class="field-lbl">মাস / পিরিয়ড (YYYY-MM)</label><input id="tx-period" class="neo-input" value="' + FS.esc(selectedPeriod || FS.curPeriod()) + '" /></div>' +
           '<div style="display:flex;align-items:flex-end;padding-bottom:6px;">' +
@@ -259,12 +269,19 @@
           function updateTxSim() {
             var secWrap = document.getElementById('tx-inc-sec-wrap');
             if (secWrap) secWrap.classList.toggle('hidden', document.getElementById('tx-type').value !== 'office_income');
+            var bkWrap = document.getElementById('tx-bank-wrap');
+            if (bkWrap) bkWrap.classList.toggle('hidden', document.getElementById('tx-acc').value !== 'bank');
             var box = document.getElementById('tx-sim-preview');
             if (!box) return;
             var mid = document.getElementById('tx-mem').value;
             var tp = document.getElementById('tx-type').value;
             var amt = Number(document.getElementById('tx-amt').value || 0);
             var mem = activeMems.find(function(x) { return x.member_id === mid; });
+            var mcLimTx = Math.max(0, Number((state.settings && state.settings.maker_checker_limit) || 0));
+            if (state.role !== 'owner' && mcLimTx > 0 && amt >= mcLimTx && ['office_expense', 'withdraw'].indexOf(tp) !== -1) {
+              box.textContent = '⚠️ ' + FS.taka(mcLimTx) + '+ হওয়ায় সেভ করলে Owner/অন্য অ্যাডমিনের ২য় অনুমোদনের জন্য যাবে।';
+              return;
+            }
             if (!mem) { box.textContent = 'সমিতির অফিস খাতের এন্ট্রি।'; return; }
             if (tp === 'onetime_capital') { box.textContent = 'এককালীন মূলধন ' + FS.taka(amt) + ' সরাসরি মূলধন ও শেয়ারে যুক্ত হবে।'; return; }
             if (FS.SmartPay && (tp === 'installment' || tp === 'deposit')) {
@@ -273,7 +290,7 @@
               box.textContent = FS.esc(mem.name) + ' — ' + FS.taka(amt);
             }
           }
-          ['tx-mem', 'tx-type', 'tx-amt'].forEach(function(id) {
+          ['tx-mem', 'tx-type', 'tx-amt', 'tx-acc'].forEach(function(id) {
             var el = document.getElementById(id);
             if (el) el.oninput = el.onchange = updateTxSim;
           });
@@ -301,6 +318,7 @@
               member_id: mid,
               amount: amt,
               account_type: document.getElementById('tx-acc').value,
+              bank_id: (document.getElementById('tx-acc').value === 'bank' && document.getElementById('tx-bank-id')) ? document.getElementById('tx-bank-id').value : '',
               period: document.getElementById('tx-period').value.trim() || FS.curPeriod(),
               is_advance: document.getElementById('tx-adv').checked,
               note: rawNote,
@@ -405,7 +423,7 @@
           : visibleTx.map(function(tx) {
               var m = memMap[tx.member_id];
               var isVoid = String(tx.is_voided) === 'yes';
-              var isOut = ['withdraw', 'office_expense', 'loan_disburse'].indexOf(tx.type) !== -1;
+              var isOut = ['withdraw', 'office_expense', 'loan_disburse', 'loan_taken_repay', 'transfer_out', 'asset_invest', 'invest_loss', 'welfare_out', 'dividend_cash'].indexOf(tx.type) !== -1;
               return '<div class="neo-card" style="' + (isVoid ? 'opacity:0.5;text-decoration:line-through;' : '') + '">' +
                 '<div class="row-between">' +
                   '<div>' +

@@ -18,7 +18,7 @@
       var d = new Date(Number(t.created_at));
       if (d.getFullYear() === yr && (d.getMonth() + 1) === mo) {
         var dn = d.getDate();
-        var isOut = ['withdraw', 'office_expense', 'loan_disburse'].indexOf(t.type) !== -1;
+        var isOut = ['withdraw', 'office_expense', 'loan_disburse', 'loan_taken_repay', 'transfer_out', 'asset_invest', 'invest_loss', 'welfare_out', 'dividend_cash'].indexOf(t.type) !== -1;
         dayTotals[dn] = (dayTotals[dn] || 0) + (isOut ? -Number(t.amount || 0) : Number(t.amount || 0));
         dayTxs[dn] = dayTxs[dn] || [];
         dayTxs[dn].push(t);
@@ -284,7 +284,14 @@
         '<td>' + FS.taka(prin) + '</td>' +
         '<td>' + FS.toBn(mst.effectiveShares) + '</td>' +
         '<td style="color:var(--accent-green);">' + FS.taka(divEarned) + '</td>' +
-        '<td><strong>' + FS.taka(prin + divEarned) + '</strong><div class="muted">সম্ভাব্য: +' + FS.taka(estDiv) + '</div></td>' +
+        '<td><strong>' + FS.taka(prin + divEarned) + '</strong><div class="muted">সম্ভাব্য: +' + FS.taka(estDiv) + '</div>' +
+          (isAdmin
+            ? '<select class="neo-select" style="padding:3px 5px;font-size:11px;margin-top:4px;" data-div-mode="' + FS.esc(m.member_id) + '">' +
+                '<option value="reinvest">মূলধনে যোগ</option>' +
+                '<option value="cash">নগদ উত্তোলন</option>' +
+              '</select>'
+            : '') +
+        '</td>' +
       '</tr>';
     }).join('');
 
@@ -302,7 +309,11 @@
           '<tbody>' + (divRowsHtml || '<tr><td colspan="5" class="muted-center">কোনো সক্রিয় সদস্য নেই</td></tr>') + '</tbody>' +
         '</table></div>' +
         (isAdmin
-          ? '<div class="row-gap">' +
+          ? '<div class="grid-2" style="margin-bottom:8px;">' +
+              '<div><label class="field-lbl">সবার ডিফল্ট বণ্টন মোড</label><select id="div-global-mode" class="neo-select"><option value="reinvest">মূলধনে যোগ (Reinvest → শেয়ার বৃদ্ধি)</option><option value="cash">নগদ উত্তোলন (ক্যাশ/ব্যাংক থেকে পরিশোধ)</option></select></div>' +
+              '<div><label class="field-lbl">নগদ পরিশোধের ওয়ালেট</label><select id="div-acc" class="neo-select">' + FS.UI.walletOptionsHtml('cash') + '</select></div>' +
+            '</div>' +
+            '<div class="row-gap">' +
               '<input id="div-per-share" type="number" class="neo-input" style="flex:1;" value="' + suggestedPerShare + '" placeholder="প্রতি শেয়ারে ৳" />' +
               '<button id="btn-div-run" class="btn btn-gold">সব সদস্যকে বণ্টন করুন</button>' +
             '</div>'
@@ -317,6 +328,23 @@
             '<button id="btn-op-cash-save" class="btn btn-blue" style="white-space:nowrap;">সেভ করুন</button>' +
           '</div>' +
         '</div>' : '') +
+      (function() {
+        var checks = (FS.ProTools && typeof FS.ProTools.runValidationChecks === 'function') ? FS.ProTools.runValidationChecks(state) : [];
+        if (!checks.length) return '';
+        var allOk = checks.every(function(x) { return x.ok; });
+        return '<div class="neo-card">' +
+          '<div class="row-between" style="margin-bottom:8px;">' +
+            '<div><h3 style="margin:0;">স্বয়ংক্রিয় ৫-পয়েন্ট হিসাব যাচাই</h3><div class="muted">গাণিতিক ও ডেটা অখণ্ডতা চেকলিস্ট</div></div>' +
+            '<span class="badge ' + (allOk ? 'badge-green' : 'badge-coral') + '">' + (allOk ? '৫/৫ ঠিক ✓' : 'সতর্কতা') + '</span>' +
+          '</div>' +
+          checks.map(function(ck) {
+            return '<div class="audit-check-row">' +
+              '<span>' + FS.esc(ck.label) + '</span>' +
+              '<strong style="color:' + (ck.ok ? 'var(--accent-green)' : 'var(--accent)') + ';">' + FS.esc(ck.detail) + '</strong>' +
+            '</div>';
+          }).join('') +
+        '</div>';
+      })() +
       '<div class="neo-card">' +
         '<div class="row-between" style="margin-bottom:8px;"><h3 style="margin:0;">অডিট ও সুরক্ষা লগ (' + FS.toBn(logs.length) + ')</h3><div class="row-gap" style="gap:6px;"><button id="btn-aud-tools" class="btn btn-sm btn-blue">৫-পয়েন্ট চেক</button><button id="btn-aud-csv" class="btn btn-sm btn-gold">অডিট CSV</button></div></div>' +
         (logs.length === 0
@@ -330,16 +358,37 @@
         ) +
       '</div>';
 
+    if (document.getElementById('div-global-mode')) {
+      document.getElementById('div-global-mode').onchange = function(e) {
+        var v = e.target.value;
+        slot.querySelectorAll('[data-div-mode]').forEach(function(sel) { sel.value = v; });
+      };
+    }
     if (document.getElementById('btn-div-run')) {
       document.getElementById('btn-div-run').onclick = function() {
         var ps = Number(document.getElementById('div-per-share').value || 0);
         if (ps <= 0) return FS.UI.toast('প্রতি শেয়ারের লভ্যাংশ ০-এর বেশি দিন');
+        var gMode = document.getElementById('div-global-mode') ? document.getElementById('div-global-mode').value : 'reinvest';
+        var divAcc = document.getElementById('div-acc') ? document.getElementById('div-acc').value : 'cash';
+        var memModes = {};
+        var reinCnt = 0, cashCnt = 0;
+        slot.querySelectorAll('[data-div-mode]').forEach(function(sel) {
+          var mv = sel.value || gMode;
+          memModes[sel.getAttribute('data-div-mode')] = mv;
+          if (mv === 'cash') cashCnt++; else reinCnt++;
+        });
         FS.UI.confirmModal('লভ্যাংশ বণ্টন নিশ্চিত করুন',
-          'প্রতি শেয়ারে ' + FS.taka(ps) + ' হারে সকল সক্রিয় সদস্যের অ্যাকাউন্টে লভ্যাংশ যুক্ত করা হবে। আপনি কি নিশ্চিত?',
+          'প্রতি শেয়ারে ' + FS.taka(ps) + ' হারে বণ্টন হবে (মূলধনে যোগ: ' + FS.toBn(reinCnt) + ' জন, নগদ উত্তোলন: ' + FS.toBn(cashCnt) + ' জন)। আপনি কি নিশ্চিত?',
           'হ্যাঁ, বণ্টন করুন',
           async function() {
-            await FS.Sync.enqueue(FS.App.activeSomityId, 'dividend_distribute', { per_share_amount: ps, period: FS.curPeriod() });
-            FS.UI.toast('লভ্যাংশ আলাদা লেজারে সকল সক্রিয় সদস্যের অ্যাকাউন্টে যোগ হয়েছে ✓');
+            await FS.Sync.enqueue(FS.App.activeSomityId, 'dividend_distribute', {
+              per_share_amount: ps,
+              period: FS.curPeriod(),
+              mode: gMode,
+              account_type: divAcc,
+              member_modes: memModes
+            });
+            FS.UI.toast('লভ্যাংশ বণ্টন সম্পন্ন (মূলধনে যোগ ও নগদ উত্তোলন সমন্বিত) ✓');
             FS.App.refreshActive(false);
           }, false
         );

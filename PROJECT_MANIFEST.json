@@ -1,8 +1,8 @@
 {
   "project": "Friends Somity (ফ্রেন্ডস সমবায় সমিতি)",
   "application_id": "com.somitymohin.app",
-  "version_name": "2.1.4",
-  "version_code": 27,
+  "version_name": "2.1.8",
+  "version_code": 31,
   "architecture": {
     "frontend": "Android WebViewAssetLoader (https://appassets.androidplatform.net/assets/index.html) + IndexedDB TenantStore + Hybrid Smart Auto-Routing + Admin/Member View Toggle + Smart Back Dispatcher + Neo-Glass UI",
     "backend": "Google Apps Script (GAS) Multi-Tenant Sharded Google Sheets + Member Privacy-Transparency Filter + Quota/Restore/Handover Approvals + Drive Backups",
@@ -12,16 +12,16 @@
   },
   "counts": {
     "gas_files": 11,
-    "gas_functions": 168,
+    "gas_functions": 189,
     "web_core_files": 10,
-    "web_modules": 19,
+    "web_modules": 23,
     "web_styles": 11,
     "java_classes": 10,
-    "api_actions": 75,
+    "api_actions": 87,
     "sync_ops": 12,
     "sheet_tabs": 26,
     "bridge_methods": 23,
-    "prod_bundle_bytes": 619332
+    "prod_bundle_bytes": 737293
   },
   "api_actions": [
     "admin_crash_logs_clear",
@@ -31,9 +31,15 @@
     "admin_phone_change_review",
     "admin_quota_review",
     "admin_restore_review",
+    "admin_set_somity_meta",
     "admin_set_somity_status",
     "admin_sheet_fixer",
+    "admin_somity_users",
+    "admin_toggle_keep_warm",
     "admin_update_config",
+    "admin_user_force_logout",
+    "admin_user_temp_pin",
+    "admin_users_list",
     "asset_save",
     "asset_sell",
     "backup_create",
@@ -50,6 +56,8 @@
     "ci_publish_apk",
     "client_error_report",
     "committee_save",
+    "doc_vault_delete",
+    "doc_vault_save",
     "exit_settlement_execute",
     "fine_waiver_add",
     "fiscal_year_close",
@@ -67,7 +75,11 @@
     "loan_req_submit",
     "login",
     "logout",
+    "maker_checker_review",
+    "maker_checker_submit",
     "me",
+    "meeting_question_add",
+    "meeting_rsvp",
     "meeting_save",
     "member_add_shadow",
     "member_invite_respond",
@@ -171,27 +183,27 @@
     "gas": [
       {
         "file": "gas/BackupService.gs",
-        "lines": 547,
+        "lines": 549,
         "functions": 19
       },
       {
         "file": "gas/Code.gs",
-        "lines": 1104,
-        "functions": 48
+        "lines": 1203,
+        "functions": 53
       },
       {
         "file": "gas/FinanceGovService.gs",
-        "lines": 959,
-        "functions": 20
+        "lines": 1294,
+        "functions": 27
       },
       {
         "file": "gas/LedgerChatService.gs",
-        "lines": 560,
+        "lines": 623,
         "functions": 5
       },
       {
         "file": "gas/MemberLifecycleService.gs",
-        "lines": 466,
+        "lines": 468,
         "functions": 13
       },
       {
@@ -211,12 +223,12 @@
       },
       {
         "file": "gas/SuperAdminService.gs",
-        "lines": 541,
-        "functions": 14
+        "lines": 896,
+        "functions": 23
       },
       {
         "file": "gas/TenantManager.gs",
-        "lines": 591,
+        "lines": 596,
         "functions": 17
       },
       {
@@ -240,11 +252,14 @@
     "web_modules": [
       "web-src/modules/admin-hub/index.js",
       "web-src/modules/app-admin/index.js",
+      "web-src/modules/app-admin/users-activity.js",
       "web-src/modules/bank-invest/index.js",
       "web-src/modules/chat/actions.js",
       "web-src/modules/chat/inbox.js",
       "web-src/modules/chat/index.js",
+      "web-src/modules/governance/day-tools.js",
       "web-src/modules/governance/index.js",
+      "web-src/modules/governance/trust-vault.js",
       "web-src/modules/kyc-idcard/index.js",
       "web-src/modules/launcher/auth.js",
       "web-src/modules/launcher/index.js",
@@ -256,6 +271,7 @@
       "web-src/modules/pro-tools/index.js",
       "web-src/modules/reports/index.js",
       "web-src/modules/smart-pay/index.js",
+      "web-src/modules/somity-home/hubs.js",
       "web-src/modules/somity-home/index.js"
     ],
     "java": [

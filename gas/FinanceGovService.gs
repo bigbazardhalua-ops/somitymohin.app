@@ -137,6 +137,11 @@ function handleAssetSave_(user, body) {
   var title = String(body.title || '').trim();
   var principal = Number(body.principal || 0);
   if (!title || principal <= 0) return { ok: false, error: 'নাম ও সঠিক মূলধন/মূল্য দিন' };
+  var mcLimA = Math.max(0, Number((loadSomitySettings_(ctx.ss) || {}).maker_checker_limit || 0));
+  if (!body._mc_approved && perm.role !== 'owner' && mcLimA > 0 && principal >= mcLimA) {
+    var mcA = queueMakerCheckerRecord_(ctx.ss, somityId, ctx.name, user, 'asset_save', principal, String(body.source_account || 'cash'), body);
+    return { ok: true, pending_approval: true, gov_id: mcA.gov_id, message: '৳' + principal + ' বিনিয়োগে ২য় অনুমোদন (Maker-Checker) অনুরোধ পাঠানো হয়েছে ✓' };
+  }
 
   var sh = ctx.ss.getSheetByName('Investments_And_Land');
   var assetId = String(body.asset_id || ('AST_' + Date.now()));
@@ -363,6 +368,11 @@ function handleLoanAdvancedCreate_(user, body) {
   if (prin <= 0) return { ok: false, error: 'সঠিক ঋণের পরিমাণ দিন' };
 
   var direction = String(body.direction || 'given') === 'taken' ? 'taken' : 'given';
+  var mcLimL = Math.max(0, Number((loadSomitySettings_(ctx.ss) || {}).maker_checker_limit || 0));
+  if (!body._mc_approved && direction === 'given' && perm.role !== 'owner' && mcLimL > 0 && prin >= mcLimL) {
+    var mcL = queueMakerCheckerRecord_(ctx.ss, somityId, ctx.name, user, 'loan_advanced_create', prin, String(body.account_type || 'cash'), body);
+    return { ok: true, pending_approval: true, gov_id: mcL.gov_id, message: '৳' + prin + ' ঋণ বিতরণে ২য় অনুমোদন (Maker-Checker) অনুরোধ পাঠানো হয়েছে ✓' };
+  }
   var partyType = String(body.party_type || 'member') === 'external' ? 'external' : 'member';
   var memberId = partyType === 'member' ? String(body.member_id || '') : '';
   var partyName = String(body.party_name || '').trim();
@@ -510,18 +520,25 @@ function handleMeetingSave_(user, body) {
   if (!ctx) return { ok: false, error: 'সমিতি পাওয়া যায়নি' };
   ensureFinanceGovTabs_(ctx.ss);
 
-  var refNo = String(body.meet_no || ('AGM-' + Date.now().toString().slice(-3))).trim();
+  var refNo = String(body.meet_no || ('MT-' + Date.now().toString().slice(-3))).trim();
+  var status = ['আসন্ন', 'খসড়া', 'অনুমোদিত', 'প্রত্যাখ্যাত'].indexOf(String(body.status || 'অনুমোদিত')) !== -1 ? String(body.status) : 'অনুমোদিত';
   var decision = String(body.decision || '').trim();
-  if (!decision) return { ok: false, error: 'সভার গৃহীত সিদ্ধান্ত লিখুন' };
+  var agenda = String(body.agenda || '').trim().slice(0, 400);
+  if (status !== 'আসন্ন' && !decision) return { ok: false, error: 'সভার গৃহীত সিদ্ধান্ত লিখুন' };
+  if (status === 'আসন্ন' && !agenda && !decision) agenda = 'নিয়মিত মাসিক আলোচনা ও হিসাব পর্যালোচনা';
 
   var now = Date.now();
   var govId = String(body.gov_id || ('MT_' + now));
-  var status = ['খসড়া', 'অনুমোদিত', 'প্রত্যাখ্যাত'].indexOf(String(body.status || 'অনুমোদিত')) !== -1 ? String(body.status) : 'অনুমোদিত';
   var meta = {
     meet_type: String(body.meet_type || 'মাসিক'),
+    meet_time: String(body.meet_time || '').trim().slice(0, 40),
+    venue: String(body.venue || '').trim().slice(0, 140),
+    agenda: agenda,
     attendance: Math.max(0, Number(body.attendance || 0)),
     proposer: String(body.proposer || '').trim(),
-    decision: decision
+    decision: decision,
+    rsvps: {},
+    questions: []
   };
 
   ctx.ss.getSheetByName('Governance_Records').appendRow([
@@ -529,8 +546,125 @@ function handleMeetingSave_(user, body) {
     String(body.meet_date || Utilities.formatDate(new Date(), 'Asia/Dhaka', 'yyyy-MM-dd')),
     status, JSON.stringify(meta), user.name, now, now
   ]);
+  if (status === 'আসন্ন') {
+    updatePingCache_(somityId, 'notice', user.name, '', user.user_id, 'notice', '');
+  }
   appendAudit_(ctx.ss, user, 'MEETING_SAVE', refNo, { status: status, attendance: meta.attendance });
-  return { ok: true, gov_id: govId, message: 'সভার রেজোলিউশন সংরক্ষিত হয়েছে ✓' };
+  return { ok: true, gov_id: govId, message: status === 'আসন্ন' ? 'আগামী মিটিং শিডিউল প্রকাশিত হয়েছে (সদস্যরা এখন RSVP ও প্রশ্ন করতে পারবেন) ✓' : 'সভার রেজোলিউশন সংরক্ষিত হয়েছে ✓' };
+}
+
+function handleMeetingRsvp_(user, body) {
+  var somityId = String(body.somity_id || '');
+  var govId = String(body.gov_id || '').trim();
+  var rsvpStatus = String(body.rsvp_status || '').trim(); // 'yes' | 'no'
+  var reason = String(body.reason || '').trim().slice(0, 260);
+  if (!somityId || !govId || (rsvpStatus !== 'yes' && rsvpStatus !== 'no')) {
+    return { ok: false, error: 'সঠিক উপস্থিতি অপশন নির্বাচন করুন' };
+  }
+  if (rsvpStatus === 'no' && reason.length < 2) {
+    return { ok: false, error: 'উপস্থিত থাকতে না পারার কারণ লিখুন' };
+  }
+  var perm = requireRole_(user.user_id, somityId, null);
+  if (!perm.ok) return perm;
+
+  var ctx = openSomityById_(somityId);
+  if (!ctx) return { ok: false, error: 'সমিতি পাওয়া যায়নি' };
+  ensureFinanceGovTabs_(ctx.ss);
+
+  var gSh = ctx.ss.getSheetByName('Governance_Records');
+  var rowObj = findRowByCol_(gSh, 0, govId);
+  if (!rowObj || String(rowObj.values[1]) !== 'meeting') {
+    return { ok: false, error: 'মিটিং রেকর্ড পাওয়া যায়নি' };
+  }
+
+  var meta = safeJson_(rowObj.values[6], {});
+  if (!meta.rsvps || typeof meta.rsvps !== 'object' || Array.isArray(meta.rsvps)) meta.rsvps = {};
+  var now = Date.now();
+  meta.rsvps[user.user_id] = {
+    user_id: user.user_id,
+    name: user.name,
+    status: rsvpStatus,
+    reason: rsvpStatus === 'no' ? reason : '',
+    updated_at: now
+  };
+  var yesCount = 0;
+  Object.keys(meta.rsvps).forEach(function(k) {
+    if (meta.rsvps[k] && meta.rsvps[k].status === 'yes') yesCount++;
+  });
+  if (String(rowObj.values[5]) === 'আসন্ন') meta.attendance = yesCount;
+
+  gSh.getRange(rowObj.rowIndex, 7).setValue(JSON.stringify(meta));
+  gSh.getRange(rowObj.rowIndex, 10).setValue(now);
+  return {
+    ok: true,
+    gov_id: govId,
+    rsvp_status: rsvpStatus,
+    yes_count: yesCount,
+    message: rsvpStatus === 'yes' ? 'আপনার উপস্থিতি সম্মতি (হ্যাঁ ✓) সংরক্ষিত হয়েছে' : 'অনুপস্থিতির কারণসহ আপনার বার্তা সংরক্ষিত হয়েছে ✓'
+  };
+}
+
+function handleMeetingQuestionAdd_(user, body) {
+  var somityId = String(body.somity_id || '');
+  var govId = String(body.gov_id || '').trim();
+  if (!somityId || !govId) return { ok: false, error: 'মিটিং আইডি পাওয়া যায়নি' };
+  var perm = requireRole_(user.user_id, somityId, null);
+  if (!perm.ok) return perm;
+
+  var ctx = openSomityById_(somityId);
+  if (!ctx) return { ok: false, error: 'সমিতি পাওয়া যায়নি' };
+  ensureFinanceGovTabs_(ctx.ss);
+
+  var gSh = ctx.ss.getSheetByName('Governance_Records');
+  var rowObj = findRowByCol_(gSh, 0, govId);
+  if (!rowObj || String(rowObj.values[1]) !== 'meeting') {
+    return { ok: false, error: 'মিটিং রেকর্ড পাওয়া যায়নি' };
+  }
+
+  var meta = safeJson_(rowObj.values[6], {});
+  if (!Array.isArray(meta.questions)) meta.questions = [];
+  var now = Date.now();
+
+  // Admin answering an existing member question
+  var replyQid = String(body.q_id || '').trim();
+  if (replyQid && body.answer !== undefined) {
+    if (['owner', 'admin'].indexOf(perm.role) === -1) {
+      return { ok: false, error: 'শুধু Owner বা Admin প্রশ্নের উত্তর দিতে পারবেন' };
+    }
+    var ans = String(body.answer || '').trim().slice(0, 400);
+    var found = false;
+    meta.questions.forEach(function(q) {
+      if (q && q.q_id === replyQid) {
+        q.answer = ans;
+        q.answered_by = user.name;
+        q.answered_at = now;
+        found = true;
+      }
+    });
+    if (!found) return { ok: false, error: 'প্রশ্নটি পাওয়া যায়নি' };
+    gSh.getRange(rowObj.rowIndex, 7).setValue(JSON.stringify(meta));
+    gSh.getRange(rowObj.rowIndex, 10).setValue(now);
+    return { ok: true, message: 'প্রশ্নের উত্তর সংরক্ষিত হয়েছে ✓' };
+  }
+
+  var qTxt = String(body.question || '').trim().slice(0, 320);
+  if (qTxt.length < 3) return { ok: false, error: 'আপনার প্রশ্ন বা আলোচ্য প্রস্তাবনা সংক্ষেপে লিখুন' };
+
+  var qId = 'MQ_' + now;
+  meta.questions.push({
+    q_id: qId,
+    user_id: user.user_id,
+    name: user.name,
+    question: qTxt,
+    answer: '',
+    answered_by: '',
+    created_at: now
+  });
+  if (meta.questions.length > 60) meta.questions = meta.questions.slice(meta.questions.length - 60);
+
+  gSh.getRange(rowObj.rowIndex, 7).setValue(JSON.stringify(meta));
+  gSh.getRange(rowObj.rowIndex, 10).setValue(now);
+  return { ok: true, q_id: qId, message: 'আপনার প্রশ্ন / প্রস্তাবনা মিটিং তালিকায় যুক্ত হয়েছে ✓' };
 }
 
 function handleShareTransferSave_(user, body) {
@@ -698,10 +832,10 @@ function handleFiscalYearClose_(user, body) {
     yrRows.forEach(function(tx) {
       var a = Number(tx.amount || 0);
       var t = String(tx.type || '');
-      if (t === 'installment' || t === 'deposit' || t === 'onetime_capital') savIn += a;
+      if (t === 'installment' || t === 'deposit' || t === 'onetime_capital' || t === 'dividend_reinvest') savIn += a;
       else if (t === 'withdraw') wdrOut += a;
-      else if (t === 'fine' || t === 'office_income' || t === 'invest_profit') incTot += a;
-      else if (t === 'office_expense' || t === 'invest_loss' || t === 'dividend') expTot += a;
+      else if (t === 'fine' || t === 'office_income' || t === 'invest_profit' || t === 'welfare_in') incTot += a;
+      else if (t === 'office_expense' || t === 'invest_loss' || t === 'dividend' || t === 'dividend_cash' || t === 'welfare_out') expTot += a;
       else if (t === 'loan_disburse') lnOut += a;
       else if (t === 'loan_repay') lnIn += a;
     });
@@ -955,4 +1089,205 @@ function handleLoanReqCancel_(user, body) {
   lrSh.getRange(rObj.rowIndex, 12, 1, 6).setValues([['cancelled', 'সদস্য নিজে বাতিল করেছেন', user.name, '', r[15], now]]);
   appendAudit_(ctx.ss, user, 'LOAN_REQ_CANCEL', lreqId, { amount: r[4] });
   return { ok: true, status: 'cancelled', message: 'আপনার ঋণের আবেদন বাতিল করা হয়েছে ✓' };
+}
+
+/* ==================== 8. MAKER-CHECKER (2-PERSON APPROVAL) & DOCUMENT VAULT (v2.1.7) ==================== */
+
+function queueMakerCheckerRecord_(ss, somityId, somityName, user, actionKind, amount, accountType, payloadObj) {
+  ensureFinanceGovTabs_(ss);
+  var now = Date.now();
+  var govId = 'MC_' + now + '_' + Math.floor(Math.random() * 90 + 10);
+  var refNo = 'MC-' + String(now).slice(-5);
+  var cleanPayload = Object.assign({}, payloadObj || {});
+  delete cleanPayload.session_token;
+  delete cleanPayload.user_id;
+  delete cleanPayload.action;
+  var titleMap = {
+    ledger_add: (cleanPayload.type === 'withdraw' ? 'সঞ্চয় উত্তোলন' : (cleanPayload.type === 'welfare_out' ? 'কল্যাণ তহবিল সাহায্য' : 'অফিস ব্যয়')),
+    loan_advanced_create: 'বড় অঙ্কের ঋণ বিতরণ',
+    asset_save: 'বিনিয়োগ / FDR / জমি এন্ট্রি'
+  };
+  var title = (titleMap[actionKind] || actionKind) + ' — ৳' + Math.round(Number(amount || 0));
+  var meta = {
+    action_kind: actionKind,
+    amount: Math.round(Number(amount || 0)),
+    account_type: String(accountType || 'cash'),
+    payload: cleanPayload,
+    maker_id: user.user_id,
+    maker_name: user.name,
+    checker_id: '',
+    checker_name: '',
+    admin_note: '',
+    executed_ref: ''
+  };
+  ss.getSheetByName('Governance_Records').appendRow([
+    govId, 'maker_checker', refNo, title,
+    Utilities.formatDate(new Date(now), 'Asia/Dhaka', 'yyyy-MM-dd'), 'pending',
+    JSON.stringify(meta), user.name, now, now
+  ]);
+  pushAdminPingEvent_('som_' + somityId, govId, 'maker_checker_req', user.user_id, somityId, somityName || 'সমিতি');
+  appendAudit_(ss, user, 'MAKER_CHECKER_SUBMIT', govId, { action_kind: actionKind, amount: meta.amount });
+  return { gov_id: govId, ref_no: refNo, meta: meta };
+}
+
+function handleMakerCheckerSubmit_(user, body) {
+  var somityId = String(body.somity_id || '');
+  var perm = requireRole_(user.user_id, somityId, null);
+  if (!perm.ok) return perm;
+  var ctx = openSomityById_(somityId);
+  if (!ctx) return { ok: false, error: 'সমিতি পাওয়া যায়নি' };
+  var myPerms = resolveMemberPerms_(ctx.ss, user.user_id, perm.role);
+  if (!myPerms.can_collect && !myPerms.can_manage_loans) {
+    return { ok: false, error: 'এই অনুরোধ পাঠানোর অনুমতি আপনার নেই' };
+  }
+  var actKind = String(body.action_kind || 'ledger_add');
+  var amt = Math.max(0, Number(body.amount || 0));
+  if (amt <= 0) return { ok: false, error: 'সঠিক টাকার পরিমাণ দিন' };
+  var q = queueMakerCheckerRecord_(ctx.ss, somityId, ctx.name, user, actKind, amt, body.account_type || 'cash', body.payload || {});
+  return { ok: true, pending_approval: true, gov_id: q.gov_id, message: 'বড় লেনদেনটি ২য় অনুমোদনের (Maker-Checker) জন্য পাঠানো হয়েছে ✓' };
+}
+
+function handleMakerCheckerReview_(user, body) {
+  var somityId = String(body.somity_id || '');
+  var govId = String(body.gov_id || '').trim();
+  var decision = String(body.decision || 'approve');
+  var perm = requireRole_(user.user_id, somityId, ['owner', 'admin']);
+  if (!perm.ok) return perm;
+
+  var ctx = openSomityById_(somityId);
+  if (!ctx) return { ok: false, error: 'সমিতি পাওয়া যায়নি' };
+  ensureFinanceGovTabs_(ctx.ss);
+
+  var gSh = ctx.ss.getSheetByName('Governance_Records');
+  var rowObj = findRowByCol_(gSh, 0, govId);
+  if (!rowObj || String(rowObj.values[1]) !== 'maker_checker') {
+    return { ok: false, error: 'অনুমোদন অনুরোধ পাওয়া যায়নি' };
+  }
+  if (String(rowObj.values[5]) !== 'pending') {
+    return { ok: false, error: 'এই অনুরোধটি ইতিমধ্যেই প্রসেস করা হয়েছে' };
+  }
+
+  var meta = safeJson_(rowObj.values[6], {});
+  if (String(meta.maker_id || '') === user.user_id) {
+    return { ok: false, error: 'Maker-Checker নীতি অনুযায়ী নিজের পাঠানো এন্ট্রি নিজে অনুমোদন করা যাবে না — Owner বা অন্য অ্যাডমিন অনুমোদন করবেন।' };
+  }
+
+  var now = Date.now();
+  var adminNote = String(body.admin_note || '').trim().slice(0, 220);
+  meta.checker_id = user.user_id;
+  meta.checker_name = user.name;
+  meta.admin_note = adminNote;
+
+  if (decision === 'reject') {
+    gSh.getRange(rowObj.rowIndex, 6, 1, 2).setValues([['rejected', JSON.stringify(meta)]]);
+    gSh.getRange(rowObj.rowIndex, 10).setValue(now);
+    appendAudit_(ctx.ss, user, 'MAKER_CHECKER_REJECT', govId, { maker: meta.maker_name, amount: meta.amount, note: adminNote });
+    return { ok: true, status: 'rejected', message: 'বড় লেনদেন অনুরোধটি বাতিল করা হয়েছে।' };
+  }
+
+  var p = Object.assign({}, meta.payload || {}, { somity_id: somityId, _mc_approved: true });
+  var execRef = '';
+  if (meta.action_kind === 'loan_advanced_create') {
+    var lr = handleLoanAdvancedCreate_(user, p);
+    if (!lr || !lr.ok) return lr || { ok: false, error: 'ঋণ বিতরণে ব্যর্থ' };
+    execRef = String(lr.loan_id || '');
+  } else if (meta.action_kind === 'asset_save') {
+    var ar = handleAssetSave_(user, p);
+    if (!ar || !ar.ok) return ar || { ok: false, error: 'বিনিয়োগ সেভে ব্যর্থ' };
+    execRef = String(ar.asset_id || '');
+  } else {
+    var lSh = ctx.ss.getSheetByName('Ledger');
+    var acc = ['cash', 'bkash', 'nagad', 'bank'].indexOf(String(p.account_type || 'cash')) !== -1 ? String(p.account_type || 'cash') : 'cash';
+    var txId = 'TX_MC_' + now;
+    var txType = String(p.type || 'office_expense');
+    var txAmt = Math.max(0, Number(p.amount || meta.amount || 0));
+    appendPlainTextRow_(lSh, [
+      txId, 'MC_' + govId, String(p.member_id || ''), txType, txAmt, acc,
+      normalizePeriod_(p.period || Utilities.formatDate(new Date(now), 'Asia/Dhaka', 'yyyy-MM')),
+      'no', ('[২য় অনুমোদিত] ' + String(p.note || '')).slice(0, 200),
+      String(meta.maker_name || user.name), 'no', user.user_id, now, now
+    ], [6]);
+    var mcBankId = String(p.bank_id || '').trim();
+    if (acc === 'bank' && mcBankId) {
+      try {
+        var btxMcSh = ctx.ss.getSheetByName('Bank_Txns');
+        var isOutMcBk = ['withdraw', 'office_expense', 'loan_disburse', 'loan_taken_repay', 'invest_loss', 'asset_invest', 'welfare_out', 'dividend_cash'].indexOf(txType) !== -1;
+        if (btxMcSh) {
+          btxMcSh.appendRow([
+            'BTX_MC_' + now, mcBankId, '', isOutMcBk ? 'direct_withdraw' : 'direct_deposit',
+            txAmt, Utilities.formatDate(new Date(now), 'Asia/Dhaka', 'yyyy-MM-dd'),
+            ('[২য় অনুমোদিত] ' + String(p.note || txType)).slice(0, 160), txId, user.name, now
+          ]);
+        }
+      } catch (eMcBk) {}
+    }
+    recalcAccountsSummary_(ctx.ss);
+    markHumanSheetsDirty_(somityId);
+    execRef = txId;
+  }
+
+  meta.executed_ref = execRef;
+  gSh.getRange(rowObj.rowIndex, 6, 1, 2).setValues([['approved', JSON.stringify(meta)]]);
+  gSh.getRange(rowObj.rowIndex, 10).setValue(now);
+  appendAudit_(ctx.ss, user, 'MAKER_CHECKER_APPROVE', govId, { maker: meta.maker_name, amount: meta.amount, ref: execRef });
+  return { ok: true, status: 'approved', executed_ref: execRef, message: '২য় অনুমোদন সম্পন্ন ও লেনদেন চূড়ান্তভাবে যুক্ত হয়েছে ✓' };
+}
+
+function handleDocVaultSave_(user, body) {
+  var somityId = String(body.somity_id || '');
+  var perm = requireRole_(user.user_id, somityId, ['owner', 'admin']);
+  if (!perm.ok) return perm;
+
+  var title = String(body.title || '').trim().slice(0, 140);
+  if (title.length < 2) return { ok: false, error: 'দলিল বা ডকুমেন্টের শিরোনাম দিন' };
+
+  var ctx = openSomityById_(somityId);
+  if (!ctx) return { ok: false, error: 'সমিতি পাওয়া যায়নি' };
+  ensureFinanceGovTabs_(ctx.ss);
+
+  var category = String(body.category || 'জমির দলিল').slice(0, 60);
+  var refNo = String(body.ref_no || ('DOC-' + String(Date.now()).slice(-4))).slice(0, 60);
+  var docDate = String(body.doc_date || Utilities.formatDate(new Date(), 'Asia/Dhaka', 'yyyy-MM-dd')).slice(0, 20);
+  var visibility = String(body.visibility || 'members') === 'committee' ? 'committee' : 'members';
+  var docUrl = String(body.doc_url || '').trim().slice(0, 500);
+  if (docUrl && docUrl.indexOf('https://') !== 0 && docUrl.indexOf('http://') !== 0) {
+    return { ok: false, error: 'ড্রাইভ বা PDF লিংকটি অবশ্যই https:// দিয়ে শুরু হতে হবে' };
+  }
+  var imageUrl = String(body.image_url || '').slice(0, 44000);
+  var note = String(body.note || '').trim().slice(0, 300);
+
+  var now = Date.now();
+  var govId = 'DOC_' + now;
+  var meta = {
+    category: category,
+    doc_url: docUrl,
+    image_url: imageUrl,
+    note: note,
+    visibility: visibility
+  };
+  ctx.ss.getSheetByName('Governance_Records').appendRow([
+    govId, 'doc_vault', refNo, title, docDate, 'active', JSON.stringify(meta), user.name, now, now
+  ]);
+  appendAudit_(ctx.ss, user, 'DOC_VAULT_SAVE', govId, { title: title, category: category, visibility: visibility });
+  return { ok: true, gov_id: govId, message: 'ডকুমেন্ট / দলিল নিরাপদে ভল্টে সংরক্ষিত হয়েছে ✓' };
+}
+
+function handleDocVaultDelete_(user, body) {
+  var somityId = String(body.somity_id || '');
+  var govId = String(body.gov_id || '').trim();
+  var perm = requireRole_(user.user_id, somityId, ['owner', 'admin']);
+  if (!perm.ok) return perm;
+
+  var ctx = openSomityById_(somityId);
+  if (!ctx) return { ok: false, error: 'সমিতি পাওয়া যায়নি' };
+  ensureFinanceGovTabs_(ctx.ss);
+
+  var gSh = ctx.ss.getSheetByName('Governance_Records');
+  var rowObj = findRowByCol_(gSh, 0, govId);
+  if (!rowObj || String(rowObj.values[1]) !== 'doc_vault') return { ok: false, error: 'ডকুমেন্ট পাওয়া যায়নি' };
+
+  gSh.getRange(rowObj.rowIndex, 6).setValue('deleted');
+  gSh.getRange(rowObj.rowIndex, 10).setValue(Date.now());
+  appendAudit_(ctx.ss, user, 'DOC_VAULT_DELETE', govId, { title: String(rowObj.values[3] || '') });
+  return { ok: true, message: 'ডকুমেন্ট ভল্ট থেকে মুছে ফেলা হয়েছে ✓' };
 }

@@ -9,9 +9,9 @@ function computeWalletsFromLedgerRows_(rows, openingCash) {
     var t = String(rows[i][3]);
     var amt = Number(rows[i][4] || 0);
     var acc = w.hasOwnProperty(String(rows[i][5])) ? String(rows[i][5]) : 'cash';
-    if (['installment', 'deposit', 'onetime_capital', 'fine', 'office_income', 'loan_repay', 'loan_taken', 'transfer_in', 'asset_return', 'invest_profit'].indexOf(t) !== -1) {
+    if (['installment', 'deposit', 'onetime_capital', 'fine', 'office_income', 'loan_repay', 'loan_taken', 'transfer_in', 'asset_return', 'invest_profit', 'welfare_in'].indexOf(t) !== -1) {
       w[acc] += amt;
-    } else if (['withdraw', 'office_expense', 'loan_disburse', 'loan_taken_repay', 'transfer_out', 'asset_invest', 'invest_loss'].indexOf(t) !== -1) {
+    } else if (['withdraw', 'office_expense', 'loan_disburse', 'loan_taken_repay', 'transfer_out', 'asset_invest', 'invest_loss', 'welfare_out', 'dividend_cash'].indexOf(t) !== -1) {
       w[acc] -= amt;
     }
   }

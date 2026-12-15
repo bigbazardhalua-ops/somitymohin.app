@@ -133,7 +133,20 @@
         '<div class="neo-inset" style="font-size:12.5px;">' +
           '<strong>৩. নম্বর হারিয়ে গেলে বা লগইন সমস্যায়:</strong>' +
           '<div class="muted" style="margin-top:3px;">আপনার সমিতির সভাপতি/ক্যাশিয়ারের সাথে যোগাযোগ করুন। লগইন করার পর অ্যাকাউন্ট মেনু থেকে "নিরাপদ মোবাইল নম্বর পরিবর্তন" আবেদনও করতে পারবেন।</div>' +
-        '</div>'
+        '</div>' +
+        (function() {
+          var tUrl = (FS.Auth && FS.Auth.getAppConfig && FS.Auth.getAppConfig().tutorial_video_url) || '';
+          return tUrl ? '<button id="btn-lh-video" class="btn btn-blue" style="width:100%;margin-top:12px;">ভিডিও টিউটোরিয়াল দেখুন (২-৩ মি.) ↗</button>' : '';
+        })(),
+        function() {
+          if (document.getElementById('btn-lh-video')) {
+            document.getElementById('btn-lh-video').onclick = function() {
+              var u = FS.Auth.getAppConfig().tutorial_video_url;
+              if (global.FriendsBridge && typeof global.FriendsBridge.openExternalUrl === 'function') global.FriendsBridge.openExternalUrl(u);
+              else window.open(u, '_blank');
+            };
+          }
+        }
       );
     },
 
@@ -341,6 +354,7 @@
           ? '<button id="btn-err-report" class="btn btn-sm" style="width:100%;margin-top:10px;">টেকনিক্যাল এরর রিপোর্ট পাঠান</button>'
           : '') +
         '<button id="btn-acc-guide" class="btn btn-sm btn-gold" style="width:100%;margin-top:10px;">অ্যাপ ব্যবহারের দ্রুত গাইড (৩ ধাপ)</button>' +
+        ((FS.Auth.getAppConfig().tutorial_video_url) ? '<button id="btn-acc-video" class="btn btn-sm btn-blue" style="width:100%;margin-top:8px;">ভিডিও টিউটোরিয়াল দেখুন (২-৩ মি.) ↗</button>' : '') +
         extraSomityHtml +
         '<button id="btn-acc-out" class="btn btn-danger" style="width:100%;margin-top:12px;">নিরাপদ লগআউট</button>',
         function() {
@@ -438,6 +452,13 @@
             document.getElementById('btn-acc-guide').onclick = function() {
               FS.UI.closeModal();
               FS.Launcher.openOnboardingGuideModal();
+            };
+          }
+          if (document.getElementById('btn-acc-video')) {
+            document.getElementById('btn-acc-video').onclick = function() {
+              var u = FS.Auth.getAppConfig().tutorial_video_url;
+              if (global.FriendsBridge && typeof global.FriendsBridge.openExternalUrl === 'function') global.FriendsBridge.openExternalUrl(u);
+              else window.open(u, '_blank');
             };
           }
           if (document.getElementById('btn-acc-create-som')) {

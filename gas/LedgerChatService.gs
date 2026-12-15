@@ -50,7 +50,16 @@ function handleSyncPull_(user, body) {
   var bankAccounts = isCommittee ? sheetToObjects_(ss.getSheetByName('Bank_Accounts'), 0) : [];
   var bankTxns = isCommittee ? sheetToObjects_(ss.getSheetByName('Bank_Txns'), 0) : [];
   var assets = sheetToObjects_(ss.getSheetByName('Investments_And_Land'), 0);
-  var governance = isCommittee ? sheetToObjects_(ss.getSheetByName('Governance_Records'), 0) : [];
+  var rawGov = sheetToObjects_(ss.getSheetByName('Governance_Records'), 0);
+  var governance = isCommittee ? rawGov : rawGov.filter(function(g) {
+    var k = String(g.kind || '');
+    if (k === 'meeting') return String(g.status || '') !== 'খসড়া';
+    if (k === 'doc_vault' && String(g.status) !== 'deleted') {
+      var gm = safeJson_(g.meta_json, {});
+      return gm.visibility !== 'committee';
+    }
+    return false;
+  });
   var loanReqs = sheetToObjects_(ss.getSheetByName('Loan_Requests'), 0);
   chat = chat.filter(function(m) {
     var chName = String(m.channel || 'general');
@@ -145,7 +154,8 @@ function handleSyncPull_(user, body) {
       asset_invest: true, asset_return: true,
       invest_profit: true, invest_loss: true,
       loan_taken: true, loan_taken_repay: true,
-      transfer_in: true, transfer_out: true
+      transfer_in: true, transfer_out: true,
+      welfare_out: true
     };
     ledger = ledger.map(function(tx) {
       var t = String(tx.type || 'installment');
@@ -197,6 +207,7 @@ function handleSyncPull_(user, body) {
     role: perm.role,
     my_perms: myPerms,
     app_config: publicConfig,
+    somity_meta: perm.somity_meta || {},
     settings: settings,
     policies: policies,
     policy_acks: acks,
@@ -287,6 +298,13 @@ function handleSyncPushQueue_(user, body) {
       var lSh = ss.getSheetByName('Ledger');
       if (uuid && findRowByCol_(lSh, 1, uuid)) { applied.push(uuid); continue; }
       var acc = ['cash', 'bkash', 'nagad', 'bank'].indexOf(p.account_type) !== -1 ? p.account_type : 'cash';
+      var chkType = String(p.type || 'installment');
+      var mcLimit = Math.max(0, Number((loadSomitySettings_(ss) || {}).maker_checker_limit || 0));
+      if (!p._mc_approved && perm.role !== 'owner' && mcLimit > 0 && amt >= mcLimit && ['office_expense', 'withdraw', 'welfare_out'].indexOf(chkType) !== -1) {
+        queueMakerCheckerRecord_(ss, somityId, ctx.name, user, 'ledger_add', amt, acc, p);
+        applied.push(uuid);
+        continue;
+      }
       var txId = 'TX_' + now + '_' + i;
       appendPlainTextRow_(lSh, [
         txId, uuid, String(p.member_id || ''), String(p.type || 'installment'),
@@ -294,7 +312,23 @@ function handleSyncPushQueue_(user, body) {
         String(p.note || '').slice(0, 200), String(p.collected_by || user.name),
         'no', user.user_id, now, now
       ], [6]);
-      try { appendTxToMemberSheet_(ss, String(p.member_id || ''), { tx_id: txId, type: String(p.type || 'installment'), amount: amt, account_type: acc, period: normalizePeriod_(p.period || ''), note: String(p.note || ''), created_at: now }); } catch (e) {}
+      var txTypeStr = String(p.type || 'installment');
+      var targetBankId = String(p.bank_id || '').trim();
+      if (acc === 'bank' && targetBankId) {
+        try {
+          ensureFinanceGovTabs_(ss);
+          var isOutBank = ['withdraw', 'office_expense', 'loan_disburse', 'loan_taken_repay', 'invest_loss', 'asset_invest'].indexOf(txTypeStr) !== -1;
+          var btxSh = ss.getSheetByName('Bank_Txns');
+          if (btxSh) {
+            btxSh.appendRow([
+              'BTX_' + now + '_' + i, targetBankId, '', isOutBank ? 'direct_withdraw' : 'direct_deposit',
+              amt, Utilities.formatDate(new Date(now), 'Asia/Dhaka', 'yyyy-MM-dd'),
+              (String(p.note || '') || txTypeStr).slice(0, 160), txId, user.name, now
+            ]);
+          }
+        } catch (eBk) {}
+      }
+      try { appendTxToMemberSheet_(ss, String(p.member_id || ''), { tx_id: txId, type: txTypeStr, amount: amt, account_type: acc, period: normalizePeriod_(p.period || ''), note: String(p.note || ''), created_at: now }); } catch (e) {}
       ledgerTouched = true;
       applied.push(uuid);
 
@@ -305,6 +339,20 @@ function handleSyncPushQueue_(user, body) {
       if (found && String(found.values[10]) !== 'yes' && !isPeriodLocked_(ss, found.values[6])) {
         lSh2.getRange(found.rowIndex, 11).setValue('yes');
         lSh2.getRange(found.rowIndex, 14).setValue(now);
+        try {
+          var btxShV = ss.getSheetByName('Bank_Txns');
+          if (btxShV) {
+            var btxMatch = findRowByCol_(btxShV, 7, p.tx_id);
+            if (btxMatch) {
+              var revType = String(btxMatch.values[3]) === 'direct_deposit' ? 'direct_withdraw' : 'direct_deposit';
+              btxShV.appendRow([
+                'BTX_REV_' + now + '_' + i, String(btxMatch.values[1]), '', revType,
+                Number(btxMatch.values[4] || 0), Utilities.formatDate(new Date(now), 'Asia/Dhaka', 'yyyy-MM-dd'),
+                'বাতিল (Void): ' + String(p.tx_id), 'REV_' + p.tx_id, user.name, now
+              ]);
+            }
+          }
+        } catch (eBv) {}
         appendAudit_(ss, user, 'LEDGER_VOID', p.tx_id, { reason: p.reason || '', amount: found.values[4] });
         markHumanSheetsDirty_(somityId);
         ledgerTouched = true;
@@ -339,22 +387,37 @@ function handleSyncPushQueue_(user, body) {
     } else if (kind === 'dividend_distribute') {
       if (['owner', 'admin'].indexOf(perm.role) === -1) continue;
       var perShare = Number(p.per_share_amount || 0);
+      var defMode = String(p.mode || 'ledger'); // 'reinvest' | 'cash' | 'ledger'
+      var memModes = (p.member_modes && typeof p.member_modes === 'object') ? p.member_modes : {};
+      var divAcc = ['cash', 'bkash', 'nagad', 'bank'].indexOf(String(p.account_type || 'cash')) !== -1 ? String(p.account_type || 'cash') : 'cash';
       if (perShare > 0) {
         var mRows = ss.getSheetByName('Members').getDataRange().getValues();
         var lSh3 = ss.getSheetByName('Ledger');
         var batchRows = [];
+        var cashPaidCount = 0, reinvestCount = 0;
         for (var mIdx = 1; mIdx < mRows.length; mIdx++) {
           if (String(mRows[mIdx][7]) !== 'active') continue;
-          var shCnt = Math.max(1, Number(mRows[mIdx][5] || 1));
+          var mIdStr = String(mRows[mIdx][0]);
+          var rawSh = mRows[mIdx][5];
+          if (rawSh !== '' && rawSh !== null && rawSh !== undefined && Number(rawSh) === 0) continue;
+          var shCnt = Math.max(0.0001, Number(rawSh || 1));
+          var mMode = String(memModes[mIdStr] || defMode);
+          var txTypeDiv = mMode === 'reinvest' ? 'dividend_reinvest' : (mMode === 'cash' ? 'dividend_cash' : 'dividend');
+          var noteDiv = mMode === 'reinvest'
+            ? ('লভ্যাংশ → মূলধনে যোগ (' + shCnt + ' শেয়ার)')
+            : (mMode === 'cash' ? ('লভ্যাংশ নগদ উত্তোলন (' + shCnt + ' শেয়ার)') : ('বার্ষিক শেয়ার লভ্যাংশ (' + shCnt + ' শেয়ার)'));
+          if (mMode === 'cash') cashPaidCount++;
+          if (mMode === 'reinvest') reinvestCount++;
           batchRows.push([
-            'DIV_' + now + '_' + mIdx, uuid + '_' + mIdx, String(mRows[mIdx][0]), 'dividend',
-            perShare * shCnt, 'cash', String(p.period || ''), 'no',
-            'বার্ষিক শেয়ার লভ্যাংশ (' + shCnt + ' শেয়ার)', user.name, 'no', user.user_id, now, now
+            'DIV_' + now + '_' + mIdx, uuid + '_' + mIdx, mIdStr, txTypeDiv,
+            Math.round(perShare * shCnt), divAcc, normalizePeriod_(p.period || ''), 'no',
+            noteDiv, user.name, 'no', user.user_id, now, now
           ]);
         }
         if (batchRows.length) {
           lSh3.getRange(lSh3.getLastRow() + 1, 1, batchRows.length, batchRows[0].length).setValues(batchRows);
-          appendAudit_(ss, user, 'DIVIDEND_DISTRIBUTE', String(p.period || ''), { per_share: perShare, members: batchRows.length });
+          if (cashPaidCount > 0) ledgerTouched = true;
+          appendAudit_(ss, user, 'DIVIDEND_DISTRIBUTE', String(p.period || ''), { per_share: perShare, members: batchRows.length, reinvest: reinvestCount, cash: cashPaidCount });
         }
       }
       applied.push(uuid);
@@ -517,9 +580,9 @@ function recalcAccountsSummary_(ss) {
     var amt = Number(rows[i][4] || 0);
     var acc = wallets.hasOwnProperty(String(rows[i][5])) ? String(rows[i][5]) : 'cash';
 
-    if (['installment', 'deposit', 'onetime_capital', 'fine', 'office_income', 'loan_repay', 'loan_taken', 'transfer_in', 'asset_return', 'invest_profit'].indexOf(t) !== -1) {
+    if (['installment', 'deposit', 'onetime_capital', 'fine', 'office_income', 'loan_repay', 'loan_taken', 'transfer_in', 'asset_return', 'invest_profit', 'welfare_in'].indexOf(t) !== -1) {
       wallets[acc] += amt;
-    } else if (['withdraw', 'office_expense', 'loan_disburse', 'loan_taken_repay', 'transfer_out', 'asset_invest', 'invest_loss'].indexOf(t) !== -1) {
+    } else if (['withdraw', 'office_expense', 'loan_disburse', 'loan_taken_repay', 'transfer_out', 'asset_invest', 'invest_loss', 'welfare_out', 'dividend_cash'].indexOf(t) !== -1) {
       wallets[acc] -= amt;
     }
   }

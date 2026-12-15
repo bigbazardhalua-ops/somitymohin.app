@@ -3,6 +3,77 @@
   var FS = global.FS = global.FS || {};
 
   FS.Reports = {
+    computeReceiptCode: function(tx) {
+      if (!tx) return '';
+      var seed = String(tx.tx_id || '') + '|' + String(tx.amount || 0) + '|' + String(tx.created_at || 0);
+      return computeReceiptHash(seed);
+    },
+
+    openAgmReportBookModal: function(state) {
+      var st = (state && state.settings) || {};
+      var c = FS.LedgerCalc ? FS.LedgerCalc.compute(state) : {};
+      var ext = FS._HomeHubs ? FS._HomeHubs.computeExtended(state, c) : { totalShares: 0, profitPerShare: 0, profitPerLakh: 0, aSum: {}, banks: [], bMap: {} };
+      var curYr = String(new Date().getFullYear());
+      var canSeeAllMems = ['owner', 'admin', 'cashier', 'auditor'].indexOf(state.role) !== -1 || FS.hasPerm(state, 'can_view_audit');
+      var committee = Array.isArray(st.committee) ? st.committee : [];
+      var activeMems = c.activeMembers || [];
+
+      var assetsRows = (state.assets || []).filter(function(a) { return a.status === 'active'; }).map(function(a) {
+        var paid = Math.round(Number(a.paid_amount !== undefined && a.paid_amount !== '' ? a.paid_amount : (a.principal || 0)));
+        return '<tr><td>' + FS.esc(a.title) + '</td><td>' + FS.esc(a.sector || a.kind) + '</td><td><strong>' + FS.taka(paid) + '</strong></td><td>' + FS.taka(a.actual_profit || 0) + '</td></tr>';
+      }).join('') || '<tr><td colspan="4" class="muted-center">কোনো সক্রিয় বিনিয়োগ বা সম্পদ নেই</td></tr>';
+
+      var memRows = canSeeAllMems
+        ? activeMems.map(function(m, idx) {
+            var pr = Math.round((c.memberPrincipal && c.memberPrincipal[m.member_id]) || 0);
+            var dv = Math.round((c.memberDividend && c.memberDividend[m.member_id]) || 0);
+            var ms = FS.SmartPay ? FS.SmartPay.computeMemberStatus(state, m) : { effectiveShares: m.shares || 1 };
+            return '<tr><td>' + FS.toBn(idx + 1) + '</td><td><strong>' + FS.esc(m.name) + '</strong> (#' + FS.padMemberNo(m.member_no) + ')</td><td>' + FS.toBn(ms.effectiveShares) + '</td><td>' + FS.taka(pr) + '</td><td>' + FS.taka(dv) + '</td><td><strong>' + FS.taka(pr + dv) + '</strong></td></tr>';
+          }).join('')
+        : '<tr><td colspan="6" class="muted-center">সদস্য তালিকা শুধুমাত্র অ্যাডমিন/কমিটির জন্য দৃশ্যমান (প্রাইভেসি সুরক্ষিত)</td></tr>';
+
+      var sigHtml =
+        '<div class="grid-2" style="margin-top:18px;gap:14px;text-align:center;">' +
+          '<div class="neo-inset" style="padding:12px;">' +
+            (st.seal_data_url ? '<img src="' + FS.esc(st.seal_data_url) + '" width="56" height="56" style="border-radius:10px;object-fit:contain;margin-bottom:4px;" alt="" /><br/>' : '<div style="height:36px;"></div>') +
+            '<div style="border-top:1px solid #64748B;padding-top:4px;font-weight:700;font-size:12px;">সভাপতি / প্রতিষ্ঠাতা</div>' +
+            '<div class="muted" style="font-size:11px;">' + FS.esc((committee[0] && committee[0].name) || 'স্বাক্ষর ও সিল') + '</div>' +
+          '</div>' +
+          '<div class="neo-inset" style="padding:12px;">' +
+            (st.signature_data_url ? '<img src="' + FS.esc(st.signature_data_url) + '" width="88" height="44" style="object-fit:contain;margin-bottom:4px;" alt="" /><br/>' : '<div style="height:36px;"></div>') +
+            '<div style="border-top:1px solid #64748B;padding-top:4px;font-weight:700;font-size:12px;">কোষাধ্যক্ষ / সম্পাদক</div>' +
+            '<div class="muted" style="font-size:11px;">' + FS.esc((committee[1] && committee[1].name) || 'স্বাক্ষর ও তারিখ') + '</div>' +
+          '</div>' +
+        '</div>';
+
+      FS.UI.openModal('বার্ষিক সাধারণ সভা (AGM) রিপোর্ট বই — ' + FS.toBn(curYr),
+        '<div style="text-align:center;margin-bottom:12px;">' +
+          '<img src="' + FS.esc(st.icon_data_url || './icon-192.png') + '" width="54" height="54" style="border-radius:14px;object-fit:cover;" alt="" />' +
+          '<h3 style="margin:6px 0 2px;">' + FS.esc(st.name || 'ফ্রেন্ডস সমবায় সমিতি') + '</h3>' +
+          '<div class="muted">বার্ষিক সাধারণ সভা (AGM) পূর্ণাঙ্গ আর্থিক প্রতিবেদন • তারিখ: ' + FS.formatDateBn(Date.now()) + '</div>' +
+          '<span class="badge ' + (c.doubleEntryOk ? 'badge-green' : 'badge-coral') + '" style="margin-top:5px;">' + (c.doubleEntryOk ? 'ডাবল-এন্ট্রি ব্যালেন্স ১০০% মিল ✓' : 'ব্যালেন্স অমিল') + '</span>' +
+        '</div>' +
+        '<div class="neo-inset" style="margin-bottom:10px;font-size:12.5px;">' +
+          '<strong style="display:block;margin-bottom:6px;">১. আর্থিক সারসংক্ষেপ</strong>' +
+          '<div class="home-hub-line"><span>সর্বমোট সম্পদ (তহবিল)</span><strong>' + FS.taka(c.totalFund) + '</strong></div>' +
+          '<div class="home-hub-line"><span>হাতে নগদ + ৪ ওয়ালেট</span><strong>' + FS.taka(c.liquidTotal) + '</strong></div>' +
+          '<div class="home-hub-line"><span>মোট বিনিয়োগ (প্রকল্প + FDR + জমি)</span><strong>' + FS.taka(ext.totalInvestDisplay || c.assetNetInvested) + '</strong></div>' +
+          '<div class="home-hub-line"><span>সমিতির ঋণ পাওনা / দেনা</span><strong>' + FS.taka(c.totalLoansReceivable) + ' / ' + FS.taka(c.totalLoansPayable) + '</strong></div>' +
+          '<div class="home-hub-line"><span>বণ্টনযোগ্য নিট লাভ (প্রতি শেয়ার: ' + FS.taka(ext.profitPerShare || 0) + ')</span><strong style="color:var(--accent-green);">' + FS.taka(c.netProfit) + '</strong></div>' +
+          ((c.welfareBalance || 0) > 0 ? '<div class="home-hub-line"><span>কল্যাণ ও জরুরি তহবিল স্থিতি</span><strong>' + FS.taka(c.welfareBalance) + '</strong></div>' : '') +
+        '</div>' +
+        '<div style="font-weight:700;margin:8px 0 4px;font-size:13px;">২. সক্রিয় বিনিয়োগ ও সম্পদের বিবরণী</div>' +
+        '<div class="tbl-wrap" style="margin-bottom:10px;"><table class="neo-table"><thead><tr><th>শিরোনাম</th><th>খাত</th><th>মূলধন</th><th>লাভ/ক্ষতি</th></tr></thead><tbody>' + assetsRows + '</tbody></table></div>' +
+        '<div style="font-weight:700;margin:8px 0 4px;font-size:13px;">৩. সদস্যভিত্তিক মূলধন ও লভ্যাংশ (' + FS.toBn(activeMems.length) + ' জন • ' + FS.toBn(ext.totalShares || 0) + ' শেয়ার)</div>' +
+        '<div class="tbl-wrap"><table class="neo-table"><thead><tr><th>#</th><th>সদস্য</th><th>শেয়ার</th><th>মূল জমা</th><th>লভ্যাংশ</th><th>মোট</th></tr></thead><tbody>' + memRows + '</tbody></table></div>' +
+        sigHtml +
+        '<button id="btn-agm-do-print" class="btn btn-coral no-print" style="width:100%;margin-top:14px;">বার্ষিক AGM রিপোর্ট বই প্রিন্ট / PDF সেভ করুন ✓</button>',
+        function() {
+          document.getElementById('btn-agm-do-print').onclick = function() { FS.Reports.printStatementPdf(state); };
+        }
+      );
+    },
+
     openReceiptModal: function(state, tx) {
       var m = (state.members || []).find(function(x) { return x.member_id === tx.member_id; }) || { name: 'সমিতি অফিস', member_no: '-', phone: '' };
       var st = state.settings || {};
@@ -274,11 +345,31 @@
           });
           waLines.push('বণ্টনযোগ্য নিট লাভ: ' + FS.taka(c.netProfit));
         } else if (kind === 'capital') {
-          rows = [['ধরন', 'শিরোনাম', 'খাত', 'মূলধন/পরিশোধ', 'প্রকৃত লাভ/ক্ষতি', 'স্ট্যাটাস']];
+          var bMapC = FS.BankInvest ? FS.BankInvest.computeBankBalances(state) : {};
+          rows = [['খাত / ধরন', 'বিবরণ', 'অবস্থা', 'মূলধন / পরিশোধ (৳)', 'বাকি / বাজারমূল্য (৳)', 'লাভ / ক্ষতি (৳)']];
+          rows.push(['হাতে নগদ', 'সমিতির হাতে নগদ ওয়ালেট', 'সক্রিয়', Math.round(c.wallets.cash), 0, 0]);
+          if (c.wallets.bkash + c.wallets.nagad > 0) {
+            rows.push(['মোবাইল ব্যাংকিং', 'বিকাশ + নগদ অ্যাপ', 'সক্রিয়', Math.round(c.wallets.bkash + c.wallets.nagad), 0, 0]);
+          }
+          var bListC = (state.bank_accounts || []).filter(function(b) { return b.status !== 'closed'; });
+          if (bListC.length) {
+            bListC.forEach(function(b) {
+              rows.push(['ব্যাংক ব্যালেন্স', b.bank_name + (b.acct_last4 ? (' (..' + b.acct_last4 + ')') : ''), 'সক্রিয়', Math.round(bMapC[b.bank_id] || 0), 0, 0]);
+            });
+          } else {
+            rows.push(['ব্যাংক ওয়ালেট', 'সমিতির ব্যাংক ব্যালেন্স', 'সক্রিয়', Math.round(c.wallets.bank), 0, 0]);
+          }
           (state.assets || []).forEach(function(a) {
-            rows.push([a.kind, a.title, a.sector, a.paid_amount || a.principal, a.actual_profit || 0, a.status]);
+            var paidA = Math.round(Number(a.paid_amount !== undefined && a.paid_amount !== '' ? a.paid_amount : (a.principal || 0)));
+            var remOrMkt = a.kind === 'land' ? Math.max(0, Math.round(Number(a.principal || 0) - paidA)) : Math.round(Number(a.market_value || 0));
+            var kLbl = a.kind === 'bank_fdr' ? 'সক্রিয় FDR' : (a.kind === 'land' ? 'জমি' : 'সাধারণ বিনিয়োগ');
+            rows.push([kLbl, a.title + (a.sector ? (' (' + a.sector + ')') : ''), a.status === 'active' ? 'সক্রিয়' : a.status, paidA, remOrMkt, Math.round(Number(a.actual_profit || 0))]);
           });
-          waLines.push('মোট বিনিয়োগকৃত মূলধন: ' + FS.taka(c.assetNetInvested));
+          rows.push(['ঋণ পাওনা', 'সদস্য/বহিরাগত চলমান ঋণ (' + FS.toBn(c.activeLoansCount) + 'টি)', 'চলমান', c.totalLoansReceivable, 0, 0]);
+          rows.push(['সর্বমোট সম্পদ', 'নগদ + ব্যাংক + বিনিয়োগ + ঋণ পাওনা', 'হালনাগাদ', c.totalFund, 0, c.netProfit]);
+          waLines.push('হাতে নগদ: ' + FS.taka(c.wallets.cash) + ' • ব্যাংক: ' + FS.taka(c.wallets.bank));
+          waLines.push('মোট বিনিয়োগ: ' + FS.taka(c.assetNetInvested) + ' • ঋণ পাওনা: ' + FS.taka(c.totalLoansReceivable));
+          waLines.push('সর্বমোট সম্পদ: ' + FS.taka(c.totalFund) + ' • নিট লাভ: ' + FS.taka(c.netProfit));
         } else if (kind === 'deposits') {
           rows = [['রসিদ', 'তারিখ', 'সদস্য', 'ধরন', 'টাকা', 'মাধ্যম', 'পিরিয়ড']];
           (state.ledger || []).forEach(function(t) {
@@ -306,7 +397,7 @@
           rows = [['তারিখ', 'ধরন', 'টাকা', 'মাধ্যম', 'নোট']];
           (state.ledger || []).forEach(function(t) {
             if (String(t.is_voided) === 'yes') return;
-            if (['office_income', 'office_expense', 'fine', 'invest_profit', 'invest_loss'].indexOf(t.type) !== -1) {
+            if (['office_income', 'office_expense', 'fine', 'invest_profit', 'invest_loss', 'welfare_in', 'welfare_out', 'dividend_cash'].indexOf(t.type) !== -1) {
               rows.push([FS.formatDateBn(t.created_at), FS.TX_TYPE_LABELS[t.type] || t.type, t.amount, t.account_type, t.note || '']);
             }
           });
@@ -335,9 +426,14 @@
           '<button id="btn-rc-wa" class="btn btn-sm btn-blue">WhatsApp সারাংশ</button>' +
         '</div>' +
         '<div class="grid-2" style="margin-top:8px;">' +
+          '<button id="btn-rc-pdf" class="btn btn-sm btn-coral">রিপোর্ট প্রিন্ট / PDF</button>' +
           '<button id="btn-rc-xls" class="btn btn-sm btn-gold">৪-শিট Excel (.xls)</button>' +
-          '<button id="btn-rc-aud" class="btn btn-sm">অডিট লগ CSV</button>' +
         '</div>' +
+        '<div class="grid-2" style="margin-top:6px;">' +
+          '<button id="btn-rc-agm-book" class="btn btn-sm btn-blue">AGM রিপোর্ট বই (PDF)</button>' +
+          '<button id="btn-rc-verify" class="btn btn-sm">রসিদ যাচাই</button>' +
+        '</div>' +
+        '<button id="btn-rc-aud" class="btn btn-sm" style="width:100%;margin-top:6px;">অডিট লগ CSV ডাউনলোড</button>' +
         '<hr style="border:none;border-top:1px solid rgba(148,163,184,0.25);margin:14px 0;" />' +
         '<div style="font-weight:700;margin-bottom:4px;">সদস্যভিত্তিক ১২-মাসের বার্ষিক স্টেটমেন্ট</div>' +
         '<div class="grid-2">' +
@@ -347,9 +443,10 @@
           '<div><label class="field-lbl">বছর</label><input id="ms-yr" type="number" class="neo-input" value="' + curYr + '" /></div>' +
         '</div>' +
         '<div class="grid-2" style="margin-top:10px;">' +
-          '<button id="btn-ms-csv" class="btn btn-sm btn-coral">১২-মাস CSV ডাউনলোড</button>' +
+          '<button id="btn-ms-pdf" class="btn btn-sm btn-blue">১২-মাস PDF / প্রিন্ট</button>' +
           '<button id="btn-ms-wa" class="btn btn-sm btn-green">১২-মাস WhatsApp</button>' +
-        '</div>',
+        '</div>' +
+        '<button id="btn-ms-csv" class="btn btn-sm btn-coral" style="width:100%;margin-top:6px;">১২-মাস Excel (CSV) ডাউনলোড</button>',
         function() {
           function drawPrev() {
             var d = buildReportData(document.getElementById('rc-kind').value);
@@ -374,7 +471,24 @@
             var d = buildReportData(document.getElementById('rc-kind').value);
             FS.UI.sendFreeWhatsApp('', d.waText);
           };
+          document.getElementById('btn-rc-pdf').onclick = function() {
+            var d = buildReportData(document.getElementById('rc-kind').value);
+            var hdr = d.rows[0] || [];
+            var body = d.rows.slice(1);
+            FS.UI.openModal(d.title + ' — প্রিন্ট প্রিভিউ',
+              '<div class="neo-inset" style="margin-bottom:8px;"><strong>' + FS.esc(state.settings.name || 'সমিতি') + '</strong> • তারিখ: ' + FS.formatDateBn(Date.now()) + '</div>' +
+              '<div class="tbl-wrap"><table class="neo-table"><thead><tr>' + hdr.map(function(h) { return '<th>' + FS.esc(h) + '</th>'; }).join('') + '</tr></thead><tbody>' +
+                body.map(function(r) { return '<tr>' + r.map(function(c) { return '<td>' + FS.esc(c) + '</td>'; }).join('') + '</tr>'; }).join('') +
+              '</tbody></table></div>' +
+              '<button id="btn-rc-do-print" class="btn btn-coral no-print" style="width:100%;margin-top:12px;">প্রিন্ট / PDF সেভ করুন</button>',
+              function() {
+                document.getElementById('btn-rc-do-print').onclick = function() { FS.Reports.printStatementPdf(state); };
+              }
+            );
+          };
           document.getElementById('btn-rc-xls').onclick = function() { FS.Reports.exportExcel(state); };
+          document.getElementById('btn-rc-agm-book').onclick = function() { FS.Reports.openAgmReportBookModal(state); };
+          document.getElementById('btn-rc-verify').onclick = function() { if (FS._DayTools) FS._DayTools.openReceiptVerifierModal(state); };
           document.getElementById('btn-rc-aud').onclick = function() { FS.Reports.exportAuditCsv(state); };
 
           function buildAnnualMemberRows() {
@@ -400,6 +514,31 @@
             return { mem: mem, yr: yr, rows: rows, sum: sum };
           }
 
+          document.getElementById('btn-ms-pdf').onclick = function() {
+            var d = buildAnnualMemberRows();
+            if (!d.mem) return;
+            var cNow = FS.LedgerCalc.compute(state);
+            var prin = Math.round(cNow.memberPrincipal[d.mem.member_id] || 0);
+            var divE = Math.round(cNow.memberDividend[d.mem.member_id] || 0);
+            var ms = FS.SmartPay ? FS.SmartPay.computeMemberStatus(state, d.mem) : null;
+            FS.UI.openModal('বার্ষিক স্টেটমেন্ট (' + FS.toBn(d.yr) + ') — ' + d.mem.name,
+              '<div class="neo-inset" style="margin-bottom:10px;font-size:12.5px;">' +
+                '<div><strong>' + FS.esc(state.settings.name || 'সমিতি') + '</strong></div>' +
+                '<div class="muted">সদস্য: ' + FS.esc(d.mem.name) + ' (#' + FS.padMemberNo(d.mem.member_no) + ') • মোবাইল: ' + FS.toBn(d.mem.phone) + '</div>' +
+                '<div class="row-between" style="margin-top:6px;"><span>সর্বমোট মূল জমা: <strong>' + FS.taka(prin) + '</strong></span><span>শেয়ার: <strong>' + FS.toBn(ms ? ms.effectiveShares : (d.mem.shares || 1)) + '</strong></span></div>' +
+                '<div class="row-between" style="margin-top:3px;"><span>অর্জিত লভ্যাংশ: <strong style="color:var(--accent-green);">' + FS.taka(divE) + '</strong></span><span>সর্বমোট পাওনা: <strong style="color:var(--accent-blue);">' + FS.taka(prin + divE) + '</strong></span></div>' +
+              '</div>' +
+              '<div class="tbl-wrap"><table class="neo-table"><thead><tr><th>মাস</th><th>পিরিয়ড</th><th>জমা (৳)</th></tr></thead><tbody>' +
+                d.rows.slice(1).map(function(r) {
+                  return '<tr><td><strong>' + FS.esc(r[0]) + '</strong></td><td>' + FS.toBn(r[1] || '-') + '</td><td><strong>' + FS.taka(r[2]) + '</strong></td></tr>';
+                }).join('') +
+              '</tbody></table></div>' +
+              '<button id="btn-ms-do-print" class="btn btn-coral no-print" style="width:100%;margin-top:12px;">স্টেটমেন্ট প্রিন্ট / PDF সেভ করুন</button>',
+              function() {
+                document.getElementById('btn-ms-do-print').onclick = function() { FS.Reports.printStatementPdf(state); };
+              }
+            );
+          };
           document.getElementById('btn-ms-csv').onclick = function() {
             var d = buildAnnualMemberRows();
             if (!d.mem) return;

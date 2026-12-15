@@ -32,6 +32,7 @@
       crash_logs: [],
       phone_change_requests: [],
       admin_ping_rings: {},
+      keep_warm_active: false,
       app_config: defaultLocalAppConfig()
     });
     if (!db.app_config) db.app_config = defaultLocalAppConfig();
@@ -181,6 +182,7 @@
         recovery: String(body.recovery_answer || '').trim().toLowerCase(),
         must_change_pin: false,
         prefs: {},
+        last_active_at: now,
         created_at: now
       };
       db.users.push(u);
@@ -243,6 +245,8 @@
           if (m.phone === phone && !m.user_id) { m.user_id = found.user_id; m.updated_at = now; }
         });
       });
+      found.last_active_at = now;
+      found.forced_logout = false;
       saveLocalDB(db);
       return {
         ok: true,
@@ -338,6 +342,10 @@
       }
       var tSo = db.somities[inv.somity_id];
       if (!tSo) return { ok: false, error: 'সমিতিটি আর সক্রিয় নেই' };
+      var maxLimInv = Number((tSo.admin_meta && tSo.admin_meta.max_members) || 0);
+      if (maxLimInv > 0 && (tSo.members || []).filter(function(m) { return m.status === 'active'; }).length >= maxLimInv) {
+        return { ok: false, error: 'এই সমিতির সর্বোচ্চ সদস্য সীমা (' + maxLimInv + ' জন) পূর্ণ হয়েছে।' };
+      }
       if (!(tSo.members || []).some(function(m) { return m.user_id === uid || m.phone === curUser.phone; })) {
         var nextMNo = String(tSo.members.length + 1).padStart(3, '0');
         tSo.members.push({
@@ -359,22 +367,61 @@
 
     if (action === 'admin_overview') {
       if (!isLocalAppAdmin(curUser)) return { ok: false, error: 'শুধু অ্যাপ অ্যাডমিন (Super Admin) এটি দেখতে পারবেন', code: 'FORBIDDEN' };
+      var ONLINE_MS_L = 5 * 60 * 1000;
+      var DAY_MS_L = 86400000;
+      var onlineNowL = 0, dauL = 0, wauL = 0, mauL = 0;
+      db.users.forEach(function(u) {
+        var la = Number(u.last_active_at || 0);
+        if (la > 0) {
+          var df = now - la;
+          if (df <= ONLINE_MS_L) onlineNowL++;
+          if (df <= DAY_MS_L) dauL++;
+          if (df <= 7 * DAY_MS_L) wauL++;
+          if (df <= 30 * DAY_MS_L) mauL++;
+        }
+      });
       var sList = Object.keys(db.somities).map(function(k) {
         var so = db.somities[k];
-        var ow = (so.members || []).find(function(m) { return m.role === 'owner'; });
+        var owMem = (so.members || []).find(function(m) { return m.role === 'owner'; });
+        var owUid = owMem ? owMem.user_id : (so.owner_id || '');
+        var owUser = db.users.find(function(u) { return u.user_id === owUid; });
+        var actMems = (so.members || []).filter(function(m) { return m.status === 'active'; });
+        var linkedCntL = 0, onCntL = 0, somLaL = owUser ? Number(owUser.last_active_at || 0) : 0;
+        actMems.forEach(function(m) {
+          if (m.user_id) {
+            linkedCntL++;
+            var mu = db.users.find(function(x) { return x.user_id === m.user_id; });
+            var mla = mu ? Number(mu.last_active_at || 0) : 0;
+            if (mla > 0 && (now - mla <= ONLINE_MS_L)) onCntL++;
+            if (mla > somLaL) somLaL = mla;
+          }
+        });
+        var crTs = (so.audit && so.audit[0]) ? so.audit[0].created_at : now;
+        var refTsL = somLaL || crTs;
+        var inact30L = (now - refTsL) > (30 * DAY_MS_L);
+        var mObjL = Object.assign({ somity_notice: '', suspend_reason: '', max_members: 0, expiry_date: '', last_backup_at: 0 }, so.admin_meta || {});
         return {
           somity_id: k,
           name: so.settings.name,
           invite_code: so.settings.invite_code,
-          owner_label: ow ? (ow.name + ' (' + ow.phone + ')') : '-',
-          member_count: (so.members || []).filter(function(m) { return m.status === 'active'; }).length,
+          owner_id: owUid,
+          owner_label: owMem ? (owMem.name + ' (' + owMem.phone + ')') : '-',
+          owner_last_active_at: owUser ? Number(owUser.last_active_at || 0) : 0,
+          owner_online: !!(owUser && owUser.last_active_at && (now - owUser.last_active_at <= ONLINE_MS_L)),
+          member_count: actMems.length,
+          app_linked_count: linkedCntL,
+          online_count: onCntL,
+          somity_last_active_at: somLaL,
+          inactive_30d: inact30L,
+          meta: mObjL,
           status: so.status || 'active',
-          created_at: (so.audit && so.audit[0]) ? so.audit[0].created_at : now
+          created_at: crTs
         };
       });
       return {
         ok: true,
         version: FS.APP_VERSION,
+        server_health: { props_keys: 12, props_bytes: 2048, props_kb: 2.0, props_limit_kb: 500, keep_warm_active: !!db.keep_warm_active },
         stats: {
           total_users: db.users.length,
           total_somities: sList.length,
@@ -384,7 +431,9 @@
           pending_handovers: db.handovers.filter(function(h) { return h.status === 'pending'; }).length,
           pending_restores: db.restore_requests.filter(function(r) { return r.status === 'pending'; }).length,
           pending_quotas: db.quota_requests.filter(function(q) { return q.status === 'pending'; }).length,
-        pending_phone_changes: db.phone_change_requests.filter(function(p) { return p.status === 'pending'; }).length
+        pending_phone_changes: db.phone_change_requests.filter(function(p) { return p.status === 'pending'; }).length,
+        online_now: onlineNowL, dau: dauL, wau: wauL, mau: mauL,
+        inactive_somities_30d: sList.filter(function(x) { return x.inactive_30d; }).length
         },
         app_config: db.app_config,
         somities: sList.slice(Math.max(0, Number((body && body.branch_offset) || 0)), Math.max(0, Number((body && body.branch_offset) || 0)) + Math.max(10, Math.min(100, Number((body && body.branch_limit) || 50)))),
@@ -407,6 +456,11 @@
       var patchCfg = body.app_config || {};
       if (patchCfg.feature_flags) db.app_config.feature_flags = Object.assign(db.app_config.feature_flags, patchCfg.feature_flags);
       if (patchCfg.broadcast_notice !== undefined) db.app_config.broadcast_notice = String(patchCfg.broadcast_notice || '').slice(0, 500);
+      if (patchCfg.tutorial_video_url !== undefined) {
+        var tvuL = String(patchCfg.tutorial_video_url || '').trim().slice(0, 400);
+        if (tvuL && tvuL.indexOf('https://') !== 0 && tvuL.indexOf('http://') !== 0) return { ok: false, error: 'ভিডিও লিংক https:// দিয়ে শুরু হতে হবে' };
+        db.app_config.tutorial_video_url = tvuL;
+      }
       if (patchCfg.apk_update) db.app_config.apk_update = Object.assign(db.app_config.apk_update, patchCfg.apk_update);
       saveLocalDB(db);
       return { ok: true, app_config: db.app_config, message: 'গ্লোবাল অ্যাপ কনফিগারেশন সেভ হয়েছে ✓' };
@@ -417,6 +471,9 @@
       var ts = db.somities[body.somity_id];
       if (!ts) return { ok: false, error: 'সমিতি পাওয়া যায়নি' };
       ts.status = body.status || 'active';
+      ts.admin_meta = ts.admin_meta || {};
+      if (body.status === 'suspended' && body.suspend_reason !== undefined) ts.admin_meta.suspend_reason = String(body.suspend_reason || '').trim();
+      else if (body.status === 'active') ts.admin_meta.suspend_reason = '';
       saveLocalDB(db);
       return { ok: true, somity_id: body.somity_id, status: ts.status, message: 'সমিতির স্ট্যাটাস আপডেট হয়েছে (' + ts.status + ')' };
     }
@@ -530,6 +587,105 @@
       pr.admin_note = String(body.admin_note || ('সফলভাবে ' + migCnt + 'টি সমিতিতে মাইগ্রেট হয়েছে'));
       saveLocalDB(db);
       return { ok: true, status: 'approved', migrated_somities: migCnt, message: pr.user_name + '-এর নম্বর ' + pr.new_phone + '-এ নিরাপদে মাইগ্রেট সম্পন্ন ✓' };
+    }
+
+    if (action === 'admin_toggle_keep_warm') {
+      if (!isLocalAppAdmin(curUser)) return { ok: false, error: 'শুধু অ্যাপ অ্যাডমিন এটি চালাতে পারবেন', code: 'FORBIDDEN' };
+      db.keep_warm_active = body && body.enable !== undefined ? !!body.enable : !db.keep_warm_active;
+      saveLocalDB(db);
+      return { ok: true, keep_warm_active: db.keep_warm_active, message: db.keep_warm_active ? 'GAS Keep-Warm চালু হয়েছে ✓' : 'GAS Keep-Warm বন্ধ করা হয়েছে' };
+    }
+
+    if (action === 'admin_set_somity_meta') {
+      if (!isLocalAppAdmin(curUser)) return { ok: false, error: 'শুধু অ্যাপ অ্যাডমিন এটি চালাতে পারবেন', code: 'FORBIDDEN' };
+      var smSo = db.somities[body.somity_id];
+      if (!smSo) return { ok: false, error: 'সমিতি পাওয়া যায়নি' };
+      smSo.admin_meta = Object.assign({ somity_notice: '', suspend_reason: '', max_members: 0, expiry_date: '', last_backup_at: 0 }, smSo.admin_meta || {});
+      if (body.somity_notice !== undefined) smSo.admin_meta.somity_notice = String(body.somity_notice || '').trim().slice(0, 400);
+      if (body.suspend_reason !== undefined) smSo.admin_meta.suspend_reason = String(body.suspend_reason || '').trim().slice(0, 300);
+      if (body.max_members !== undefined) smSo.admin_meta.max_members = Math.max(0, Number(body.max_members || 0));
+      if (body.expiry_date !== undefined) smSo.admin_meta.expiry_date = String(body.expiry_date || '').trim().slice(0, 20);
+      saveLocalDB(db);
+      return { ok: true, somity_id: body.somity_id, meta: smSo.admin_meta, message: 'সমিতির নোটিশ ও প্ল্যান লিমিট সেভ হয়েছে ✓' };
+    }
+
+    if (action === 'admin_somity_users') {
+      if (!isLocalAppAdmin(curUser)) return { ok: false, error: 'শুধু অ্যাপ অ্যাডমিন এটি চালাতে পারবেন', code: 'FORBIDDEN' };
+      var suSo = db.somities[body.somity_id];
+      if (!suSo) return { ok: false, error: 'সমিতি পাওয়া যায়নি' };
+      var ONLINE_MS_U = 5 * 60 * 1000;
+      var linkedC = 0, onC = 0;
+      var suList = (suSo.members || []).filter(function(m) { return m.status === 'active'; }).map(function(m) {
+        var mu = m.user_id ? db.users.find(function(x) { return x.user_id === m.user_id; }) : null;
+        var la = mu ? Number(mu.last_active_at || 0) : 0;
+        var isOn = la > 0 && (now - la <= ONLINE_MS_U);
+        if (m.user_id) linkedC++;
+        if (isOn) onC++;
+        return { user_id: m.user_id || '', name: m.name, phone: m.phone, role: m.role, app_linked: !!m.user_id, last_active_at: la, is_online: isOn, joined_at: m.joined_at || 0 };
+      }).sort(function(a, b) {
+        if (a.role === 'owner' && b.role !== 'owner') return -1;
+        if (b.role === 'owner' && a.role !== 'owner') return 1;
+        if (a.is_online !== b.is_online) return a.is_online ? -1 : 1;
+        return Number(b.last_active_at || 0) - Number(a.last_active_at || 0);
+      });
+      return { ok: true, somity_id: body.somity_id, somity_name: suSo.settings.name, total_members: suList.length, app_linked_count: linkedC, online_count: onC, users: suList };
+    }
+
+    if (action === 'admin_users_list') {
+      if (!isLocalAppAdmin(curUser)) return { ok: false, error: 'শুধু অ্যাপ অ্যাডমিন এটি চালাতে পারবেন', code: 'FORBIDDEN' };
+      var uq = String((body && body.query) || '').trim().toLowerCase();
+      var uf = String((body && body.filter) || 'all');
+      var uOff = Math.max(0, Number((body && body.offset) || 0));
+      var uLim = Math.max(10, Math.min(100, Number((body && body.limit) || 50)));
+      var ONLINE_MS_UL = 5 * 60 * 1000;
+      var ul = db.users.map(function(u) {
+        var la = Number(u.last_active_at || 0);
+        var isOn = la > 0 && (now - la <= ONLINE_MS_UL);
+        var soms = [];
+        Object.keys(db.somities).forEach(function(k) {
+          var mm = (db.somities[k].members || []).find(function(m) { return m.user_id === u.user_id && m.status === 'active'; });
+          if (mm) soms.push({ somity_id: k, somity_name: db.somities[k].settings.name, role: mm.role });
+        });
+        return {
+          user_id: u.user_id, phone: u.phone, name: u.name, is_app_admin: isLocalAppAdmin(u),
+          must_change_pin: !!u.must_change_pin, last_active_at: la, is_online: isOn,
+          created_at: u.created_at || 0, somities: soms
+        };
+      }).filter(function(u) {
+        if (uf === 'online' && !u.is_online) return false;
+        if (uf === 'dau' && (!u.last_active_at || (now - u.last_active_at > 86400000))) return false;
+        if (uf === 'inactive' && u.last_active_at && (now - u.last_active_at <= 30 * 86400000)) return false;
+        if (uq && (u.name + ' ' + u.phone + ' ' + u.user_id).toLowerCase().indexOf(uq) === -1) return false;
+        return true;
+      }).sort(function(a, b) {
+        if (a.is_online !== b.is_online) return a.is_online ? -1 : 1;
+        return Number(b.last_active_at || 0) - Number(a.last_active_at || 0);
+      });
+      return { ok: true, total: ul.length, offset: uOff, has_more: (uOff + uLim) < ul.length, users: ul.slice(uOff, uOff + uLim) };
+    }
+
+    if (action === 'admin_user_force_logout') {
+      if (!isLocalAppAdmin(curUser)) return { ok: false, error: 'শুধু অ্যাপ অ্যাডমিন এটি চালাতে পারবেন', code: 'FORBIDDEN' };
+      if (body.target_user_id === uid) return { ok: false, error: 'নিজের সেশন ফোর্স লগআউট করা যাবে না' };
+      var fu = db.users.find(function(x) { return x.user_id === body.target_user_id; });
+      if (!fu) return { ok: false, error: 'ইউজার পাওয়া যায়নি' };
+      fu.forced_logout = true;
+      saveLocalDB(db);
+      return { ok: true, target_user_id: fu.user_id, message: fu.name + '-এর সেশন বাতিল (ফোর্স লগআউট) করা হয়েছে ✓' };
+    }
+
+    if (action === 'admin_user_temp_pin') {
+      if (!isLocalAppAdmin(curUser)) return { ok: false, error: 'শুধু অ্যাপ অ্যাডমিন এটি চালাতে পারবেন', code: 'FORBIDDEN' };
+      if (body.target_user_id === uid) return { ok: false, error: 'নিজের PIN অ্যাকাউন্ট মেনু থেকে বদলান' };
+      var tp = String(body.temp_pin || '').trim();
+      if (tp.length < 4) return { ok: false, error: 'কমপক্ষে ৪ ডিজিটের PIN দিন' };
+      var tu = db.users.find(function(x) { return x.user_id === body.target_user_id; });
+      if (!tu) return { ok: false, error: 'ইউজার পাওয়া যায়নি' };
+      tu.pin_hash = String(body.temp_pin_hash || tp);
+      tu.must_change_pin = true;
+      tu.forced_logout = true;
+      saveLocalDB(db);
+      return { ok: true, target_user_id: tu.user_id, target_name: tu.name, target_phone: tu.phone, message: tu.name + '-এর জন্য অস্থায়ী PIN সেট হয়েছে ✓' };
     }
 
     if (action === 'admin_crash_logs_clear') {
@@ -810,7 +966,7 @@
     if (action === 'somity_update_settings') {
       if (!isAdmin) return { ok: false, error: 'সেটিংস বদলানোর অনুমতি শুধু Owner/Admin-এর' };
       var patch = body.settings || {};
-      ['name', 'somity_type', 'start_month', 'initial_deposit_per_share', 'installment_amount', 'due_day', 'late_fine', 'max_loan_multiplier', 'auto_decimal_shares', 'share_unit_value', 'opening_cash', 'fine_policy', 'committee', 'locked_years', 'icon_data_url', 'seal_data_url', 'signature_data_url', 'modules'].forEach(function(k) {
+      ['name', 'somity_type', 'start_month', 'initial_deposit_per_share', 'installment_amount', 'due_day', 'late_fine', 'max_loan_multiplier', 'auto_decimal_shares', 'share_unit_value', 'opening_cash', 'maker_checker_limit', 'fine_policy', 'committee', 'locked_years', 'icon_data_url', 'seal_data_url', 'signature_data_url', 'modules'].forEach(function(k) {
         if (patch[k] !== undefined) sObj.settings[k] = patch[k];
       });
       pushLocalAudit(sObj, curUser, 'SETTINGS_UPDATE', targetSomityId, { keys: Object.keys(patch) });
@@ -824,6 +980,10 @@
       if (!jr) return { ok: false, error: 'আবেদন পাওয়া যায়নি' };
       jr.status = body.decision === 'approve' ? 'approved' : 'rejected';
       if (body.decision === 'approve') {
+        var maxLimJr = Number((sObj.admin_meta && sObj.admin_meta.max_members) || 0);
+        if (maxLimJr > 0 && (sObj.members || []).filter(function(m) { return m.status === 'active'; }).length >= maxLimJr) {
+          return { ok: false, error: 'এই সমিতির সর্বোচ্চ সদস্য সীমা (' + maxLimJr + ' জন) পূর্ণ হয়েছে।' };
+        }
         var existingShadow = (sObj.members || []).find(function(m) { return m.phone === jr.phone; });
         var memId;
         if (existingShadow) {
@@ -853,6 +1013,10 @@
       if (!mName || mPhone.length < 10) return { ok: false, error: 'সদস্যের নাম ও সঠিক মোবাইল নম্বর দিন' };
       if ((sObj.members || []).some(function(m) { return m.phone === mPhone; })) {
         return { ok: false, error: 'এই মোবাইল নম্বরের সদস্য ইতিমধ্যেই যুক্ত আছেন' };
+      }
+      var maxLimL = Number((sObj.admin_meta && sObj.admin_meta.max_members) || 0);
+      if (maxLimL > 0 && (sObj.members || []).filter(function(m) { return m.status === 'active'; }).length >= maxLimL) {
+        return { ok: false, error: 'এই সমিতির সর্বোচ্চ সদস্য সীমা (' + maxLimL + ' জন) পূর্ণ হয়েছে।' };
       }
       var matchU = db.users.find(function(x) { return x.phone === mPhone; });
       var mRole = ['member', 'auditor', 'officer', 'cashier', 'admin'].indexOf(body.role) !== -1 ? body.role : 'member';
@@ -969,7 +1133,7 @@
 
     if (action === 'member_transfer_owner') {
       if (!isOwner && !isLocalAppAdmin(curUser)) return { ok: false, error: 'শুধু বর্তমান প্রতিষ্ঠাতা (Owner) বা অ্যাপ অ্যাডমিন দায়িত্ব হস্তান্তর করতে পারবেন' };
-      var nextOwner = (sObj.members || []).find(function(m) { return m.member_id === body.target_member_id; });
+      var nextOwner = (sObj.members || []).find(function(m) { return body.target_member_id ? (m.member_id === body.target_member_id) : (body.target_user_id && m.user_id === body.target_user_id); });
       if (!nextOwner || nextOwner.status !== 'active' || !nextOwner.user_id) {
         return { ok: false, error: 'নতুন প্রতিষ্ঠাতা হিসেবে শুধু অ্যাপে যুক্ত সক্রিয় সদস্যকে নির্বাচন করা যাবে' };
       }
@@ -1273,6 +1437,20 @@
       var aTitle = String(body.title || '').trim();
       var aPrin = Number(body.principal || 0);
       if (!aTitle || aPrin <= 0) return { ok: false, error: 'নাম ও সঠিক মূলধন দিন' };
+      var mcLimA2 = Math.max(0, Number((sObj.settings && sObj.settings.maker_checker_limit) || 0));
+      if (!body._mc_approved && !isOwner && mcLimA2 > 0 && aPrin >= mcLimA2) {
+        sObj.governance = sObj.governance || [];
+        var mcAstId = FS.uuid('MC');
+        sObj.governance.push({
+          gov_id: mcAstId, kind: 'maker_checker', ref_no: 'MC-' + String(now).slice(-5),
+          title: 'বিনিয়োগ / FDR / জমি এন্ট্রি — ৳' + Math.round(aPrin),
+          record_date: new Date(now).toISOString().slice(0, 10), status: 'pending',
+          meta_json: JSON.stringify({ action_kind: 'asset_save', amount: Math.round(aPrin), account_type: body.source_account || 'cash', payload: body, maker_id: uid, maker_name: curUser.name, checker_id: '', checker_name: '', admin_note: '', executed_ref: '' }),
+          created_by: curUser.name, created_at: now, updated_at: now
+        });
+        saveLocalDB(db);
+        return { ok: true, pending_approval: true, gov_id: mcAstId, message: '২য় অনুমোদনের (Maker-Checker) জন্য পাঠানো হয়েছে ✓' };
+      }
       sObj.assets = sObj.assets || [];
       sObj.bank_txns = sObj.bank_txns || [];
       var aId = FS.uuid('AST');
@@ -1474,6 +1652,20 @@
       var lPrin = Number(body.principal || 0);
       if (lPrin <= 0) return { ok: false, error: 'সঠিক অঙ্ক দিন' };
       var lDir = body.direction === 'taken' ? 'taken' : 'given';
+      var mcLimL2 = Math.max(0, Number((sObj.settings && sObj.settings.maker_checker_limit) || 0));
+      if (!body._mc_approved && lDir === 'given' && !isOwner && mcLimL2 > 0 && lPrin >= mcLimL2) {
+        sObj.governance = sObj.governance || [];
+        var mcLoanId = FS.uuid('MC');
+        sObj.governance.push({
+          gov_id: mcLoanId, kind: 'maker_checker', ref_no: 'MC-' + String(now).slice(-5),
+          title: 'বড় অঙ্কের ঋণ বিতরণ — ৳' + Math.round(lPrin),
+          record_date: new Date(now).toISOString().slice(0, 10), status: 'pending',
+          meta_json: JSON.stringify({ action_kind: 'loan_advanced_create', amount: Math.round(lPrin), account_type: body.account_type || 'cash', payload: body, maker_id: uid, maker_name: curUser.name, checker_id: '', checker_name: '', admin_note: '', executed_ref: '' }),
+          created_by: curUser.name, created_at: now, updated_at: now
+        });
+        saveLocalDB(db);
+        return { ok: true, pending_approval: true, gov_id: mcLoanId, message: '২য় অনুমোদনের (Maker-Checker) জন্য পাঠানো হয়েছে ✓' };
+      }
       var lAcc = body.account_type || 'cash';
       var lnId = FS.uuid('LN');
       var lm = {
@@ -1540,10 +1732,64 @@
       if (!isAdmin) return { ok: false, error: 'অনুমতি নেই' };
       sObj.governance = sObj.governance || [];
       var mtId = FS.uuid('MT');
-      var mNo = String(body.meet_no || 'AGM-01');
-      sObj.governance.push({ gov_id: mtId, kind: 'meeting', ref_no: mNo, title: (body.meet_type || 'মাসিক') + ' সভা (' + mNo + ')', record_date: body.meet_date || new Date().toISOString().slice(0, 10), status: body.status || 'অনুমোদিত', meta_json: JSON.stringify({ meet_type: body.meet_type || 'মাসিক', attendance: Number(body.attendance || 0), proposer: body.proposer || '', decision: body.decision || '' }), created_by: curUser.name, created_at: now, updated_at: now });
+      var mNo = String(body.meet_no || 'MT-01');
+      var mSt = ['আসন্ন', 'খসড়া', 'অনুমোদিত', 'প্রত্যাখ্যাত'].indexOf(String(body.status || 'অনুমোদিত')) !== -1 ? String(body.status) : 'অনুমোদিত';
+      var mDec = String(body.decision || '').trim();
+      var mAg = String(body.agenda || '').trim();
+      if (mSt !== 'আসন্ন' && !mDec) return { ok: false, error: 'সভার গৃহীত সিদ্ধান্ত লিখুন' };
+      sObj.governance.push({
+        gov_id: mtId, kind: 'meeting', ref_no: mNo, title: (body.meet_type || 'মাসিক') + ' সভা (' + mNo + ')',
+        record_date: body.meet_date || new Date(now).toISOString().slice(0, 10), status: mSt,
+        meta_json: JSON.stringify({
+          meet_type: body.meet_type || 'মাসিক', meet_time: String(body.meet_time || ''), venue: String(body.venue || ''),
+          agenda: mAg, attendance: Number(body.attendance || 0), proposer: body.proposer || '', decision: mDec,
+          rsvps: {}, questions: []
+        }),
+        created_by: curUser.name, created_at: now, updated_at: now
+      });
       saveLocalDB(db);
-      return { ok: true, gov_id: mtId, message: 'সভার রেজোলিউশন সংরক্ষিত হয়েছে ✓' };
+      return { ok: true, gov_id: mtId, message: mSt === 'আসন্ন' ? 'আগামী মিটিং শিডিউল প্রকাশিত হয়েছে ✓' : 'সভার রেজোলিউশন সংরক্ষিত হয়েছে ✓' };
+    }
+
+    if (action === 'meeting_rsvp') {
+      var rSt = String(body.rsvp_status || '');
+      var rRsn = String(body.reason || '').trim().slice(0, 260);
+      if (rSt !== 'yes' && rSt !== 'no') return { ok: false, error: 'সঠিক অপশন দিন' };
+      if (rSt === 'no' && rRsn.length < 2) return { ok: false, error: 'উপস্থিত থাকতে না পারার কারণ লিখুন' };
+      var mRec = (sObj.governance || []).find(function(x) { return x.gov_id === body.gov_id && x.kind === 'meeting'; });
+      if (!mRec) return { ok: false, error: 'মিটিং পাওয়া যায়নি' };
+      var mMeta = FS.safeJson(mRec.meta_json, {});
+      if (!mMeta.rsvps || typeof mMeta.rsvps !== 'object') mMeta.rsvps = {};
+      mMeta.rsvps[uid] = { user_id: uid, name: curUser.name, status: rSt, reason: rSt === 'no' ? rRsn : '', updated_at: now };
+      var yCnt = Object.keys(mMeta.rsvps).filter(function(k) { return mMeta.rsvps[k] && mMeta.rsvps[k].status === 'yes'; }).length;
+      if (mRec.status === 'আসন্ন') mMeta.attendance = yCnt;
+      mRec.meta_json = JSON.stringify(mMeta); mRec.updated_at = now;
+      saveLocalDB(db);
+      return { ok: true, gov_id: mRec.gov_id, rsvp_status: rSt, yes_count: yCnt, message: rSt === 'yes' ? 'উপস্থিতি সম্মতি সংরক্ষিত হয়েছে ✓' : 'অনুপস্থিতির কারণ সংরক্ষিত হয়েছে ✓' };
+    }
+
+    if (action === 'meeting_question_add') {
+      var qRec = (sObj.governance || []).find(function(x) { return x.gov_id === body.gov_id && x.kind === 'meeting'; });
+      if (!qRec) return { ok: false, error: 'মিটিং পাওয়া যায়নি' };
+      var qMeta = FS.safeJson(qRec.meta_json, {});
+      if (!Array.isArray(qMeta.questions)) qMeta.questions = [];
+      if (body.q_id && body.answer !== undefined) {
+        if (!isAdmin) return { ok: false, error: 'শুধু অ্যাডমিন উত্তর দিতে পারবেন' };
+        var foundQ = qMeta.questions.find(function(x) { return x.q_id === body.q_id; });
+        if (!foundQ) return { ok: false, error: 'প্রশ্ন পাওয়া যায়নি' };
+        foundQ.answer = String(body.answer || '').trim().slice(0, 400);
+        foundQ.answered_by = curUser.name; foundQ.answered_at = now;
+        qRec.meta_json = JSON.stringify(qMeta); qRec.updated_at = now;
+        saveLocalDB(db);
+        return { ok: true, message: 'প্রশ্নের উত্তর সংরক্ষিত হয়েছে ✓' };
+      }
+      var qTxtL = String(body.question || '').trim().slice(0, 320);
+      if (qTxtL.length < 3) return { ok: false, error: 'প্রশ্ন সংক্ষেপে লিখুন' };
+      var newQid = FS.uuid('MQ');
+      qMeta.questions.push({ q_id: newQid, user_id: uid, name: curUser.name, question: qTxtL, answer: '', answered_by: '', created_at: now });
+      qRec.meta_json = JSON.stringify(qMeta); qRec.updated_at = now;
+      saveLocalDB(db);
+      return { ok: true, q_id: newQid, message: 'আপনার প্রশ্ন মিটিং তালিকায় যুক্ত হয়েছে ✓' };
     }
 
     if (action === 'share_transfer_save') {
@@ -1591,6 +1837,114 @@
       return { ok: true, noc: nocObj, message: 'বিদায় নিষ্পত্তি সম্পন্ন ও ডিজিটাল NOC প্রস্তুত ✓' };
     }
 
+    if (action === 'maker_checker_submit') {
+      var mcSubP = resolveLocalPerms(myMem);
+      if (!mcSubP.can_collect && !mcSubP.can_manage_loans) return { ok: false, error: 'অনুমতি নেই' };
+      var mcAmtS = Math.max(0, Number(body.amount || 0));
+      if (mcAmtS <= 0) return { ok: false, error: 'সঠিক অঙ্ক দিন' };
+      sObj.governance = sObj.governance || [];
+      var mcGid = FS.uuid('MC');
+      sObj.governance.push({
+        gov_id: mcGid, kind: 'maker_checker', ref_no: 'MC-' + String(now).slice(-5),
+        title: (body.action_kind || 'লেনদেন') + ' — ৳' + Math.round(mcAmtS),
+        record_date: new Date(now).toISOString().slice(0, 10), status: 'pending',
+        meta_json: JSON.stringify({ action_kind: body.action_kind || 'ledger_add', amount: Math.round(mcAmtS), account_type: body.account_type || 'cash', payload: body.payload || {}, maker_id: uid, maker_name: curUser.name, checker_id: '', checker_name: '', admin_note: '', executed_ref: '' }),
+        created_by: curUser.name, created_at: now, updated_at: now
+      });
+      saveLocalDB(db);
+      return { ok: true, pending_approval: true, gov_id: mcGid, message: '২য় অনুমোদনের জন্য পাঠানো হয়েছে ✓' };
+    }
+
+    if (action === 'maker_checker_review') {
+      if (!isAdmin) return { ok: false, error: 'শুধু Owner বা Admin অনুমোদন করতে পারবেন' };
+      var mcRec = (sObj.governance || []).find(function(x) { return x.gov_id === body.gov_id && x.kind === 'maker_checker'; });
+      if (!mcRec) return { ok: false, error: 'অনুমোদন অনুরোধ পাওয়া যায়নি' };
+      if (mcRec.status !== 'pending') return { ok: false, error: 'ইতিমধ্যেই প্রসেস করা হয়েছে' };
+      var mcM = FS.safeJson(mcRec.meta_json, {});
+      if (mcM.maker_id === uid) return { ok: false, error: 'নিজের পাঠানো এন্ট্রি নিজে অনুমোদন করা যাবে না' };
+      mcM.checker_id = uid; mcM.checker_name = curUser.name; mcM.admin_note = String(body.admin_note || '');
+      if (body.decision === 'reject') {
+        mcRec.status = 'rejected'; mcRec.meta_json = JSON.stringify(mcM); mcRec.updated_at = now;
+        saveLocalDB(db);
+        return { ok: true, status: 'rejected', message: 'অনুরোধ বাতিল করা হয়েছে।' };
+      }
+      var mp = Object.assign({}, mcM.payload || {}, { user_id: uid, somity_id: targetSomityId, _mc_approved: true });
+      var execRefL = '';
+      if (mcM.action_kind === 'loan_advanced_create') {
+        var lr2 = localDispatch('loan_advanced_create', mp);
+        if (!lr2 || !lr2.ok) return lr2 || { ok: false, error: 'ঋণ বিতরণ ব্যর্থ' };
+        execRefL = lr2.loan_id || '';
+        db = getLocalDB(); sObj = db.somities[targetSomityId];
+        mcRec = (sObj.governance || []).find(function(x) { return x.gov_id === body.gov_id; });
+      } else if (mcM.action_kind === 'asset_save') {
+        var ar2 = localDispatch('asset_save', mp);
+        if (!ar2 || !ar2.ok) return ar2 || { ok: false, error: 'বিনিয়োগ সেভ ব্যর্থ' };
+        execRefL = ar2.asset_id || '';
+        db = getLocalDB(); sObj = db.somities[targetSomityId];
+        mcRec = (sObj.governance || []).find(function(x) { return x.gov_id === body.gov_id; });
+      } else {
+        execRefL = FS.uuid('TX_MC');
+        sObj.ledger.push({
+          tx_id: execRefL, client_uuid: 'MC_' + body.gov_id, member_id: String(mp.member_id || ''),
+          type: String(mp.type || 'office_expense'), amount: Math.max(0, Number(mp.amount || mcM.amount || 0)),
+          account_type: ['cash', 'bkash', 'nagad', 'bank'].indexOf(String(mp.account_type || 'cash')) !== -1 ? String(mp.account_type || 'cash') : 'cash',
+          period: FS.normalizePeriod(mp.period || FS.curPeriod()), is_advance: 'no',
+          note: '[২য় অনুমোদিত] ' + String(mp.note || ''), collected_by: mcM.maker_name || curUser.name,
+          is_voided: 'no', created_by: uid, created_at: now, updated_at: now
+        });
+        if (mp.account_type === 'bank' && mp.bank_id) {
+          sObj.bank_txns = sObj.bank_txns || [];
+          var isOutMcL = ['withdraw', 'office_expense', 'loan_disburse', 'loan_taken_repay', 'invest_loss', 'asset_invest', 'welfare_out', 'dividend_cash'].indexOf(String(mp.type || 'office_expense')) !== -1;
+          sObj.bank_txns.push({
+            btx_id: FS.uuid('BTX'), bank_id: String(mp.bank_id), to_bank_id: '',
+            tx_type: isOutMcL ? 'direct_withdraw' : 'direct_deposit',
+            amount: Math.max(0, Number(mp.amount || mcM.amount || 0)),
+            tx_date: new Date(now).toISOString().slice(0, 10),
+            note: '[২য় অনুমোদিত] ' + String(mp.note || ''), ref_id: execRefL,
+            created_by: curUser.name, created_at: now
+          });
+        }
+      }
+      mcM.executed_ref = execRefL;
+      mcRec.status = 'approved'; mcRec.meta_json = JSON.stringify(mcM); mcRec.updated_at = now;
+      saveLocalDB(db);
+      return { ok: true, status: 'approved', executed_ref: execRefL, message: '২য় অনুমোদন সম্পন্ন ও লেনদেন যুক্ত হয়েছে ✓' };
+    }
+
+    if (action === 'doc_vault_save') {
+      if (!isAdmin) return { ok: false, error: 'শুধু Owner বা Admin দলিল যুক্ত করতে পারবেন' };
+      var dTitle = String(body.title || '').trim();
+      if (dTitle.length < 2) return { ok: false, error: 'দলিলের শিরোনাম দিন' };
+      var dUrl = String(body.doc_url || '').trim();
+      if (dUrl && dUrl.indexOf('https://') !== 0 && dUrl.indexOf('http://') !== 0) {
+        return { ok: false, error: 'ড্রাইভ বা PDF লিংক https:// দিয়ে শুরু হতে হবে' };
+      }
+      sObj.governance = sObj.governance || [];
+      var dGid = FS.uuid('DOC');
+      sObj.governance.push({
+        gov_id: dGid, kind: 'doc_vault', ref_no: String(body.ref_no || ('DOC-' + String(now).slice(-4))),
+        title: dTitle, record_date: String(body.doc_date || new Date(now).toISOString().slice(0, 10)),
+        status: 'active',
+        meta_json: JSON.stringify({
+          category: String(body.category || 'জমির দলিল'), doc_url: dUrl,
+          image_url: String(body.image_url || '').slice(0, 44000), note: String(body.note || ''),
+          visibility: body.visibility === 'committee' ? 'committee' : 'members'
+        }),
+        created_by: curUser.name, created_at: now, updated_at: now
+      });
+      saveLocalDB(db);
+      return { ok: true, gov_id: dGid, message: 'দলিল নিরাপদে ভল্টে সংরক্ষিত হয়েছে ✓' };
+    }
+
+    if (action === 'doc_vault_delete') {
+      if (!isAdmin) return { ok: false, error: 'শুধু Owner বা Admin মুছতে পারবেন' };
+      var dRec = (sObj.governance || []).find(function(x) { return x.gov_id === body.gov_id && x.kind === 'doc_vault'; });
+      if (!dRec) return { ok: false, error: 'ডকুমেন্ট পাওয়া যায়নি' };
+      dRec.status = 'deleted'; dRec.updated_at = now;
+      saveLocalDB(db);
+      return { ok: true, message: 'ডকুমেন্ট মুছে ফেলা হয়েছে ✓' };
+    }
+
     if (action === 'fiscal_year_close') {
       if (!isOwner) return { ok: false, error: 'শুধু প্রতিষ্ঠাতা (Owner) অর্থবছর লক করতে পারবেন' };
       var fy = String(body.fiscal_year || '').replace(/[^0-9]/g, '').slice(0, 4);
@@ -1609,10 +1963,10 @@
         yrLed.forEach(function(tx) {
           var a = Number(tx.amount || 0);
           var t = String(tx.type || '');
-          if (t === 'installment' || t === 'deposit' || t === 'onetime_capital') sIn += a;
+          if (t === 'installment' || t === 'deposit' || t === 'onetime_capital' || t === 'dividend_reinvest') sIn += a;
           else if (t === 'withdraw') wOut += a;
-          else if (t === 'fine' || t === 'office_income' || t === 'invest_profit') iTot += a;
-          else if (t === 'office_expense' || t === 'invest_loss' || t === 'dividend') eTot += a;
+          else if (t === 'fine' || t === 'office_income' || t === 'invest_profit' || t === 'welfare_in') iTot += a;
+          else if (t === 'office_expense' || t === 'invest_loss' || t === 'dividend' || t === 'dividend_cash' || t === 'welfare_out') eTot += a;
           else if (t === 'loan_disburse') lOut += a;
           else if (t === 'loan_repay') lIn += a;
         });
@@ -1655,8 +2009,8 @@
         if (String(vFlag) === 'yes') return;
         var aKey = simW.hasOwnProperty(tx.tx_id === eTx.tx_id ? nAcc : tx.account_type) ? (tx.tx_id === eTx.tx_id ? nAcc : tx.account_type) : 'cash';
         var vNum = tx.tx_id === eTx.tx_id ? nAmt : Number(tx.amount || 0);
-        if (['installment', 'deposit', 'onetime_capital', 'fine', 'office_income', 'loan_repay', 'loan_taken', 'transfer_in', 'asset_return', 'invest_profit'].indexOf(tx.type) !== -1) simW[aKey] += vNum;
-        else if (['withdraw', 'office_expense', 'loan_disburse', 'loan_taken_repay', 'transfer_out', 'asset_invest', 'invest_loss'].indexOf(tx.type) !== -1) simW[aKey] -= vNum;
+        if (['installment', 'deposit', 'onetime_capital', 'fine', 'office_income', 'loan_repay', 'loan_taken', 'transfer_in', 'asset_return', 'invest_profit', 'welfare_in'].indexOf(tx.type) !== -1) simW[aKey] += vNum;
+        else if (['withdraw', 'office_expense', 'loan_disburse', 'loan_taken_repay', 'transfer_out', 'asset_invest', 'invest_loss', 'welfare_out', 'dividend_cash'].indexOf(tx.type) !== -1) simW[aKey] -= vNum;
       });
       if (!body.force_allow_negative) {
         var negK = ['cash', 'bkash', 'nagad', 'bank'].filter(function(k) { return simW[k] < 0; });
@@ -1762,7 +2116,8 @@
         asset_invest: true, asset_return: true,
         invest_profit: true, invest_loss: true,
         loan_taken: true, loan_taken_repay: true,
-        transfer_in: true, transfer_out: true
+        transfer_in: true, transfer_out: true,
+        welfare_out: true
       };
       var safeLedger = isStaffViewL
         ? sObj.ledger
@@ -1776,6 +2131,7 @@
 
       return {
         ok: true, server_ts: now, role: myMem.role, my_perms: mpL, app_config: db.app_config,
+        somity_meta: Object.assign({ somity_notice: '', suspend_reason: '', max_members: 0, expiry_date: '', last_backup_at: 0 }, sObj.admin_meta || {}),
         settings: sObj.settings, policies: sObj.policies, policy_acks: sObj.policy_acks,
         accounts_summary: sObj.accounts_summary || [],
         loan_summary: loanSumL,
@@ -1803,7 +2159,14 @@
         bank_accounts: isCommL ? (sObj.bank_accounts || []) : [],
         bank_txns: isCommL ? (sObj.bank_txns || []) : [],
         assets: sObj.assets || [],
-        governance: sObj.governance || [],
+        governance: isCommL ? (sObj.governance || []) : (sObj.governance || []).filter(function(g) {
+          if (g.kind === 'meeting') return g.status !== 'খসড়া';
+          if (g.kind === 'doc_vault' && g.status !== 'deleted') {
+            var gm = FS.safeJson(g.meta_json, {});
+            return gm.visibility !== 'committee';
+          }
+          return false;
+        }),
         join_requests: mpL.can_approve_members ? pReqs : [],
         pending_invites: listLocalPendingInvites(db, uid),
         is_delta: (Number(body.since_ts || 0) > 0 && !(Number((sObj.settings || {}).restore_epoch || 0) > Number(body.restore_epoch || 0)))
@@ -1831,11 +2194,27 @@
           if (lYrs.indexOf(FS.normalizePeriod(p.period || FS.curPeriod()).slice(0, 4)) !== -1) { applied.push(uuid); return; }
           if (!sObj.ledger.some(function(x) { return x.client_uuid === uuid; })) {
             var acc = ['cash', 'bkash', 'nagad', 'bank'].indexOf(p.account_type) !== -1 ? p.account_type : 'cash';
+            var newTxIdL = FS.uuid('TX') + '_' + idx;
+            var txTypeL = String(p.type || 'installment');
+            var mcLimLocal = Math.max(0, Number((sObj.settings && sObj.settings.maker_checker_limit) || 0));
+            if (!p._mc_approved && !isOwner && mcLimLocal > 0 && amt >= mcLimLocal && ['office_expense', 'withdraw', 'welfare_out'].indexOf(txTypeL) !== -1) {
+              sObj.governance = sObj.governance || [];
+              var mcIdL = FS.uuid('MC');
+              sObj.governance.push({
+                gov_id: mcIdL, kind: 'maker_checker', ref_no: 'MC-' + String(now).slice(-5),
+                title: (FS.TX_TYPE_LABELS[txTypeL] || txTypeL) + ' — ৳' + Math.round(amt),
+                record_date: new Date(now).toISOString().slice(0, 10), status: 'pending',
+                meta_json: JSON.stringify({ action_kind: 'ledger_add', amount: Math.round(amt), account_type: acc, payload: p, maker_id: uid, maker_name: curUser.name, checker_id: '', checker_name: '', admin_note: '', executed_ref: '' }),
+                created_by: curUser.name, created_at: now, updated_at: now
+              });
+              applied.push(uuid);
+              return;
+            }
             sObj.ledger.push({
-              tx_id: FS.uuid('TX') + '_' + idx,
+              tx_id: newTxIdL,
               client_uuid: uuid,
               member_id: String(p.member_id || ''),
-              type: String(p.type || 'installment'),
+              type: txTypeL,
               amount: amt,
               account_type: acc,
               period: FS.normalizePeriod(p.period || FS.curPeriod()),
@@ -1844,9 +2223,25 @@
               collected_by: String(p.collected_by || curUser.name),
               is_voided: 'no',
               created_by: uid,
-              created_at: now + idx,
-              updated_at: now + idx
+              created_at: now,
+              updated_at: now
             });
+            if (acc === 'bank' && p.bank_id) {
+              sObj.bank_txns = sObj.bank_txns || [];
+              var isOutBkL = ['withdraw', 'office_expense', 'loan_disburse', 'loan_taken_repay', 'invest_loss', 'asset_invest'].indexOf(txTypeL) !== -1;
+              sObj.bank_txns.push({
+                btx_id: FS.uuid('BTX'),
+                bank_id: String(p.bank_id),
+                to_bank_id: '',
+                tx_type: isOutBkL ? 'direct_withdraw' : 'direct_deposit',
+                amount: amt,
+                tx_date: new Date(now).toISOString().slice(0, 10),
+                note: String(p.note || txTypeL).slice(0, 160),
+                ref_id: newTxIdL,
+                created_by: curUser.name,
+                created_at: now
+              });
+            }
             ledgerTouched = true;
           }
           applied.push(uuid);
@@ -1856,6 +2251,21 @@
           if (targetTx && String(targetTx.is_voided) !== 'yes') {
             targetTx.is_voided = 'yes';
             targetTx.updated_at = now;
+            var matchBtx = (sObj.bank_txns || []).find(function(bt) { return bt.ref_id === targetTx.tx_id; });
+            if (matchBtx) {
+              sObj.bank_txns.push({
+                btx_id: FS.uuid('BTX'),
+                bank_id: matchBtx.bank_id,
+                to_bank_id: '',
+                tx_type: matchBtx.tx_type === 'direct_deposit' ? 'direct_withdraw' : 'direct_deposit',
+                amount: Number(matchBtx.amount || 0),
+                tx_date: new Date(now).toISOString().slice(0, 10),
+                note: 'বাতিল (Void): ' + targetTx.tx_id,
+                ref_id: 'REV_' + targetTx.tx_id,
+                created_by: curUser.name,
+                created_at: now
+              });
+            }
             pushLocalAudit(sObj, curUser, 'LEDGER_VOID', p.tx_id, { reason: p.reason || '', amount: targetTx.amount });
             ledgerTouched = true;
           }
@@ -1895,19 +2305,24 @@
           if (perShare > 0) {
             var activeM = (sObj.members || []).filter(function(m) { return m.status === 'active'; });
             activeM.forEach(function(m, mIdx) {
-              var shCnt = Math.max(1, Number(m.shares || 1));
+              var shCnt = Math.max(0.0001, Number(m.shares || 1));
               var divUuid = uuid + '_' + m.member_id;
+              if (m.shares !== undefined && m.shares !== '' && Number(m.shares) === 0) return;
+              var mModesL = (p.member_modes && typeof p.member_modes === 'object') ? p.member_modes : {};
+              var mModeL = String(mModesL[m.member_id] || p.mode || 'ledger');
+              var divTypeL = mModeL === 'reinvest' ? 'dividend_reinvest' : (mModeL === 'cash' ? 'dividend_cash' : 'dividend');
+              var divAccL = ['cash', 'bkash', 'nagad', 'bank'].indexOf(String(p.account_type || 'cash')) !== -1 ? String(p.account_type || 'cash') : 'cash';
               if (!sObj.ledger.some(function(x) { return x.client_uuid === divUuid; })) {
                 sObj.ledger.push({
                   tx_id: FS.uuid('DIV') + '_' + mIdx,
                   client_uuid: divUuid,
                   member_id: m.member_id,
-                  type: 'dividend',
-                  amount: perShare * shCnt,
-                  account_type: 'cash',
+                  type: divTypeL,
+                  amount: Math.round(perShare * shCnt),
+                  account_type: divAccL,
                   period: FS.normalizePeriod(p.period || FS.curPeriod()),
                   is_advance: 'no',
-                  note: 'বার্ষিক শেয়ার লভ্যাংশ (' + FS.toBn(shCnt) + ' শেয়ার)',
+                  note: mModeL === 'reinvest' ? 'লভ্যাংশ → মূলধনে যোগ' : (mModeL === 'cash' ? 'লভ্যাংশ নগদ উত্তোলন' : 'বার্ষিক শেয়ার লভ্যাংশ'),
                   collected_by: curUser.name,
                   is_voided: 'no',
                   created_by: uid,
@@ -2046,8 +2461,8 @@
           if (String(tx.is_voided) === 'yes') return;
           var a = w.hasOwnProperty(tx.account_type) ? tx.account_type : 'cash';
           var v = Number(tx.amount || 0);
-          if (['installment', 'deposit', 'onetime_capital', 'fine', 'office_income', 'loan_repay', 'loan_taken', 'transfer_in', 'asset_return', 'invest_profit'].indexOf(tx.type) !== -1) w[a] += v;
-          else if (['withdraw', 'office_expense', 'loan_disburse', 'loan_taken_repay', 'transfer_out', 'asset_invest', 'invest_loss'].indexOf(tx.type) !== -1) w[a] -= v;
+          if (['installment', 'deposit', 'onetime_capital', 'fine', 'office_income', 'loan_repay', 'loan_taken', 'transfer_in', 'asset_return', 'invest_profit', 'welfare_in'].indexOf(tx.type) !== -1) w[a] += v;
+          else if (['withdraw', 'office_expense', 'loan_disburse', 'loan_taken_repay', 'transfer_out', 'asset_invest', 'invest_loss', 'welfare_out', 'dividend_cash'].indexOf(tx.type) !== -1) w[a] -= v;
         });
         sObj.accounts_summary = [
           { account_type: 'cash', balance: w.cash, updated_at: now },
@@ -2078,6 +2493,7 @@
       var filteredL = list.filter(function(b) { return b.name !== fName; });
       filteredL.unshift(item);
       FS.Store.setGlobal(bkKey, filteredL.slice(0, 10));
+      sObj.admin_meta = sObj.admin_meta || {}; sObj.admin_meta.last_backup_at = now; saveLocalDB(db);
       return { ok: true, file_id: item.file_id, file_name: item.name, slot_type: item.slot_type, created_at: now, message: 'স্মার্ট ব্যাকআপ সংরক্ষিত হয়েছে (' + item.name + ') ✓' };
     }
 

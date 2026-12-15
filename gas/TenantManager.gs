@@ -116,7 +116,8 @@ function handleCreateSomity_(user, body) {
   appendAudit_(ss, user, 'SOMITY_CREATE', somityId, { invite_code: inviteCode });
 
   var initStatus = (!isAppAdmin_(user) && gCfg.feature_flags && gCfg.feature_flags.require_somity_approval) ? 'pending' : 'active';
-  master.getSheetByName('Somities').appendRow([somityId, name, inviteCode, ss.getId(), somFolder.getId(), iconData.slice(0, 45000), user.user_id, initStatus, now]);
+  ensureSomitiesMetaCol_(master.getSheetByName('Somities'));
+  master.getSheetByName('Somities').appendRow([somityId, name, inviteCode, ss.getId(), somFolder.getId(), iconData.slice(0, 45000), user.user_id, initStatus, now, '{}']);
   appendPlainTextRow_(master.getSheetByName('Memberships'), ['MAP_' + now, user.phone, user.user_id, somityId, 'owner', 'active', now], [1]);
 
   try { rebuildHumanSheets_(ss, somityId); } catch (e) {}
@@ -140,7 +141,7 @@ function handleUpdateSomitySettings_(user, body) {
   var cur = loadSomitySettings_(ctx.ss);
   var patch = body.settings || {};
 
-  var allowedKeys = ['name', 'somity_type', 'start_month', 'initial_deposit_per_share', 'installment_amount', 'due_day', 'late_fine', 'max_loan_multiplier', 'auto_decimal_shares', 'share_unit_value', 'opening_cash', 'fine_policy', 'committee', 'locked_years', 'icon_data_url', 'seal_data_url', 'signature_data_url', 'modules'];
+  var allowedKeys = ['name', 'somity_type', 'start_month', 'initial_deposit_per_share', 'installment_amount', 'due_day', 'late_fine', 'max_loan_multiplier', 'auto_decimal_shares', 'share_unit_value', 'opening_cash', 'maker_checker_limit', 'fine_policy', 'committee', 'locked_years', 'icon_data_url', 'seal_data_url', 'signature_data_url', 'modules'];
   allowedKeys.forEach(function(k) {
     if (patch[k] !== undefined) {
       if (k.indexOf('_data_url') !== -1) cur[k] = String(patch[k]).slice(0, 45000);
@@ -212,6 +213,8 @@ function handleReviewJoinRequest_(user, body) {
   reqSh.getRange(rObj.rowIndex, 7).setValue(decision === 'approve' ? 'approved' : 'rejected');
 
   if (decision === 'approve') {
+    var limChkJr = checkSomityMemberLimit_(master, somityId);
+    if (!limChkJr.ok) return limChkJr;
     var tUid = String(rObj.values[2]);
     var tPhone = String(rObj.values[3]);
     var tName = String(rObj.values[4]);
@@ -255,6 +258,8 @@ function handleAddShadowMember_(user, body) {
   if (!resolveMemberPerms_(ctx.ss, user.user_id, perm.role).can_approve_members) return { ok: false, error: 'নতুন সদস্য যোগ করার অনুমতি আপনার নেই' };
   var mSh = ctx.ss.getSheetByName('Members');
   if (findRowByCol_(mSh, 2, phone)) return { ok: false, error: 'এই নম্বরের সদস্য ইতিমধ্যেই যুক্ত আছেন' };
+  var limChk = checkSomityMemberLimit_(master, somityId);
+  if (!limChk.ok) return limChk;
 
   var usersSh = master.getSheetByName('Users');
   var existingUser = findRowByCol_(usersSh, 1, phone);
@@ -315,7 +320,7 @@ function handleAddShadowMember_(user, body) {
     var newUid = 'U_' + Utilities.getUuid().slice(0, 8).toUpperCase();
     var newSalt = Utilities.getUuid().slice(0, 12);
     var newPassHash = sha256Hex_(initialPin + ':' + newSalt + ':' + getPepper_());
-    appendPlainTextRow_(usersSh, [newUid, phone, name, newPassHash, newSalt, '', '', 0, now, 'yes', '{}'], [1]);
+    appendPlainTextRow_(usersSh, [newUid, phone, name, newPassHash, newSalt, '', '', 0, now, 'yes', '{}', 0], [1]);
     linkedUid = newUid;
     tempPinSet = true;
   }
@@ -401,7 +406,7 @@ function handleTransferOwner_(user, body) {
   var ctx = openSomityById_(somityId);
   if (!ctx) return { ok: false, error: 'সমিতি পাওয়া যায়নি' };
   var mSh = ctx.ss.getSheetByName('Members');
-  var targetRow = findRowByCol_(mSh, 0, body.target_member_id);
+  var targetRow = body.target_member_id ? findRowByCol_(mSh, 0, body.target_member_id) : (body.target_user_id ? findRowByCol_(mSh, 1, body.target_user_id) : null);
   if (!targetRow || String(targetRow.values[7]) !== 'active' || !String(targetRow.values[1])) {
     return { ok: false, error: 'নতুন প্রতিষ্ঠাতা হিসেবে শুধু অ্যাপে যুক্ত সক্রিয় সদস্যকে নির্বাচন করা যাবে' };
   }

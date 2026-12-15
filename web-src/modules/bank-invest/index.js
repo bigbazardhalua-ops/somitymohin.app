@@ -11,9 +11,9 @@
     (state.bank_txns || []).forEach(function(t) {
       var amt = Number(t.amount || 0);
       var ty = String(t.tx_type || '');
-      if (ty === 'cash_to_bank' || ty === 'fdr_credit' || ty === 'sale_credit' || ty === 'loan_credit') {
+      if (ty === 'cash_to_bank' || ty === 'fdr_credit' || ty === 'sale_credit' || ty === 'loan_credit' || ty === 'direct_deposit') {
         map[t.bank_id] = (map[t.bank_id] || 0) + amt;
-      } else if (ty === 'bank_to_cash' || ty === 'fdr_debit' || ty === 'land_debit' || ty === 'loan_debit') {
+      } else if (ty === 'bank_to_cash' || ty === 'fdr_debit' || ty === 'land_debit' || ty === 'loan_debit' || ty === 'direct_withdraw') {
         map[t.bank_id] = (map[t.bank_id] || 0) - amt;
       } else if (ty === 'bank_transfer') {
         map[t.bank_id] = (map[t.bank_id] || 0) - amt;
@@ -117,7 +117,7 @@
                 : (t.tx_type === 'bank_transfer' ? 'ব্যাংক → ' + (bNameMap[t.to_bank_id] || 'অন্য ব্যাংক')
                 : (t.tx_type === 'fdr_debit' ? 'FDR/বিনিয়োগ কর্তন'
                 : (t.tx_type === 'land_debit' ? 'জমি পেমেন্ট'
-                : (t.tx_type === 'sale_credit' ? 'সম্পদ বিক্রয়/FDR জমা' : t.tx_type)))));
+                : (t.tx_type === 'sale_credit' ? 'সম্পদ বিক্রয়/FDR জমা' : (t.tx_type === 'direct_deposit' ? 'সরাসরি জমা' : (t.tx_type === 'direct_withdraw' ? 'সরাসরি উত্তোলন/ব্যয়' : t.tx_type)))))));
               return '<div class="neo-inset row-between" style="margin-bottom:6px;font-size:12px;">' +
                 '<div><strong>' + FS.esc(bNameMap[t.bank_id] || t.bank_id) + '</strong> • ' + FS.esc(lbl) +
                 '<div class="muted">' + FS.esc(t.tx_date || '') + (t.note ? ' • ' + FS.esc(t.note) : '') + '</div></div>' +

@@ -3,7 +3,7 @@
   var BN_DIGITS = ['০', '১', '২', '৩', '৪', '৫', '৬', '৭', '৮', '৯'];
   var FS = global.FS = global.FS || {};
 
-  FS.APP_VERSION = '2.1.4';
+  FS.APP_VERSION = '2.1.8';
   FS.DEFAULT_API_URL = 'https://script.google.com/macros/s/AKfycbyPQbwYKMK0yrT7BDOvPCxZahBVBpcEfNxvUvi0oQvdIJ62PERDcZUMJ9usUGwaiT_fyg/exec';
   FS.STORAGE_PREFIX = 'fs_v1';
 
@@ -85,6 +85,23 @@
     } catch (e) {
       return fallback;
     }
+  };
+
+  FS.formatLastActiveBn = function(ts) {
+    var t = Number(ts || 0);
+    if (!t || t <= 0) return { online: false, label: 'এখনো লগইন করেনি' };
+    var diffMs = Math.max(0, Date.now() - t);
+    var mins = Math.floor(diffMs / 60000);
+    if (mins < 5) return { online: true, label: 'অনলাইন' };
+    if (mins < 60) return { online: false, label: FS.toBn(mins) + ' মিনিট আগে' };
+    var hrs = Math.floor(mins / 60);
+    if (hrs < 24) return { online: false, label: FS.toBn(hrs) + ' ঘণ্টা আগে' };
+    var days = Math.floor(hrs / 24);
+    if (days < 30) return { online: false, label: FS.toBn(days) + ' দিন আগে' };
+    var mos = Math.floor(days / 30);
+    if (mos < 12) return { online: false, label: FS.toBn(mos) + ' মাস আগে' };
+    var yrs = Math.floor(mos / 12);
+    return { online: false, label: FS.toBn(yrs) + ' বছর আগে' };
   };
 
   FS.getApiUrl = function() {
@@ -224,7 +241,11 @@
     asset_invest: 'বিনিয়োগ / জমি মূলধন',
     asset_return: 'বিনিয়োগ মূলধন ফেরত',
     invest_profit: 'বিনিয়োগ / সম্পদ লাভ',
-    invest_loss: 'বিনিয়োগ / সম্পদ ক্ষতি'
+    invest_loss: 'বিনিয়োগ / সম্পদ ক্ষতি',
+    dividend_reinvest: 'লভ্যাংশ → মূলধনে যোগ',
+    dividend_cash: 'লভ্যাংশ নগদ উত্তোলন',
+    welfare_in: 'কল্যাণ তহবিল জমা',
+    welfare_out: 'কল্যাণ তহবিল সাহায্য'
   };
   FS.INCOME_SECTORS = ['ব্যাংক সুদ', 'ভাড়া আয়', 'সেবা / ফি আয়', 'ব্যবসায়িক আয়', 'ভর্তি ফি / অনুদান', 'অন্যান্য আয়'];
   FS.getChatSound = function() {

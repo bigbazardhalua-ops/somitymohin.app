@@ -221,6 +221,8 @@ function handleRespondMemberInvite_(user, body) {
   var ctx = openSomityById_(somityId);
   if (!ctx) return { ok: false, error: 'সমিতিটি আর সক্রিয় নেই' };
 
+  var limChkInv = checkSomityMemberLimit_(master, somityId);
+  if (!limChkInv.ok) return limChkInv;
   var mSh = ctx.ss.getSheetByName('Members');
   var already = findRowByCol_(mSh, 1, user.user_id) || findRowByCol_(mSh, 2, user.phone);
   if (!already) {

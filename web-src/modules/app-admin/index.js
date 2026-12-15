@@ -26,6 +26,7 @@
     if (!slot) return;
     if (activeTab === 'overview') renderOverviewFlags(slot, res);
     else if (activeTab === 'branches') renderBranches(slot, res);
+    else if (activeTab === 'users' && FS._AppAdminExt) FS._AppAdminExt.renderGlobalUsersTab(slot);
     else if (activeTab === 'handovers') renderHandoversTab(slot, res);
     else if (activeTab === 'restores') renderRestoresTab(slot, res);
     else if (activeTab === 'quotas') renderQuotasTab(slot, res);
@@ -60,6 +61,7 @@
         '<div class="seg-tabs">' +
           '<button class="seg-tab ' + (activeTab === 'overview' ? 'active' : '') + '" data-sat="overview">ফ্ল্যাগ</button>' +
           '<button class="seg-tab ' + (activeTab === 'branches' ? 'active' : '') + '" data-sat="branches">সমিতি</button>' +
+          '<button class="seg-tab ' + (activeTab === 'users' ? 'active' : '') + '" data-sat="users">ইউজার</button>' +
           '<button class="seg-tab ' + (activeTab === 'handovers' ? 'active' : '') + '" data-sat="handovers" id="sa-tab-ho">হ্যান্ডওভার</button>' +
           '<button class="seg-tab ' + (activeTab === 'restores' ? 'active' : '') + '" data-sat="restores" id="sa-tab-rst">রিস্টোর</button>' +
           '<button class="seg-tab ' + (activeTab === 'quotas' ? 'active' : '') + '" data-sat="quotas" id="sa-tab-qta">কোটা</button>' +
@@ -144,6 +146,15 @@
         '<div class="neo-card" style="margin-bottom:0;padding:12px;"><div class="muted">সক্রিয় সমিতি</div><strong style="font-size:18px;">' + FS.toBn(st.active_somities || 0) + ' টি</strong></div>' +
         '<div class="neo-card" style="margin-bottom:0;padding:12px;"><div class="muted">পেন্ডিং / স্থগিত</div><strong style="font-size:18px;color:var(--accent);">' + FS.toBn((st.pending_somities || 0) + (st.suspended_somities || 0)) + ' টি</strong></div>' +
       '</div>' +
+      '<div class="neo-card" style="padding:12px;">' +
+        '<div class="row-between" style="margin-bottom:8px;"><strong>লাইভ অ্যাক্টিভিটি ও গ্রোথ ড্যাশবোর্ড</strong><span class="badge badge-green">🟢 ' + FS.toBn(st.online_now || 0) + ' জন অনলাইন</span></div>' +
+        '<div class="grid-2">' +
+          '<div class="neo-inset" style="padding:8px;"><div class="muted">আজ অ্যাক্টিভ (DAU)</div><strong style="color:var(--accent-blue);">' + FS.toBn(st.dau || 0) + ' জন</strong></div>' +
+          '<div class="neo-inset" style="padding:8px;"><div class="muted">৭ দিনে (WAU)</div><strong>' + FS.toBn(st.wau || 0) + ' জন</strong></div>' +
+          '<div class="neo-inset" style="padding:8px;"><div class="muted">৩০ দিনে (MAU)</div><strong style="color:var(--accent-green);">' + FS.toBn(st.mau || 0) + ' জন</strong></div>' +
+          '<div class="neo-inset" style="padding:8px;"><div class="muted">নিষ্ক্রিয় সমিতি (৩০+ দিন)</div><strong style="color:var(--accent);">' + FS.toBn(st.inactive_somities_30d || 0) + ' টি</strong></div>' +
+        '</div>' +
+      '</div>' +
       '<div class="neo-card">' +
         '<h3 style="margin:0 0 8px;">গ্লোবাল ফিচার কন্ট্রোল (Kill-Switch)</h3>' +
         '<div class="muted" style="margin-bottom:10px;">এখান থেকে যেকোনো ফিচার পুরো অ্যাপের জন্য চালু বা বন্ধ করতে পারবেন।</div>' +
@@ -179,7 +190,7 @@
     slot.innerHTML =
       '<input id="sa-br-q" class="neo-input" value="' + FS.esc(somityQuery) + '" placeholder="সমিতির নাম, কোড বা মালিকের নম্বর খুঁজুন..." style="margin-bottom:10px;" />' +
       '<div class="chip-bar">' +
-        [['all', 'সব (' + FS.toBn(all.length) + ')'], ['active', 'সক্রিয়'], ['pending', 'পেন্ডিং'], ['suspended', 'স্থগিত']].map(function(c) {
+        [['all', 'সব (' + FS.toBn(all.length) + ')'], ['active', 'সক্রিয়'], ['inactive_30d', 'নিষ্ক্রিয় ৩০+ দিন'], ['pending', 'পেন্ডিং'], ['suspended', 'স্থগিত']].map(function(c) {
           return '<button class="chip-btn ' + (somityFilter === c[0] ? 'active' : '') + '" data-sbf="' + c[0] + '">' + c[1] + '</button>';
         }).join('') +
       '</div>' +
@@ -188,7 +199,8 @@
     function draw() {
       var q = somityQuery.toLowerCase();
       var list = all.filter(function(s) {
-        if (somityFilter !== 'all' && s.status !== somityFilter) return false;
+        if (somityFilter === 'inactive_30d' && !s.inactive_30d) return false;
+        else if (somityFilter !== 'all' && somityFilter !== 'inactive_30d' && s.status !== somityFilter) return false;
         if (!q) return true;
         return String(s.name || '').toLowerCase().indexOf(q) !== -1 ||
                String(s.invite_code || '').toLowerCase().indexOf(q) !== -1 ||
@@ -203,18 +215,27 @@
         var stBadge = s.status === 'active'
           ? '<span class="badge badge-green">সক্রিয়</span>'
           : (s.status === 'pending' ? '<span class="badge badge-blue">পেন্ডিং</span>' : '<span class="badge badge-coral">স্থগিত</span>');
+        var ownBadge = FS._AppAdminExt ? FS._AppAdminExt.presenceBadgeHtml(s.owner_last_active_at) : '';
+        var sMeta = s.meta || {};
+        var bkLbl = sMeta.last_backup_at ? FS.formatDateBn(sMeta.last_backup_at) : 'ব্যাকআপ নেই';
+        var limLbl = sMeta.max_members > 0 ? (' / লিমিট ' + FS.toBn(sMeta.max_members)) : '';
         return '<div class="neo-card">' +
           '<div class="row-between" style="align-items:flex-start;">' +
             '<div>' +
               '<div style="font-weight:700;font-size:15px;">' + FS.esc(s.name) + '</div>' +
-              '<div class="muted">কোড: <strong>' + FS.esc(s.invite_code) + '</strong> • সদস্য: ' + FS.toBn(s.member_count) + ' জন</div>' +
-              '<div class="muted">মালিক: ' + FS.esc(s.owner_label) + '</div>' +
+              '<div class="muted">কোড: <strong>' + FS.esc(s.invite_code) + '</strong> • সদস্য: ' + FS.toBn(s.member_count || 0) + limLbl + ' • অ্যাপ যুক্ত: ' + FS.toBn(s.app_linked_count || 0) + ' • 🟢 ' + FS.toBn(s.online_count || 0) + '</div>' +
+              '<div class="row-gap" style="margin-top:4px;gap:5px;"><span class="muted">মালিক: ' + FS.esc(s.owner_label) + '</span>' + ownBadge + '</div>' +
+              '<div class="muted" style="font-size:11.5px;margin-top:3px;">শেষ ব্যাকআপ: ' + FS.esc(bkLbl) + (sMeta.expiry_date ? (' • মেয়াদ: ' + FS.esc(sMeta.expiry_date)) : '') + '</div>' +
+              (sMeta.somity_notice ? '<div class="muted" style="font-size:11.5px;color:var(--accent-blue);margin-top:2px;">নোটিশ: ' + FS.esc(sMeta.somity_notice.slice(0, 60)) + '</div>' : '') +
+              (s.status === 'suspended' && sMeta.suspend_reason ? '<div class="muted" style="font-size:11.5px;color:var(--accent);margin-top:2px;">স্থগিত কারণ: ' + FS.esc(sMeta.suspend_reason) + '</div>' : '') +
             '</div>' +
             stBadge +
           '</div>' +
-          '<div class="row-gap" style="margin-top:10px;justify-content:flex-end;">' +
-            (s.status !== 'active' ? '<button class="btn btn-sm btn-green" data-sa-st="' + FS.esc(s.somity_id) + '" data-next="active">চালু / অ্যাপ্রুভ</button>' : '') +
-            (s.status === 'active' ? '<button class="btn btn-sm btn-danger" data-sa-st="' + FS.esc(s.somity_id) + '" data-next="suspended">স্থগিত করুন</button>' : '') +
+          '<div class="row-gap" style="margin-top:10px;justify-content:flex-end;gap:6px;">' +
+            '<button class="btn btn-sm btn-blue" data-sa-susers="' + FS.esc(s.somity_id) + '">সদস্য ও অ্যাক্টিভিটি</button>' +
+            '<button class="btn btn-sm" data-sa-smeta="' + FS.esc(s.somity_id) + '">প্ল্যান/নোটিশ</button>' +
+            (s.status !== 'active' ? '<button class="btn btn-sm btn-green" data-sa-st="' + FS.esc(s.somity_id) + '" data-next="active">চালু</button>' : '') +
+            (s.status === 'active' ? '<button class="btn btn-sm btn-danger" data-sa-st="' + FS.esc(s.somity_id) + '" data-next="suspended">স্থগিত</button>' : '') +
             '<button class="btn btn-sm btn-blue" data-sa-rb="' + FS.esc(s.somity_id) + '">শিট বিল্ড</button>' +
             '<button class="btn btn-sm btn-gold" data-sa-bk="' + FS.esc(s.somity_id) + '">ব্যাকআপ</button>' +
           '</div>' +
@@ -242,9 +263,39 @@
         };
       }
 
+      box.querySelectorAll('[data-sa-susers]').forEach(function(b) {
+        b.onclick = function() {
+          var sObj = all.find(function(x) { return x.somity_id === b.getAttribute('data-sa-susers'); });
+          if (sObj && FS._AppAdminExt) FS._AppAdminExt.openSomityUsersModal(sObj);
+        };
+      });
+      box.querySelectorAll('[data-sa-smeta]').forEach(function(b) {
+        b.onclick = function() {
+          var sObj = all.find(function(x) { return x.somity_id === b.getAttribute('data-sa-smeta'); });
+          if (sObj && FS._AppAdminExt) FS._AppAdminExt.openSomityMetaModal(sObj);
+        };
+      });
       box.querySelectorAll('[data-sa-st]').forEach(function(b) {
         b.onclick = async function() {
-          var res = await FS.Api.call('admin_set_somity_status', { somity_id: b.getAttribute('data-sa-st'), status: b.getAttribute('data-next') });
+          var sid = b.getAttribute('data-sa-st');
+          var nextSt = b.getAttribute('data-next');
+          if (nextSt === 'suspended') {
+            FS.UI.openModal('সমিতি স্থগিত করুন',
+              '<label class="field-lbl">স্থগিত করার কারণ (সদস্যরা অ্যাপে দেখতে পাবেন)</label>' +
+              '<input id="sa-susp-rsn" class="neo-input" placeholder="যেমন: নিয়ম ভঙ্গ / সাবস্ক্রিপশন নবায়ন বাকি" />' +
+              '<button id="btn-sa-susp-ok" class="btn btn-danger" style="width:100%;margin-top:12px;">স্থগিত নিশ্চিত করুন</button>',
+              function() {
+                document.getElementById('btn-sa-susp-ok').onclick = async function() {
+                  var rsn = document.getElementById('sa-susp-rsn').value.trim();
+                  var res = await FS.Api.call('admin_set_somity_status', { somity_id: sid, status: 'suspended', suspend_reason: rsn });
+                  FS.UI.toast(res.ok ? res.message : (res.error || 'ব্যর্থ'));
+                  if (res.ok) { FS.UI.closeModal(); FS.AppAdmin.render(document.getElementById('view-app-admin'), true); }
+                };
+              }
+            );
+            return;
+          }
+          var res = await FS.Api.call('admin_set_somity_status', { somity_id: sid, status: nextSt });
           FS.UI.toast(res.ok ? res.message : (res.error || 'ব্যর্থ'));
           if (res.ok) FS.AppAdmin.render(document.getElementById('view-app-admin'), true);
         };
@@ -288,6 +339,12 @@
         '<button id="btn-sa-bcast" class="btn btn-gold" style="width:100%;margin-top:10px;">ব্রডকাস্ট আপডেট করুন</button>' +
       '</div>' +
       '<div class="neo-card">' +
+        '<h3 style="margin:0 0 8px;">বাংলা ভিডিও টিউটোরিয়াল লিংক (২–৩ মিনিট)</h3>' +
+        '<div class="muted" style="margin-bottom:8px;">YouTube বা Google Drive ভিডিও লিংক দিলে লগইন সাহায্য ও অ্যাকাউন্ট মেনুতে "ভিডিও টিউটোরিয়াল দেখুন" বাটন দেখাবে।</div>' +
+        '<input id="sa-tut-url" type="url" class="neo-input" value="' + FS.esc(cfg.tutorial_video_url || '') + '" placeholder="https://youtu.be/..." />' +
+        '<button id="btn-sa-tut" class="btn btn-blue" style="width:100%;margin-top:10px;">ভিডিও গাইড লিংক সেভ করুন</button>' +
+      '</div>' +
+      '<div class="neo-card">' +
         '<h3 style="margin:0 0 8px;">ইন-অ্যাপ APK আপডেট কন্ট্রোল</h3>' +
         '<div class="neo-inset muted" style="margin-bottom:8px;font-size:12px;">GitHub Actions থেকে <strong>public</strong> বিল্ড দিলেই নতুন APK অটো Drive-এ আপলোড হয়ে নিচের ভার্সন ও লিংক নিজে থেকেই আপডেট হয়ে যাবে। চাইলে এখান থেকেও Optional / Mandatory বদলাতে পারবেন।</div>' +
         '<div class="grid-2">' +
@@ -303,6 +360,10 @@
 
     document.getElementById('btn-sa-bcast').onclick = async function() {
       var res = await FS.Api.call('admin_update_config', { app_config: { broadcast_notice: document.getElementById('sa-bcast').value.trim() } });
+      FS.UI.toast(res.ok ? res.message : (res.error || 'ব্যর্থ'));
+    };
+    document.getElementById('btn-sa-tut').onclick = async function() {
+      var res = await FS.Api.call('admin_update_config', { app_config: { tutorial_video_url: document.getElementById('sa-tut-url').value.trim() } });
       FS.UI.toast(res.ok ? res.message : (res.error || 'ব্যর্থ'));
     };
     document.getElementById('btn-sa-apk').onclick = async function() {
@@ -322,7 +383,9 @@
 
   function renderSystemTools(slot, data) {
     var curUrl = FS.getApiUrl();
+    var healthHtml = FS._AppAdminExt ? FS._AppAdminExt.renderServerHealthHtml(data) : '';
     slot.innerHTML =
+      healthHtml +
       '<div class="neo-card">' +
         '<h3 style="margin:0 0 6px;">১-ক্লিক শিট ফিক্সার ও মাস্টার ব্যাকআপ</h3>' +
         '<div class="muted" style="margin-bottom:12px;">Google Sheets-এ পিরিয়ড তারিখ হয়ে গেলে, সদস্য নম্বর #1 হয়ে গেলে বা নতুন কলাম মিসিং থাকলে ১-ক্লিকে সব সমিতির শিট রিপেয়ার হবে।</div>' +
@@ -365,6 +428,14 @@
         '</div>';
       })();
 
+    if (document.getElementById('btn-sa-keepwarm')) {
+      document.getElementById('btn-sa-keepwarm').onclick = async function() {
+        var curKw = !!(data && data.server_health && data.server_health.keep_warm_active);
+        var r = await FS.Api.call('admin_toggle_keep_warm', { enable: !curKw });
+        FS.UI.toast(r.ok ? r.message : (r.error || 'ব্যর্থ'));
+        if (r.ok) FS.AppAdmin.render(document.getElementById('view-app-admin'), true);
+      };
+    }
     if (document.getElementById('btn-sa-clear-crash')) {
       document.getElementById('btn-sa-clear-crash').onclick = async function() {
         var r = await FS.Api.call('admin_crash_logs_clear', {});

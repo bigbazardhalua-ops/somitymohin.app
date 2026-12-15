@@ -106,12 +106,14 @@ function saveSmart8SlotBackup_(ctx, user, explicitPrefix) {
 
   pruneSmartBackupSlots_(bkFolder, p);
 
+  var bkTs = Date.now();
+  try { patchSomityMeta_(getMasterSS_(), ctx.somity_id, { last_backup_at: bkTs }); clearAdminOverviewCache_(); } catch (eB) {}
   return {
     ok: true,
     file_id: primaryFile.getId(),
     file_name: todaySlotName,
     slot_type: 'today_6h',
-    created_at: Date.now(),
+    created_at: bkTs,
     message: 'স্মার্ট ব্যাকআপ সংরক্ষিত হয়েছে (' + todaySlotName + ') ✓'
   };
 }

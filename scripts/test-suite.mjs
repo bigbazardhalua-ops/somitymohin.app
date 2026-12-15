@@ -1123,7 +1123,263 @@ async function run() {
   const chActV214 = fs.readFileSync('web-src/modules/chat/actions.js', 'utf8');
   assert(chActV214.includes('btn-cs-del-me') && chActV214.includes('btn-cs-unsend') && chActV214.includes('btn-cs-edit') && chActV214.includes('openImageLightbox'), 'Chat actions provide multi-select bar with Delete for Me, Delete for Everyone, 15m Edit & Lightbox');
 
-  console.log(`✅ ALL ${passed}/${passed} v2.1.4 TESTS PASSED (Messenger-Style Chat + MessagingStyle + Status Bar Auto-Clear + Direct DM Deep-Link + Multi-Select Delete/Edit + Cloud Clear Chat + 3-File Split).`);
+  // === SECTION 29: v2.1.5 App Admin Live Presence, Per-Somity Activity, Global User Control, Targeted Meta/Limits & Server Health ===
+  // 29.1 Shared FS.formatLastActiveBn relative Bangla labels
+  assert(FS.formatLastActiveBn(0).online === false && FS.formatLastActiveBn(0).label === 'এখনো লগইন করেনি', 'formatLastActiveBn handles never-logged-in user');
+  assert(FS.formatLastActiveBn(Date.now() - 60000).online === true && FS.formatLastActiveBn(Date.now() - 60000).label === 'অনলাইন', 'formatLastActiveBn marks <5m as Online');
+  assert(FS.formatLastActiveBn(Date.now() - 12 * 60000).label.includes('মিনিট আগে'), 'formatLastActiveBn formats minutes ago');
+  assert(FS.formatLastActiveBn(Date.now() - 3 * 86400000).label.includes('দিন আগে'), 'formatLastActiveBn formats days ago');
+  assert(FS.formatLastActiveBn(Date.now() - 65 * 86400000).label.includes('মাস আগে'), 'formatLastActiveBn formats months ago');
+
+  // 29.2 Super Admin Overview Growth Stats + Per-Somity Online/Activity + Server Health & Keep-Warm Toggle
+  await FS.Auth.logout(true);
+  await FS.Auth.login('01820906716', '9999'); // Super Admin
+  const ov215 = await FS.Api.call('admin_overview', {});
+  assert(ov215.ok && ov215.stats.online_now >= 1 && ov215.stats.dau >= 1 && !!ov215.server_health && ov215.server_health.props_limit_kb === 500, 'admin_overview returns online_now, DAU/WAU/MAU & server_health');
+  const somAInfo = ov215.somities.find(s => s.somity_id === sidA);
+  assert(somAInfo && somAInfo.app_linked_count >= 1 && typeof somAInfo.owner_last_active_at === 'number' && typeof somAInfo.online_count === 'number', 'Overview somity card includes owner_last_active_at, app_linked_count & online_count');
+
+  const kwOn = await FS.Api.call('admin_toggle_keep_warm', { enable: true });
+  assert(kwOn.ok && kwOn.keep_warm_active === true, 'Super Admin toggled Keep-Warm trigger ON');
+
+  // 29.3 Per-Somity Users & Activity List (Zero extra Sheet openById!)
+  const suRes = await FS.Api.call('admin_somity_users', { somity_id: sidA });
+  assert(suRes.ok && suRes.total_members >= 2 && suRes.users.some(u => u.role === 'owner' && u.last_active_at > 0), 'admin_somity_users returns per-member last_active_at & online status');
+
+  // 29.4 Global Users Search, Force Logout & Emergency Temp PIN Reset
+  const ulRes = await FS.Api.call('admin_users_list', { query: '01711000002', filter: 'all' });
+  assert(ulRes.ok && ulRes.users.length === 1 && ulRes.users[0].somities.length >= 1, 'admin_users_list searches user & lists all somities/roles');
+  const targetUidB = ulRes.users[0].user_id;
+  const flRes = await FS.Api.call('admin_user_force_logout', { target_user_id: targetUidB });
+  assert(flRes.ok, 'Super Admin force-logged-out target user');
+  const emerPinH = await FS.Auth.hashPin('01711000002', '6789');
+  const tpRes = await FS.Api.call('admin_user_temp_pin', { target_user_id: targetUidB, temp_pin: '6789', temp_pin_hash: emerPinH });
+  assert(tpRes.ok && tpRes.target_phone === '01711000002', 'Super Admin set emergency temporary PIN');
+
+  await FS.Auth.logout(true);
+  const logEmerB = await FS.Auth.login('01711000002', '6789');
+  assert(logEmerB.ok && logEmerB.must_change_pin === true, 'Target user logs in with emergency temp PIN & must_change_pin=true is enforced');
+  const chBackB = await FS.Auth.changePin('6789', '5678', 'কুমিল্লা');
+  assert(chBackB.ok && FS.Auth.getSession().must_change_pin === false, 'Target user changed emergency PIN back cleanly');
+
+  // 29.5 Targeted Somity Notice, Expiry Date & Max Members Limit Enforcement
+  await FS.Auth.logout(true);
+  await FS.Auth.login('01820906716', '9999'); // Super Admin
+  const metaSave = await FS.Api.call('admin_set_somity_meta', {
+    somity_id: sidA, somity_notice: 'আপনার সমিতির বার্ষিক যাচাই সম্পন্ন ✓', max_members: 2, expiry_date: '2026-12-20'
+  });
+  assert(metaSave.ok && metaSave.meta.max_members === 2 && metaSave.meta.somity_notice.includes('বার্ষিক'), 'Super Admin saved targeted somity notice, max_members & expiry_date');
+
+  await FS.Auth.logout(true);
+  await FS.Auth.login('01711000001', '1234'); // Owner A
+  const pullMeta29 = await FS.Api.call('sync_pull', { somity_id: sidA, since_ts: 0 });
+  assert(pullMeta29.ok && pullMeta29.somity_meta && pullMeta29.somity_meta.somity_notice.includes('বার্ষিক'), 'sync_pull delivers targeted somity_meta to Somity Home');
+  const overLimitAdd = await FS.Api.call('member_add_shadow', { somity_id: sidA, name: 'অতিরিক্ত সদস্য', phone: '01799000111', shares: 1 });
+  assert(!overLimitAdd.ok && overLimitAdd.error.includes('সীমা'), 'max_members plan limit blocks adding members beyond quota');
+  await FS.Auth.logout(true);
+  await FS.Auth.login('01820906716', '9999');
+  await FS.Api.call('admin_set_somity_meta', { somity_id: sidA, max_members: 0 });
+
+  // 29.6 Static Verification of v2.1.5 Modular App Admin Files, Presence Tracking & Somity Home Banners
+  assert(fs.existsSync('web-src/modules/app-admin/users-activity.js'), 'Modular app-admin/users-activity.js exists');
+  assert(typeof FS._AppAdminExt.openSomityUsersModal === 'function' && typeof FS._AppAdminExt.renderGlobalUsersTab === 'function', 'FS._AppAdminExt wired cleanly');
+  const aaIdxV215 = fs.readFileSync('web-src/modules/app-admin/index.js', 'utf8');
+  assert(aaIdxV215.includes('data-sat="users"') && aaIdxV215.includes('data-sa-susers') && aaIdxV215.includes('data-sa-smeta') && aaIdxV215.includes('btn-sa-keepwarm'), 'App Control Center includes Users tab, Somity Activity, Plan/Notice & Keep-Warm controls');
+  const shV215 = fs.readFileSync('web-src/modules/somity-home/index.js', 'utf8');
+  assert(shV215.includes('somMeta.somity_notice') && shV215.includes('somMeta.expiry_date'), 'Somity Home displays targeted App-Admin notice & expiry reminder');
+  const codeV215 = fs.readFileSync('gas/Code.gs', 'utf8');
+  assert(codeV215.includes('function touchUserPresence_') && codeV215.includes('function checkSomityMemberLimit_') && codeV215.includes('last_active_at'), 'GAS implements hybrid Cache+15m Sheet presence tracking & member limit check');
+
+  // === SECTION 30: v2.1.6 F-04 Inspired Home Redesign (4 KPIs, 5 Hubs, Per-Share Profit, Sector List, 13 Metrics, Countdown), Direct Bank Sync, Capital/12m PDF & Inline 5-Point Audit ===
+  // 30.1 FS._HomeHubs.computeExtended & computeDueCountdown
+  await FS.Auth.logout(true);
+  await FS.Auth.login('01711000001', '1234'); // Owner A
+  const pull30 = await FS.Api.call('sync_pull', { somity_id: sidA, since_ts: 0 });
+  const calc30 = FS.LedgerCalc.compute(pull30);
+  const ext30 = FS._HomeHubs.computeExtended(pull30, calc30);
+  assert(ext30.totalShares > 0 && typeof ext30.profitPerShare === 'number' && typeof ext30.profitPerLakh === 'number', 'FS._HomeHubs computes totalShares, profitPerShare & profitPerLakh cleanly');
+  assert(Array.isArray(ext30.sectorList) && ext30.countdown && ext30.countdown.daysLeft >= 0 && ext30.countdown.daysLeft <= 31, 'FS._HomeHubs computes live sectorList & next installment countdown');
+
+  // 30.2 Direct Bank Account Deposit via ledger_add(account_type='bank', bank_id) updates specific Bank balance & reverses on ledger_void while preserving Double-Entry!
+  const bkAcc30 = await FS.Api.call('bank_account_save', { somity_id: sidA, bank_name: 'ইসলামী ব্যাংক টেস্ট', branch: 'মিরপুর', acct_last4: '8899', opening_balance: 10000 });
+  assert(bkAcc30.ok && !!bkAcc30.bank_id, 'Created test bank account for direct deposit sync');
+  await FS.Api.call('sync_push', {
+    somity_id: sidA,
+    ops: [{
+      client_uuid: 'OP_DIRECT_BANK_216',
+      kind: 'ledger_add',
+      payload: { member_id: 'M_001', type: 'deposit', amount: 2500, account_type: 'bank', bank_id: bkAcc30.bank_id, period: FS.curPeriod(), note: 'সরাসরি ব্যাংক জমা' }
+    }]
+  });
+  const pullBkAfter = await FS.Api.call('sync_pull', { somity_id: sidA, since_ts: 0 });
+  const balMapAfter = FS.BankInvest.computeBankBalances(pullBkAfter);
+  assert(balMapAfter[bkAcc30.bank_id] === 12500, 'Direct bank deposit automatically increments specific bank account balance (+2500 -> 12500)');
+  assert(FS.LedgerCalc.compute(pullBkAfter).doubleEntryOk, 'Double-entry stays 100% exact after direct bank deposit');
+
+  const directTx30 = pullBkAfter.ledger.find(t => t.client_uuid === 'OP_DIRECT_BANK_216');
+  await FS.Api.call('sync_push', {
+    somity_id: sidA,
+    ops: [{ client_uuid: 'OP_VOID_BANK_216', kind: 'ledger_void', payload: { tx_id: directTx30.tx_id, reason: 'টেস্ট রিভার্সাল' } }]
+  });
+  const pullBkVoid = await FS.Api.call('sync_pull', { somity_id: sidA, since_ts: 0 });
+  assert(FS.BankInvest.computeBankBalances(pullBkVoid)[bkAcc30.bank_id] === 10000, 'Voiding direct bank deposit cleanly reverses specific bank account balance back to 10000');
+
+  // 30.3 Static Verification of v2.1.6 Modular Home Hubs, Bank Picker, Report PDF & Inline 5-Point Audit Checklist
+  assert(fs.existsSync('web-src/modules/somity-home/hubs.js'), 'Modular somity-home/hubs.js exists');
+  const hubsV216 = fs.readFileSync('web-src/modules/somity-home/hubs.js', 'utf8');
+  assert(hubsV216.includes('kpi-grid-4') && hubsV216.includes('home-hub') && hubsV216.includes('শেয়ার প্রতি লাভ') && hubsV216.includes('প্রতি ১ লক্ষ টাকা জমায় লাভ') && hubsV216.includes('সমিতির বর্তমান বিনিয়োগের খাত') && hubsV216.includes('সব সূচক (১৩টি বিস্তারিত মেট্রিক)') && hubsV216.includes('আগামী কিস্তির শেষ তারিখ') && hubsV216.includes('hm-quick-backup'), 'Home hubs render 4 KPIs, 5 collapsible hubs, per-share/per-lakh profit, sector investments, 13 metrics, countdown & backup reminder');
+  const lgV216 = fs.readFileSync('web-src/modules/ledger/index.js', 'utf8');
+  assert(lgV216.includes('tx-bank-wrap') && lgV216.includes('tx-bank-id'), 'Ledger Add Entry supports selecting a specific bank account when bank wallet is chosen');
+  const saJsV216 = fs.readFileSync('web-src/modules/ledger/schemes-audit.js', 'utf8');
+  assert(saJsV216.includes('FS.ProTools.runValidationChecks') && saJsV216.includes('স্বয়ংক্রিয় ৫-পয়েন্ট হিসাব যাচাই'), 'Audit tab embeds live 5-point validation checklist via shared FS.ProTools helper');
+  const repV216 = fs.readFileSync('web-src/modules/reports/index.js', 'utf8');
+  assert(repV216.includes('btn-rc-pdf') && repV216.includes('btn-ms-pdf') && repV216.includes('সর্বমোট সম্পদ'), 'Reports Center supports Full Capital Breakdown PDF & 12-Month Member Statement PDF');
+
+  // === SECTION 31: v2.1.7 Maker-Checker 2-Person Approval, Dividend Reinvest vs Cash, Welfare Fund & Document Vault ===
+  // 31.1 Maker-Checker: Owner sets limit 5000 -> Cashier/Admin B submits 6000 expense -> queued pending -> B cannot self-approve -> Owner approves -> executes with 100% Double-Entry!
+  await FS.Auth.logout(true);
+  await FS.Auth.login('01711000001', '1234'); // Owner A
+  const setMc = await FS.Api.call('somity_update_settings', {
+    somity_id: sidA,
+    settings: { maker_checker_limit: 5000, modules: { tan_somity: true, dps_fdr: true, officer_mode: true, office_finance: true, investments_land: true, welfare_fund: true, doc_vault: true } }
+  });
+  assert(setMc.ok && setMc.settings.maker_checker_limit === 5000 && setMc.settings.modules.welfare_fund === true, 'Owner enabled Maker-Checker limit (5000) & Welfare Fund module');
+  await FS.Api.call('member_update', { somity_id: sidA, member_id: shadowMid, role: 'admin' });
+
+  await FS.Auth.logout(true);
+  await FS.Auth.login('01711000002', '5678'); // Admin B (non-Owner Maker)
+  await FS.Api.call('sync_push', {
+    somity_id: sidA,
+    ops: [{ client_uuid: 'OP_MC_BIG_EXP_217', kind: 'ledger_add', payload: { type: 'office_expense', amount: 6000, account_type: 'cash', period: FS.curPeriod(), note: 'বড় অফিস আসবাব ক্রয়' } }]
+  });
+  const pullMcB = await FS.Api.call('sync_pull', { somity_id: sidA, since_ts: 0 });
+  const mcPendingItem = (pullMcB.governance || []).find(g => g.kind === 'maker_checker' && g.status === 'pending');
+  assert(!!mcPendingItem && !pullMcB.ledger.some(t => t.client_uuid === 'OP_MC_BIG_EXP_217'), 'Large expense >= limit by non-owner is queued in Maker-Checker instead of direct ledger write');
+  const badSelfMc = await FS.Api.call('maker_checker_review', { somity_id: sidA, gov_id: mcPendingItem.gov_id, decision: 'approve' });
+  assert(!badSelfMc.ok, 'Maker is strictly blocked from self-approving own large transaction');
+
+  await FS.Auth.logout(true);
+  await FS.Auth.login('01711000001', '1234'); // Owner A (Checker)
+  const okMcApp = await FS.Api.call('maker_checker_review', { somity_id: sidA, gov_id: mcPendingItem.gov_id, decision: 'approve', admin_note: 'ভাউচার যাচাইকৃত' });
+  assert(okMcApp.ok && okMcApp.status === 'approved' && !!okMcApp.executed_ref, 'Owner approved & executed Maker-Checker transaction cleanly');
+  const pullAfterMc = await FS.Api.call('sync_pull', { somity_id: sidA, since_ts: 0 });
+  assert(FS.LedgerCalc.compute(pullAfterMc).doubleEntryOk, 'Double-entry stays 100% exact after Maker-Checker execution');
+  await FS.Api.call('member_update', { somity_id: sidA, member_id: shadowMid, role: 'member' });
+
+  // 31.2 Welfare / Emergency Fund: Completely isolated from Member Savings & Net Profit, yet 100% Double-Entry Exact!
+  const beforeWf = FS.LedgerCalc.compute(pullAfterMc);
+  await FS.Api.call('sync_push', {
+    somity_id: sidA,
+    ops: [
+      { client_uuid: 'OP_WF_IN_217', kind: 'ledger_add', payload: { member_id: 'M_001', type: 'welfare_in', amount: 1500, account_type: 'cash', period: FS.curPeriod(), note: 'কল্যাণ চাঁদা' } },
+      { client_uuid: 'OP_WF_OUT_217', kind: 'ledger_add', payload: { member_id: shadowMid, type: 'welfare_out', amount: 500, account_type: 'cash', period: FS.curPeriod(), note: 'চিকিৎসা সাহায্য' } }
+    ]
+  });
+  const pullAfterWf = await FS.Api.call('sync_pull', { somity_id: sidA, since_ts: 0 });
+  const afterWf = FS.LedgerCalc.compute(pullAfterWf);
+  assert(afterWf.welfareBalance === 1000 && afterWf.totalSavings === beforeWf.totalSavings && afterWf.netProfit === beforeWf.netProfit && afterWf.doubleEntryOk, 'Welfare Fund (+1500 -500 = 1000) is isolated from member shares/netProfit & keeps Double-Entry 100% exact');
+
+  // 31.3 Dividend Distribution with Per-Member Reinvest vs Cash Payout (100% Double-Entry Exact!)
+  const beforeDiv217 = FS.LedgerCalc.compute(pullAfterWf);
+  await FS.Api.call('sync_push', {
+    somity_id: sidA,
+    ops: [{
+      client_uuid: 'OP_DIV_SPLIT_217',
+      kind: 'dividend_distribute',
+      payload: { per_share_amount: 100, period: FS.curPeriod(), mode: 'reinvest', account_type: 'cash', member_modes: { M_001: 'reinvest', [shadowMid]: 'cash' } }
+    }]
+  });
+  const pullAfterDiv = await FS.Api.call('sync_pull', { somity_id: sidA, since_ts: 0 });
+  const afterDiv = FS.LedgerCalc.compute(pullAfterDiv);
+  assert(afterDiv.memberPrincipal['M_001'] > beforeDiv217.memberPrincipal['M_001'], 'Reinvest dividend grows member capital/principal');
+  assert(afterDiv.totalDividendCash > 0 && afterDiv.wallets.cash < beforeDiv217.wallets.cash && afterDiv.doubleEntryOk, 'Cash payout dividend deducts wallet & preserves 100% exact Double-Entry');
+
+  // 31.4 Document Vault: Public doc visible to Regular Member, Committee-only doc strictly hidden!
+  const docPub = await FS.Api.call('doc_vault_save', { somity_id: sidA, title: 'সমিতি নিবন্ধন সনদ', category: 'সমিতি নিবন্ধন', doc_url: 'https://drive.google.com/file/d/sample/view', visibility: 'members' });
+  const docPriv = await FS.Api.call('doc_vault_save', { somity_id: sidA, title: 'গোপন কমিটি অডিট নোট', category: 'অন্যান্য দলিল', visibility: 'committee' });
+  assert(docPub.ok && docPriv.ok, 'Owner saved public & committee-only documents in Vault');
+
+  await FS.Auth.logout(true);
+  await FS.Auth.login('01711000002', '5678'); // Regular Member B
+  const pullMemVault = await FS.Api.call('sync_pull', { somity_id: sidA, since_ts: 0 });
+  assert(pullMemVault.governance.some(g => g.gov_id === docPub.gov_id) && !pullMemVault.governance.some(g => g.gov_id === docPriv.gov_id) && !pullMemVault.governance.some(g => g.kind === 'maker_checker'), 'Regular member sees ONLY member-visible Document Vault items (zero committee/maker_checker leaks)');
+  assert(!pullMemVault.ledger.some(t => t.type === 'dividend_cash' && t.member_id !== shadowMid && t.member_id !== '__OTHER_MEMBER__'), 'dividend_cash remains privacy-anonymized for other members');
+
+  // 31.5 Static Verification of v2.1.7 Modular Trust-Vault, Settings, Governance & Ledger Hooks
+  assert(fs.existsSync('web-src/modules/governance/trust-vault.js'), 'Modular governance/trust-vault.js exists');
+  assert(typeof FS._TrustVault.renderMakerCheckerQueue === 'function' && typeof FS._TrustVault.renderWelfareFund === 'function' && typeof FS._TrustVault.renderDocumentVault === 'function', 'FS._TrustVault exports all 3 modules cleanly');
+  const psV217 = fs.readFileSync('web-src/modules/members-policy/policy-settings.js', 'utf8');
+  assert(psV217.includes('st-mc-limit') && psV217.includes('welfare_fund') && psV217.includes('doc_vault'), 'Settings includes Maker-Checker threshold & Welfare/Vault module toggles');
+  const saV217 = fs.readFileSync('web-src/modules/ledger/schemes-audit.js', 'utf8');
+  assert(saV217.includes('div-global-mode') && saV217.includes('data-div-mode') && saV217.includes('div-acc'), 'Dividend UI supports per-member Reinvest vs Cash Payout & wallet selection');
+
+  // === SECTION 32: v2.1.8 Meeting Schedule + RSVP (Mandatory Absence Reason) + Member Q&A, Receipt Verifier, Loan Calculator, AGM Report Book PDF & Tutorial Video URL ===
+  // 32.1 Owner schedules an upcoming meeting -> Member B RSVPs 'no' (blocked without reason, succeeds with reason) -> Member B asks question -> Owner answers -> Member B sees all on sync_pull!
+  await FS.Auth.logout(true);
+  await FS.Auth.login('01711000001', '1234'); // Owner A
+  const schedMt = await FS.Api.call('meeting_save', {
+    somity_id: sidA, meet_no: 'MT-2026-12', meet_date: '2026-12-25', meet_time: 'রাত ৮:৩০',
+    venue: 'সমিতি অফিস', meet_type: 'মাসিক', status: 'আসন্ন', agenda: 'বার্ষিক লভ্যাংশ ও নতুন বিনিয়োগ পর্যালোচনা'
+  });
+  assert(schedMt.ok && !!schedMt.gov_id, 'Owner scheduled upcoming meeting with time, venue & agenda');
+  const ownRsvpYes = await FS.Api.call('meeting_rsvp', { somity_id: sidA, gov_id: schedMt.gov_id, rsvp_status: 'yes' });
+  assert(ownRsvpYes.ok && ownRsvpYes.yes_count === 1, 'Owner confirmed attendance (yes)');
+
+  await FS.Auth.logout(true);
+  await FS.Auth.login('01711000002', '5678'); // Member B
+  const pullMtB = await FS.Api.call('sync_pull', { somity_id: sidA, since_ts: 0 });
+  assert(pullMtB.governance.some(g => g.gov_id === schedMt.gov_id && g.status === 'আসন্ন'), 'Regular member receives upcoming meeting on sync_pull');
+  const badNoRsn = await FS.Api.call('meeting_rsvp', { somity_id: sidA, gov_id: schedMt.gov_id, rsvp_status: 'no', reason: '' });
+  assert(!badNoRsn.ok, 'RSVP "no" strictly requires an absence reason');
+  const okNoRsn = await FS.Api.call('meeting_rsvp', { somity_id: sidA, gov_id: schedMt.gov_id, rsvp_status: 'no', reason: 'অফিসের কাজে ঢাকার বাইরে থাকব' });
+  assert(okNoRsn.ok && okNoRsn.rsvp_status === 'no', 'Member B submitted RSVP "no" with absence reason');
+  const qSub = await FS.Api.call('meeting_question_add', { somity_id: sidA, gov_id: schedMt.gov_id, question: 'আগামী বছর কি নতুন জমি কেনার পরিকল্পনা আছে?' });
+  assert(qSub.ok && !!qSub.q_id, 'Member B submitted pre-meeting question cleanly');
+
+  await FS.Auth.logout(true);
+  await FS.Auth.login('01711000001', '1234'); // Owner A answers question
+  const qAns = await FS.Api.call('meeting_question_add', { somity_id: sidA, gov_id: schedMt.gov_id, q_id: qSub.q_id, answer: 'হ্যাঁ, মিটিংয়ে বাজেট প্রস্তাব করা হবে।' });
+  assert(qAns.ok, 'Owner replied to member pre-meeting question');
+
+  // 32.2 Receipt Authenticity Verifier (valid by ID, valid by VRF code, voided detection, fake detection)
+  const pullVrf = await FS.Api.call('sync_pull', { somity_id: sidA, since_ts: 0 });
+  const goodTx32 = pullVrf.ledger.find(t => String(t.is_voided) !== 'yes');
+  const voidTx32 = pullVrf.ledger.find(t => String(t.is_voided) === 'yes');
+  const goodCode32 = FS.Reports.computeReceiptCode(goodTx32);
+  assert(goodCode32.startsWith('VRF-'), 'FS.Reports.computeReceiptCode generates VRF- verification code');
+  const vrfById = FS._DayTools.verifyReceiptInState(pullVrf, goodTx32.tx_id);
+  const vrfByCode = FS._DayTools.verifyReceiptInState(pullVrf, goodCode32);
+  const vrfFake = FS._DayTools.verifyReceiptInState(pullVrf, 'TX_FAKE_999999');
+  assert(vrfById.found && vrfById.valid && vrfByCode.found && vrfByCode.valid, 'Receipt Verifier validates authentic receipts by TX ID & VRF code');
+  assert(!vrfFake.found && !vrfFake.valid, 'Receipt Verifier rejects fake receipt IDs');
+  if (voidTx32) {
+    const vrfVoid = FS._DayTools.verifyReceiptInState(pullVrf, voidTx32.tx_id);
+    assert(vrfVoid.found && !vrfVoid.valid && vrfVoid.voided, 'Receipt Verifier flags voided receipts cleanly');
+  }
+
+  // 32.3 Offline Loan EMI Calculator
+  const emi32 = FS._DayTools.computeLoanEmi(20000, 10, 10);
+  assert(emi32.totalProfit === 2000 && emi32.totalPayable === 22000 && emi32.monthlyEmi === 2200, 'Offline Loan EMI Calculator computes exact profit, total payable & monthly EMI');
+
+  // 32.4 Super Admin Tutorial Video URL Config
+  await FS.Auth.logout(true);
+  await FS.Auth.login('01820906716', '9999'); // Super Admin
+  const badTut = await FS.Api.call('admin_update_config', { app_config: { tutorial_video_url: 'javascript:alert(1)' } });
+  assert(!badTut.ok, 'Tutorial video URL rejects non-http/https schemes');
+  const okTut = await FS.Api.call('admin_update_config', { app_config: { tutorial_video_url: 'https://youtu.be/friends_somity_guide' } });
+  assert(okTut.ok && okTut.app_config.tutorial_video_url === 'https://youtu.be/friends_somity_guide', 'Super Admin saved Tutorial Video URL cleanly');
+
+  // 32.5 Static Verification of v2.1.8 Modular Day-Tools, AGM Report Book & Tutorial Video Links
+  assert(fs.existsSync('web-src/modules/governance/day-tools.js'), 'Modular governance/day-tools.js exists');
+  assert(typeof FS.Reports.openAgmReportBookModal === 'function' && typeof FS._DayTools.openLoanCalculatorModal === 'function' && typeof FS._DayTools.openReceiptVerifierModal === 'function', 'AGM Report Book, Loan Calculator & Receipt Verifier exported cleanly');
+  const dtV218 = fs.readFileSync('web-src/modules/governance/day-tools.js', 'utf8');
+  assert(dtV218.includes('hm-rsvp-yes') && dtV218.includes('hm-rsvp-no') && dtV218.includes('mr-reason') && dtV218.includes('mq-new-inp'), 'Meeting RSVP supports attendance, mandatory absence reason & pre-meeting questions');
+  const repV218 = fs.readFileSync('web-src/modules/reports/index.js', 'utf8');
+  assert(repV218.includes('openAgmReportBookModal') && repV218.includes('btn-agm-do-print') && repV218.includes('btn-rc-agm-book'), 'Reports Center includes 1-click printable Annual AGM Report Book');
+  const laV218 = fs.readFileSync('web-src/modules/launcher/auth.js', 'utf8');
+  assert(laV218.includes('tutorial_video_url') && laV218.includes('btn-lh-video') && laV218.includes('btn-acc-video'), 'Launcher Help & Account modals display Bangla Tutorial Video link when configured');
+
+  console.log(`✅ ALL ${passed}/${passed} v2.1.8 TESTS PASSED (Meeting Schedule/RSVP/Absence Reason/Q&A + Receipt Verifier + Offline Loan Calculator + Annual AGM Report Book PDF + Video Tutorial Config).`);
 }
 
 run().catch(err => {
